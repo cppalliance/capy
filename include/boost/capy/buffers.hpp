@@ -289,7 +289,7 @@ concept MutableBuffer =
     bool copy_postcondition(ConstBufferSequence auto const& x)
     {
       ConstBufferSequence auto y = x;
-      return std::equal(
+      return std::ranges::equal(
         buffer_sequence_begin(x), buffer_sequence_end(x),
         buffer_sequence_begin(y), buffer_sequence_end(y),
         [](const const_buffer& bx, const const_buffer& by)
