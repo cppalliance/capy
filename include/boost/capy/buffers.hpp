@@ -229,19 +229,18 @@ public:
     }
 };
 
-/** Type recognized by the library as a _buffer_ (a handle to contiguous memory region)
-    with const access to data. 
+/** Type recognized by the library as a _buffer_ (a handle to contiguous memory region) with const access to data.
 
-    @par Semantic Requirements 
+    @par Semantic Requirements
 
-    After the conversion to @ref const_buffer `b`, `b.data()` and `b.size()` 
+    After the conversion to @ref const_buffer `b`, `b.data()` and `b.size()`
     designate a valid contiguous memory region. The region shall remain valid
     for the duration of an operation represented by the concept-constrained
     function template call.
 
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if this conversion
-    throws, this results in calling `std::terminate()`.  
+    throws, this results in calling `std::terminate()`.
 
     @note `std::convertible_to` implies that @ref const_buffer
     can also be explicitly constructed from `T const&` with the same effect as the
@@ -253,23 +252,26 @@ template<typename T>
 concept ConstBuffer =
     std::convertible_to<T const&, const_buffer>;
 
-/** Type recognized by the library as a _buffer_ (a handle to contiguous memory region)
-    with mutable access to data. 
+/** Type recognized by the library as a _buffer_ (a handle to contiguous memory region) with mutable access to data.
 
-    @par Semantic Requirements 
+    @par Semantic Requirements
 
-    After the conversion to @ref mutable_buffer or @ref const_buffer `b`, `b.data()` and `b.size()` 
+    After the conversion to @ref mutable_buffer or @ref const_buffer `b`, `b.data()` and `b.size()`
     designate a valid contiguous memory region. The region shall remain valid
     for the duration of an operation represented by the concept-constrained
     function template call.
 
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if this conversion
-    throws, this results in calling `std::terminate()`.  
+    throws, this results in calling `std::terminate()`.
 
     @note `std::convertible_to` implies that @ref mutable_buffer
     can also be explicitly constructed from `T const&` with the same effect as the
     implicit conversion.
+
+    @note A type that has a non-explicit conversion operator to `mutable_buffer`
+    does not automatically satisfy the requirement of being convertible to
+    `const_buffer`.
 
     @see @ref mutable_buffer, @ref ConstBuffer
 */
@@ -277,14 +279,13 @@ template<typename T>
 concept MutableBuffer =
     ConstBuffer<T> && std::convertible_to<T const&, mutable_buffer>;
 
-/** Type recognized by the library as a _sequence_ of buffers with const access to data:
-    either a type modelling @ref ConstBuffer or a range thereof.
+/** Type recognized by the library as a _sequence_ of buffers with const access to data: either a type modelling @ref ConstBuffer or a range thereof.
 
     @par Semantic Requirements
-    
+
     A copy-constructed buffer sequence shall refer to the same contiguous memory regions as the original.
     This can be expressed as:
-    
+
     @code
     bool copy_postcondition(ConstBufferSequence auto const& x)
     {
@@ -298,33 +299,35 @@ concept MutableBuffer =
               && bx.size() == by.size();
         }
       );
-   }
+    }
     @endcode
+
+    A move-constructed buffer sequence shall refer to the same contiguous memory regions
+    as the original did prior to the move.
 
     If a type models both @ref ConstBuffer and a range thereof,
     then it is treated as @ref ConstBuffer.
 
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if the operations used
-    to iterate over the buffer range -- such as `.begin()` or the iterator API --
+    to iterate over the buffer range — such as `.begin()` or the iterator API —
     throw, this results in calling `std::terminate()`.
-    
+
     @see @ref const_buffer, @ref MutableBufferSequence
 */
 // tag::const_buffer_sequence_concept[]
 template<typename T>
 concept ConstBufferSequence =
-    std::copy_constructible<T> && (
-    ConstBuffer<T> || (
+     (ConstBuffer<T> || (
         std::ranges::bidirectional_range<T> &&
-        ConstBuffer<std::ranges::range_value_t<T>>));
+        ConstBuffer<std::ranges::range_value_t<T>>))
+        && std::copy_constructible<T>;
 // end::const_buffer_sequence_concept[]
 
-/** Type recognized by the library as a _sequence_ of buffers with mutable access to data:
-    either a type modelling @ref MutableBuffer or a range thereof.
+/** Type recognized by the library as a _sequence_ of buffers with mutable access to data: either a type modelling @ref MutableBuffer or a range thereof.
 
     @par Semantic Requirements
-    
+
     If a type models both @ref MutableBuffer and a range thereof,
     then it is treated as @ref MutableBuffer.
 
@@ -335,7 +338,7 @@ concept ConstBufferSequence =
     such as @ref buffer_size, are often `noexcept`, so if the operations used
     to iterate over the buffer range — such as `.begin()` or the iterator API —
     throw, this results in calling `std::terminate()`.
-    
+
     @see @ref mutable_buffer, @ref ConstBufferSequence
 */
 // tag::mutable_buffer_sequence_concept[]
