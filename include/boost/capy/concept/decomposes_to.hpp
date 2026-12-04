@@ -126,14 +126,14 @@ using awaitable_return_t = decltype(
 
 /** Requires a type to destructure via structured bindings into the given types.
 
-    A type satisfies `decomposes_to` if it can be decomposed via
+    A type satisfies `DecomposesTo` if it can be decomposed via
     structured bindings into the specified types. This includes
     aggregates with matching member types and tuple-like types
     with matching element types.
 
     Only types with one to four elements are recognized. Element types
     are compared after decay, as `std::make_tuple` produces them. A type
-    that does not decompose satisfies `decomposes_to<T>` with an empty
+    that does not decompose satisfies `DecomposesTo<T>` with an empty
     `Types`.
 
     @par Example
@@ -143,13 +143,13 @@ using awaitable_return_t = decltype(
     @tparam Types The expected element types after decomposition.
 */
 template <typename T, typename... Types>
-concept decomposes_to = requires(T&& t) {
+concept DecomposesTo = requires(T&& t) {
     { detail::decomposed_types(std::forward<T>(t)) } -> std::same_as<std::tuple<Types...>>;
 };
 
 /** Requires an awaitable's result to destructure into the given types.
 
-    A type satisfies `awaitable_decomposes_to` if it is an awaitable
+    A type satisfies `AwaitableDecomposesTo` if it is an awaitable
     (has `await_resume`) and its return type decomposes to the
     specified typelist.
 
@@ -164,9 +164,9 @@ concept decomposes_to = requires(T&& t) {
     @tparam Types The expected element types after decomposition.
 */
 template<typename A, typename... Types>
-concept awaitable_decomposes_to = requires {
+concept AwaitableDecomposesTo = requires {
     typename detail::awaitable_return_t<A>;
-} && decomposes_to<detail::awaitable_return_t<A>, Types...>;
+} && DecomposesTo<detail::awaitable_return_t<A>, Types...>;
 
 } // namespace capy
 } // namespace boost

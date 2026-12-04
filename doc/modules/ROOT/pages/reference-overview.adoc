@@ -137,7 +137,7 @@ See xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
 | Kind | Names
 
 | Concepts
-| cpp:ContextAwaitable[], cpp:ContextAwaitableRange[], cpp:AwaitSuspendResult[], cpp:awaitable_decomposes_to[], cpp:decomposes_to[]
+| cpp:ContextAwaitable[], cpp:ContextAwaitableRange[], cpp:AwaitSuspendResult[], cpp:AwaitableDecomposesTo[], cpp:DecomposesTo[]
 
 | Types
 | cpp:immediate[]

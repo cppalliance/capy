@@ -7,7 +7,7 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-// Reference examples for boost::capy::awaitable_decomposes_to, injected into its documentation by
+// Reference examples for boost::capy::AwaitableDecomposesTo, injected into its documentation by
 // doc/addons/extensions/reference-snippets.lua. Declared in:
 //   include/boost/capy/concept/decomposes_to.hpp
 //
@@ -35,7 +35,7 @@ namespace ex_1 {
 // Constrain a function to accept only awaitables that return
 // a decomposable result of (error_code, size_t)
 template<typename A>
-    requires capy::awaitable_decomposes_to<A, std::error_code, std::size_t>
+    requires capy::AwaitableDecomposesTo<A, std::error_code, std::size_t>
 capy::task<void> process(A&& op)
 {
     auto [ec, n] = co_await std::forward<A>(op);

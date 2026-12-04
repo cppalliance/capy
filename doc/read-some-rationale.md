@@ -59,7 +59,7 @@ concept ReadStream =
     requires( T& stream, mutable_buffer_archetype buffers )
     {
         { stream.read_some( buffers ) } -> ContextAwaitable;
-        requires awaitable_decomposes_to<
+        requires AwaitableDecomposesTo<
             decltype( stream.read_some( buffers ) ),
             std::error_code, std::size_t >;
     };
@@ -105,7 +105,7 @@ concept WriteStream =
     requires( T& stream, const_buffer_archetype buffers )
     {
         { stream.write_some( buffers ) } -> ContextAwaitable;
-        requires awaitable_decomposes_to<
+        requires AwaitableDecomposesTo<
             decltype( stream.write_some( buffers ) ),
             std::error_code, std::size_t >;
     };
