@@ -7,7 +7,7 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-// Reference examples for boost::capy::decomposes_to, injected into its documentation by
+// Reference examples for boost::capy::DecomposesTo, injected into its documentation by
 // doc/addons/extensions/reference-snippets.lua. Declared in:
 //   include/boost/capy/concept/decomposes_to.hpp
 //
@@ -34,8 +34,8 @@ namespace ex_1 {
 // tag::example[]
 struct result { int a; double b; };
 
-static_assert(capy::decomposes_to<result, int, double>);
-static_assert(capy::decomposes_to<std::tuple<int, double>, int, double>);
+static_assert(capy::DecomposesTo<result, int, double>);
+static_assert(capy::DecomposesTo<std::tuple<int, double>, int, double>);
 // end::example[]
 } // namespace ex_1
 

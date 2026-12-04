@@ -110,7 +110,7 @@ namespace capy {
 
     @tparam T The stream type.
 
-    @see @ref ContextAwaitable, @ref ConstBufferSequence, @ref awaitable_decomposes_to
+    @see @ref ContextAwaitable, @ref ConstBufferSequence, @ref AwaitableDecomposesTo
 */
 // tag::write_stream_concept[]
 template<typename T>
@@ -118,7 +118,7 @@ concept WriteStream =
     requires(T& stream, const_buffer_archetype buffers)
     {
         { stream.write_some(buffers) } -> ContextAwaitable;
-        requires awaitable_decomposes_to<
+        requires AwaitableDecomposesTo<
             decltype(stream.write_some(buffers)),
             std::error_code, std::size_t>;
     };

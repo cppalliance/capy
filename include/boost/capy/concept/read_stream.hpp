@@ -103,7 +103,7 @@ namespace capy {
 
     @tparam T The stream type.
 
-    @see @ref ContextAwaitable, @ref MutableBufferSequence, @ref awaitable_decomposes_to
+    @see @ref ContextAwaitable, @ref MutableBufferSequence, @ref AwaitableDecomposesTo
 */
 // tag::read_stream_concept[]
 template<typename T>
@@ -111,7 +111,7 @@ concept ReadStream =
     requires(T& stream, mutable_buffer_archetype buffers)
     {
         { stream.read_some(buffers) } -> ContextAwaitable;
-        requires awaitable_decomposes_to<
+        requires AwaitableDecomposesTo<
             decltype(stream.read_some(buffers)),
             std::error_code, std::size_t>;
     };
