@@ -664,9 +664,7 @@ class chain_state : public work_node
     executor_ref ex_;
     std::pmr::memory_resource* alloc_ = nullptr;
     std::atomic<bool> unwinding_{false};
-#ifndef NDEBUG
     bool parked_ = false;
-#endif
 
     static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
     {
@@ -727,8 +725,8 @@ public:
     {
 #ifndef NDEBUG
         BOOST_CAPY_ASSERT(!parked_);
-        parked_ = true;
 #endif
+        parked_ = true;
         leaf_ = leaf;
         alloc_ = alloc;
     }
@@ -757,31 +755,25 @@ public:
     {
         return parked_;
     }
+#endif
 
     /// Mark this state as armed for an initial root launch.
     void arm_root() noexcept
     {
         parked_ = true;
     }
-#else
-    void arm_root() noexcept {}
-#endif
 
     /// Clear the parked debug flag and return the leaf handle.
     std::coroutine_handle<> consume_leaf() noexcept
     {
-#ifndef NDEBUG
         parked_ = false;
-#endif
         return leaf_;
     }
 
     /// Resume the parked leaf coroutine with frame-allocator TLS protection.
     void resume()
     {
-#ifndef NDEBUG
         parked_ = false;
-#endif
         auto* saved = get_current_frame_allocator();
         set_current_frame_allocator(alloc_);
         leaf_.resume();
@@ -807,9 +799,7 @@ public:
     /// Unwind the segment on its executor, or in place if already shut down.
     void abandon() noexcept
     {
-#ifndef NDEBUG
         parked_ = false;
-#endif
         if(!unwinding_.exchange(true, std::memory_order_acq_rel) &&
             ex_ && !ex_.context().is_shutdown())
         {
