@@ -386,13 +386,13 @@ public:
         detail::consuming_buffers cb(buffers);
         while(total_written < total_size)
         {
-            auto r =
+            auto [ec, n] =
                 co_await stream_.write_some(cb.data());
-            cb.consume(std::get<1>(r));
-            total_written += std::get<1>(r);
-            if(std::get<0>(r))
+            cb.consume(n);
+            total_written += n;
+            if(ec)
                 co_return results<std::size_t>{
-                    std::get<0>(r), total_written};
+                    ec, total_written};
         }
         co_return results<std::size_t>{
             std::error_code(), total_written};
@@ -414,12 +414,12 @@ public:
             auto inner = stream_.write_some(cb.data());
             if(!inner.await_ready())
                 break;
-            auto r = inner.await_resume();
-            if(std::get<0>(r))
+            auto [ec, n] = inner.await_resume();
+            if(ec)
                 co_return results<std::size_t>{
-                    std::get<0>(r), total_written};
-            cb.consume(std::get<1>(r));
-            total_written += std::get<1>(r);
+                    ec, total_written};
+            cb.consume(n);
+            total_written += n;
         }
 
         if(total_written >= total_size)
@@ -430,13 +430,13 @@ public:
 
         while(total_written < total_size)
         {
-            auto r =
+            auto [ec, n] =
                 co_await stream_.write_some(cb.data());
-            cb.consume(std::get<1>(r));
-            total_written += std::get<1>(r);
-            if(std::get<0>(r))
+            cb.consume(n);
+            total_written += n;
+            if(ec)
                 co_return results<std::size_t>{
-                    std::get<0>(r), total_written};
+                    ec, total_written};
         }
         co_return results<std::size_t>{
             std::error_code(), total_written};
