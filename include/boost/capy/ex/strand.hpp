@@ -12,11 +12,12 @@
 #define BOOST_CAPY_EX_STRAND_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/detail/strand_service.hpp>
 
 #include <type_traits>
+#include <utility>
 
 namespace boost {
 namespace capy {
@@ -246,16 +247,16 @@ public:
             it is dequeued and resumed.
     */
     void
-    post(continuation& c) const
+    post(coro_chain&& c) const
     {
-        detail::strand_service::post(impl_, executor_ref(ex_), c);
+        detail::strand_service::post(impl_, executor_ref(ex_), std::move(c));
     }
 
     /** Dispatch a continuation through the strand.
 
         Returns a handle for symmetric transfer. If the calling
-        thread is already executing within this strand, returns `c.h`.
-        Otherwise, the continuation is queued and
+        thread is already executing within this strand, returns the
+        leaf handle. Otherwise, the chain is queued and
         `std::noop_coroutine()` is returned.
 
         @pre The strand's execution context must outlive this call.
@@ -272,16 +273,14 @@ public:
         @throws std::bad_alloc If allocation fails.
         @throws Any exception thrown by the inner executor's `post`.
 
-        @param c The continuation to dispatch. The caller retains
-            ownership; the continuation must remain valid until
-            it is dequeued and resumed.
+        @param c The chain to dispatch.
 
         @return A handle for symmetric transfer or `std::noop_coroutine()`.
     */
     std::coroutine_handle<>
-    dispatch(continuation& c) const
+    dispatch(coro_chain&& c) const
     {
-        return detail::strand_service::dispatch(impl_, executor_ref(ex_), c);
+        return detail::strand_service::dispatch(impl_, executor_ref(ex_), std::move(c));
     }
 };
 

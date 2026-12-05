@@ -117,6 +117,9 @@ struct context_awaiter
     */
     decltype(auto) await_resume()
     {
+#ifndef NDEBUG
+        BOOST_CAPY_ASSERT(!p_->environment()->is_parked());
+#endif
         set_current_frame_allocator(p_->environment()->frame_allocator);
         return a_.await_resume();
     }

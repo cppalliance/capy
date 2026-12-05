@@ -12,12 +12,13 @@
 #define BOOST_CAPY_ANY_EXECUTOR_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/type_id.hpp>
 #include <concepts>
 #include <coroutine>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace boost {
 namespace capy {
@@ -91,8 +92,8 @@ class any_executor
         virtual execution_context& context() const noexcept = 0;
         virtual void on_work_started() const noexcept = 0;
         virtual void on_work_finished() const noexcept = 0;
-        virtual std::coroutine_handle<> dispatch(continuation&) const = 0;
-        virtual void post(continuation&) const = 0;
+        virtual std::coroutine_handle<> dispatch(coro_chain&&) const = 0;
+        virtual void post(coro_chain&&) const = 0;
         virtual bool equals(impl_base const*) const noexcept = 0;
         virtual detail::type_info const& target_type() const noexcept = 0;
         virtual void const* target_ptr() const noexcept = 0;
@@ -124,14 +125,14 @@ class any_executor
             ex_.on_work_finished();
         }
 
-        std::coroutine_handle<> dispatch(continuation& c) const override
+        std::coroutine_handle<> dispatch(coro_chain&& c) const override
         {
-            return ex_.dispatch(c);
+            return ex_.dispatch(std::move(c));
         }
 
-        void post(continuation& c) const override
+        void post(coro_chain&& c) const override
         {
-            ex_.post(c);
+            ex_.post(std::move(c));
         }
 
         bool equals(impl_base const* other) const noexcept override
@@ -274,9 +275,9 @@ public:
 
         @return A handle for symmetric transfer or `std::noop_coroutine()`.
     */
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        return p_->dispatch(c);
+        return p_->dispatch(std::move(c));
     }
 
     /** Post a continuation to the wrapped executor.
@@ -291,11 +292,10 @@ public:
         Propagates any exception from the wrapped executor.
 
         @param c The continuation to post for resumption.
-                 Must remain at a stable address until dequeued.
     */
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        p_->post(c);
+        p_->post(std::move(c));
     }
 
     /** Compare two executor wrappers for equality.

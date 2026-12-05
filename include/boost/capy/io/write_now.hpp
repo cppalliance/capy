@@ -20,7 +20,6 @@
 #include <coroutine>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 
@@ -247,7 +246,7 @@ class write_now
                 // that is still awaited.
                 auto& p = h_.promise();
                 if(!p.done_ && p.owner_ &&
-                    !(p.env_->owner && p.env_->owner->abandoned()))
+                    !p.env_->is_unwinding())
                     std::terminate(); // LCOV_EXCL_LINE reached only in a death test's child process
                 h_.destroy();
             }

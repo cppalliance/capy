@@ -15,7 +15,7 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -77,9 +77,7 @@ class stream
     {
         std::string buf;
         std::size_t max_read_size = std::size_t(-1);
-        // The parked read's own continuation: an executor may queue it
-        // in place, so it is never copied or changed once posted.
-        continuation* pending_cont_ = nullptr;
+        coro_chain* pending_chain_ = nullptr;
         executor_ref pending_ex;
         // Points at the suspended reader's claim flag (owned by the
         // read awaitable). Lets a peer wake coordinate with a stop
@@ -104,7 +102,7 @@ class stream
         // stop callback; the loser of the race skips the post.
         static void wake(half& side)
         {
-            auto* c = std::exchange(side.pending_cont_, nullptr);
+            auto* c = std::exchange(side.pending_chain_, nullptr);
             if(! c)
                 return;
             auto ex = std::exchange(side.pending_ex, {});
@@ -112,7 +110,7 @@ class stream
             if(! claimed ||
                 ! claimed->exchange(true, std::memory_order_acq_rel))
             {
-                ex.post(*c);
+                ex.post(std::move(*c));
             }
         }
 
@@ -270,7 +268,7 @@ public:
 
             // Declared before stop_cb_buf_: the stop callback reads
             // these, so they must outlive a blocking stop_cb_ destructor.
-            continuation cont_;
+            coro_chain chain_;
             executor_ref ex_;
             half* side_ = nullptr;
             std::atomic<bool> claimed_{false};
@@ -287,7 +285,7 @@ public:
                         true, std::memory_order_acq_rel))
                     {
                         self_->canceled_ = true;
-                        self_->ex_.post(self_->cont_);
+                        self_->ex_.post(std::move(self_->chain_));
                     }
                 }
             };
@@ -313,7 +311,7 @@ public:
             awaitable(awaitable&& o) noexcept
                 : self_(o.self_)
                 , buffers_(o.buffers_)
-                , cont_(o.cont_)
+                , chain_(std::move(o.chain_))
                 , ex_(o.ex_)
                 , side_(o.side_)
                 , claimed_(o.claimed_.load(std::memory_order_relaxed))
@@ -331,10 +329,11 @@ public:
                 // peer wake does not dereference a freed claim flag.
                 if(side_ && side_->pending_claimed == &claimed_)
                 {
-                    side_->pending_cont_ = nullptr;
+                    side_->pending_chain_ = nullptr;
                     side_->pending_ex = {};
                     side_->pending_claimed = nullptr;
                 }
+                std::ignore = chain_.release_handle();
             }
 
             awaitable(awaitable const&) = delete;
@@ -365,11 +364,10 @@ public:
                 }
                 auto& side = self_->state_->sides[
                     self_->index_];
-                cont_.h = h;
-                cont_.owner = env->owner;
+                chain_ = env->park(h);
                 ex_ = env->executor;
                 side_ = &side;
-                side.pending_cont_ = &cont_;
+                side.pending_chain_ = &chain_;
                 side.pending_ex = env->executor;
                 side.pending_claimed = &claimed_;
 
@@ -398,7 +396,7 @@ public:
                     // untouched; unlink if a peer wake has not already.
                     if(side_ && side_->pending_claimed == &claimed_)
                     {
-                        side_->pending_cont_ = nullptr;
+                        side_->pending_chain_ = nullptr;
                         side_->pending_ex = {};
                         side_->pending_claimed = nullptr;
                     }

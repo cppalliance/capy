@@ -327,7 +327,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     [[nodiscard]] auto await_resume()
         requires detail::is_results_v<T>
     {
-        lent_ = false;
+        h_.promise().set_lent(false);
         if(h_.promise().has_ep_)
             std::rethrow_exception(h_.promise().ep_);
         return std::move(*h_.promise().result_);
@@ -346,7 +346,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     auto await_resume()
         requires (! detail::is_results_v<T>)
     {
-        lent_ = false;
+        h_.promise().set_lent(false);
         if(h_.promise().has_ep_)
             std::rethrow_exception(h_.promise().ep_);
         if constexpr (! std::is_void_v<T>)
@@ -374,7 +374,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     {
         h_.promise().set_continuation(cont);
         h_.promise().set_environment(env);
-        lent_ = true;
+        h_.promise().set_lent(true);
         return h_;
     }
 
@@ -477,9 +477,6 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     }
 
 private:
-    // Set while a parent is suspended awaiting this task.
-    bool lent_ = false;
-
     explicit task(std::coroutine_handle<promise_type> h)
         : h_(h)
     {
@@ -487,18 +484,7 @@ private:
 
     void destroy_frame() noexcept
     {
-        if(!h_)
-            return;
-        if(lent_ && !h_.done())
-        {
-            // Only the unwind of an abandoned chain destroys a frame
-            // that is still awaited.
-            auto* owner = h_.promise().environment()->owner;
-            if(!owner || !owner->abandoned())
-                std::terminate(); // LCOV_EXCL_LINE reached only in a death test's child process
-        }
-        std::exchange(h_, nullptr).destroy();
-        lent_ = false;
+        promise_type::destroy_coro(std::exchange(h_, nullptr));
     }
 };
 

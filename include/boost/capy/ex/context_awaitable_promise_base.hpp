@@ -12,7 +12,6 @@
 #define BOOST_CAPY_EX_CONTEXT_AWAITABLE_PROMISE_BASE_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/detail/context_awaiter.hpp>
 #include <boost/capy/ex/frame_alloc_mixin.hpp>
@@ -20,6 +19,7 @@
 #include <boost/capy/ex/this_coro.hpp>
 
 #include <coroutine>
+#include <exception>
 #include <memory_resource>
 #include <stop_token>
 #include <type_traits>
@@ -118,8 +118,39 @@ class context_awaitable_promise_base
 {
     await_context const* env_ = nullptr;
     mutable std::coroutine_handle<> cont_{std::noop_coroutine()};
+    bool lent_ = false;
 
 public:
+    /** Destroy a coroutine frame owned by a task, enforcing lent-frame safety.
+
+        Calls `std::terminate()` if `h` is currently lent to an awaiting
+        coroutine and has not completed, unless its chain is being unwound
+        after abandonment.
+
+        @param h The coroutine handle to destroy (no-op if null).
+    */
+    static void destroy_coro(std::coroutine_handle<Derived> h) noexcept
+    {
+        if(!h)
+            return;
+        auto& p = h.promise();
+        if(p.lent_ && !h.done())
+        {
+            if(!p.env_ || !p.env_->is_unwinding())
+                std::terminate(); // LCOV_EXCL_LINE reached only in a death test's child process
+        }
+        h.destroy();
+    }
+
+    /** Mark this coroutine frame as lent or unlent to an awaiting caller.
+
+        @param v `true` when `await_suspend` lends the frame; `false` in `await_resume`.
+    */
+    void set_lent(bool v) noexcept
+    {
+        lent_ = v;
+    }
+
     /** Store the continuation to resume on completion.
 
         Call this from your coroutine type's `await_suspend` overload

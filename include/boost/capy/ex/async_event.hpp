@@ -13,7 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/intrusive.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -112,7 +112,7 @@ public:
         friend class async_event;
 
         async_event* e_;
-        continuation cont_;
+        coro_chain chain_;
         executor_ref ex_;
 
         // Declared before stop_cb_buf_: the callback
@@ -133,7 +133,7 @@ public:
                     true, std::memory_order_acq_rel))
                 {
                     self_->canceled_ = true;
-                    self_->ex_.post(self_->cont_);
+                    self_->ex_.post(std::move(self_->chain_));
                 }
             }
         };
@@ -171,6 +171,7 @@ public:
                 stop_cb_().~stop_cb_t();
             if(list_)
                 list_->remove(this);
+            std::ignore = chain_.release_handle();
         }
 
         /** Construct an awaiter for the given event.
@@ -195,7 +196,7 @@ public:
         */
         wait_awaiter(wait_awaiter&& o) noexcept
             : e_(o.e_)
-            , cont_(o.cont_)
+            , chain_(std::move(o.chain_))
             , ex_(o.ex_)
             , claimed_(o.claimed_.load(
                 std::memory_order_relaxed))
@@ -274,8 +275,7 @@ public:
                 canceled_ = true;
                 return h;
             }
-            cont_.h = h;
-            cont_.owner = env->owner;
+            chain_ = env->park(h);
             ex_ = env->executor;
             e_->waiters_.push_back(this);
             list_ = &e_->waiters_;
@@ -360,7 +360,7 @@ public:
             if(!w->claimed_.exchange(true, std::memory_order_acq_rel))
             {
                 w->canceled_ = true;
-                w->ex_.post(w->cont_);
+                w->ex_.post(std::move(w->chain_));
             }
         }
     }
@@ -395,7 +395,7 @@ public:
         while(auto* w = claimed.pop_front())
         {
             w->list_ = nullptr;
-            w->ex_.post(w->cont_);
+            w->ex_.post(std::move(w->chain_));
         }
     }
 

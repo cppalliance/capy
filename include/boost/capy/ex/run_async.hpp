@@ -16,7 +16,7 @@
 #include <boost/capy/detail/run_callbacks.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/concept/context_runnable.hpp>
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -109,14 +109,10 @@ struct run_async_trampoline
         await_context env_;
         invoke_fn invoke_ = nullptr;
         void* task_promise_ = nullptr;
-        // task_h_: raw handle for frame_guard cleanup in make_trampoline.
-        // task_cont_: continuation wrapping the same handle for executor dispatch.
-        // Both must reference the same coroutine and be kept in sync.
         std::coroutine_handle<> task_h_;
-        continuation task_cont_;
         // Owns the task's segment: abandoning it resumes this
         // trampoline, or has it destroyed, to unwind the task.
-        chain_owner owner_;
+        chain_state chain_;
 
         ~promise_type()
         {
@@ -256,14 +252,10 @@ struct run_async_trampoline<Ex, Handlers, std::pmr::memory_resource*>
         await_context env_;
         invoke_fn invoke_ = nullptr;
         void* task_promise_ = nullptr;
-        // task_h_: raw handle for frame_guard cleanup in make_trampoline.
-        // task_cont_: continuation wrapping the same handle for executor dispatch.
-        // Both must reference the same coroutine and be kept in sync.
         std::coroutine_handle<> task_h_;
-        continuation task_cont_;
         // Owns the task's segment: abandoning it resumes this
         // trampoline, or has it destroyed, to unwind the task.
-        chain_owner owner_;
+        chain_state chain_;
 
         ~promise_type()
         {
@@ -363,7 +355,7 @@ make_trampoline(Ex, Handlers, Alloc)
 
     // Resumed with the task unfinished: the segment was abandoned, and
     // destroying the task unwinds it without calling a handler.
-    if(!p.owner_.abandoned())
+    if(!p.chain_.abandoned())
         p.invoke_(p.task_promise_, p.handlers_);
 }
 
@@ -549,18 +541,26 @@ public:
 
         // Setup task's continuation to return to run_async_trampoline
         task_promise.set_continuation(tr_.h_);
-        p.owner_.bind(tr_.h_, p.wg_.executor());
-        p.env_ = {p.wg_.executor(), st_, p.get_resource(), &p.owner_};
+        p.chain_.bind(tr_.h_, p.wg_.executor(), p.get_resource());
+        p.env_ = {p.wg_.executor(), st_, p.get_resource(), &p.chain_};
         task_promise.set_environment(&p.env_);
 
         // Start task through executor.
         // safe_resume is not needed here: TLS is already saved in the
         // constructor (saved_tls_) and restored in the destructor.
-        p.task_cont_.h = task_h;
-        p.task_cont_.owner = &p.owner_;
         // If dispatch throws, the destructor destroys the trampoline
         // and the unstarted task with it.
-        auto next = p.wg_.executor().dispatch(p.task_cont_);
+        auto task_chain = p.env_.park(task_h);
+        std::coroutine_handle<> next;
+        try
+        {
+            next = p.wg_.executor().dispatch(std::move(task_chain));
+        }
+        catch(...)
+        {
+            std::ignore = task_chain.release_handle();
+            throw;
+        }
         // From here the trampoline destroys itself when the task ends.
         tr_.h_ = nullptr;
         next.resume();

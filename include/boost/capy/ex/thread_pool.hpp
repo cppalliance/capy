@@ -12,7 +12,7 @@
 #define BOOST_CAPY_EX_THREAD_POOL_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/execution_context.hpp>
 #include <cstddef>
@@ -283,7 +283,7 @@ public:
     */
     BOOST_CAPY_DECL
     std::coroutine_handle<>
-    dispatch(continuation& c) const;
+    dispatch(coro_chain&& c) const;
 
     /** Post a continuation to the thread pool.
 
@@ -299,9 +299,6 @@ public:
         thread can therefore go either way, and nothing in the call
         tells the caller which.
 
-        The continuation must remain at a stable address until it
-        is resumed or abandoned.
-
         @param c The continuation to execute.
 
         @throws std::system_error If this call must start the pool's
@@ -312,7 +309,7 @@ public:
     */
     BOOST_CAPY_DECL
     void
-    post(continuation& c) const;
+    post(coro_chain&& c) const;
 
     /** Return true if two executors refer to the same thread pool.
 

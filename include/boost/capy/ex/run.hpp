@@ -16,7 +16,7 @@
 #include <boost/capy/detail/run.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/concept/context_runnable.hpp>
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <coroutine>
 #include <boost/capy/ex/frame_alloc_mixin.hpp>
@@ -74,8 +74,8 @@ struct boundary_trampoline
         : detail::process_frame_mixin
     {
         executor_ref caller_ex_;
-        continuation parent_;
-        chain_owner segment_;
+        coro_chain parent_;
+        chain_state chain_;
         // The awaitable's trampoline object until the inner task
         // completes or is unwound; null afterward.
         boundary_trampoline* owner_ = nullptr;
@@ -90,8 +90,8 @@ struct boundary_trampoline
         {
             destroy_inner_(awaitable_);
             owner_ = nullptr;
-            auto parent = parent_;
-            capy::abandon(parent);
+            auto parent = std::move(parent_);
+            parent.reset();
         }
 
         ~promise_type()
@@ -125,7 +125,7 @@ struct boundary_trampoline
                 {
                     // Nothing here touches p_ after the post or the
                     // unwind: either can destroy this frame.
-                    if(p_->segment_.abandoned())
+                    if(p_->chain_.abandoned())
                     {
                         p_->unwind();
                     }
@@ -133,7 +133,7 @@ struct boundary_trampoline
                     {
                         p_->owner_ = nullptr;
                         auto ex = p_->caller_ex_;
-                        ex.post(p_->parent_);
+                        ex.post(std::move(p_->parent_));
                     }
                     return detail::symmetric_transfer(
                         std::noop_coroutine());
@@ -219,7 +219,6 @@ struct [[nodiscard]] run_awaitable_ex
     await_context env_;
     executor_ref caller_ex_;
     boundary_trampoline tr_;
-    continuation task_cont_;
     bool holds_work_ = false;
     Task inner_;  // Last: destroyed first, while env_ is still valid
 
@@ -300,11 +299,9 @@ struct [[nodiscard]] run_awaitable_ex
         auto& tp = tr_.h_.promise();
         tp.owner_ = &tr_;
         tp.caller_ex_ = caller_env->executor;
-        tp.parent_.h = cont;
-        tp.parent_.owner = caller_env->owner;
+        tp.parent_ = caller_env->park(cont);
         tp.destroy_inner_ = &run_awaitable_ex::destroy_inner;
         tp.awaitable_ = this;
-        tp.segment_.bind(tr_.h_, ex_);
         caller_ex_ = caller_env->executor;
         // Released once the parent resumes or is unwound. Not on the
         // post back: the parent's chain may own the executor object and
@@ -316,7 +313,7 @@ struct [[nodiscard]] run_awaitable_ex
         auto& p = h.promise();
         p.set_continuation(tr_.h_);
 
-        env_.owner = &tp.segment_;
+        env_.chain = &tp.chain_;
         env_.executor = ex_;
         if constexpr (InheritStopToken)
             env_.stop_token = caller_env->stop_token;
@@ -328,19 +325,20 @@ struct [[nodiscard]] run_awaitable_ex
         else
             env_.frame_allocator = caller_env->frame_allocator;
 
+        tp.chain_.bind(tr_.h_, ex_, env_.frame_allocator);
         p.set_environment(&env_);
-        task_cont_.h = h;
-        task_cont_.owner = &tp.segment_;
+        auto task_chain = env_.park(h);
         try
         {
-            ex_.post(task_cont_);
+            ex_.post(std::move(task_chain));
         }
         catch(...)
         {
             // The parent resumes with the exception: nothing may still
             // treat the task as lent or hold work for the parent.
+            std::ignore = task_chain.release_handle();
             p.set_continuation(std::noop_coroutine());
-            task_cont_.h = nullptr;
+            std::ignore = tp.parent_.release_handle();
             tr_ = boundary_trampoline();
             holds_work_ = false;
             caller_ex_.on_work_finished();
@@ -386,7 +384,7 @@ struct [[nodiscard]] run_awaitable
         // task type does when destroyed while lent.
         auto h = inner_.handle();
         if(lent_ && h && !h.done() &&
-            !(env_.owner && env_.owner->abandoned()))
+            !env_.is_unwinding())
             std::terminate(); // LCOV_EXCL_LINE reached only in a death test's child process
     }
 
@@ -442,7 +440,7 @@ struct [[nodiscard]] run_awaitable
         p.set_continuation(cont);
         lent_ = true;
 
-        env_.owner = caller_env->owner;
+        env_.chain = caller_env->chain;
         env_.executor = caller_env->executor;
         if constexpr (InheritStopToken)
             env_.stop_token = caller_env->stop_token;

@@ -13,7 +13,6 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/type_id.hpp>
-#include <boost/capy/continuation.hpp>
 #include <concepts>
 #include <coroutine>
 #include <type_traits>
@@ -22,6 +21,7 @@
 namespace boost {
 namespace capy {
 
+class coro_chain;
 class execution_context;
 
 namespace detail {
@@ -32,8 +32,8 @@ struct executor_vtable
     execution_context& (*context)(void const*) noexcept;
     void (*on_work_started)(void const*) noexcept;
     void (*on_work_finished)(void const*) noexcept;
-    void (*post)(void const*, continuation&);
-    std::coroutine_handle<> (*dispatch)(void const*, continuation&);
+    void (*post)(void const*, coro_chain&&);
+    std::coroutine_handle<> (*dispatch)(void const*, coro_chain&&);
     bool (*equals)(void const*, void const*) noexcept;
     detail::type_info const* type_id;
 };
@@ -54,12 +54,12 @@ inline constexpr executor_vtable vtable_for = {
         const_cast<Ex*>(static_cast<Ex const*>(p))->on_work_finished();
     },
     // post
-    [](void const* p, continuation& c) {
-        static_cast<Ex const*>(p)->post(c);
+    [](void const* p, coro_chain&& c) {
+        static_cast<Ex const*>(p)->post(std::move(c));
     },
     // dispatch
-    [](void const* p, continuation& c) -> std::coroutine_handle<> {
-        return static_cast<Ex const*>(p)->dispatch(c);
+    [](void const* p, coro_chain&& c) -> std::coroutine_handle<> {
+        return static_cast<Ex const*>(p)->dispatch(std::move(c));
     },
     // equals
     [](void const* a, void const* b) noexcept -> bool {
@@ -219,9 +219,9 @@ public:
 
         @return A handle for symmetric transfer or `std::noop_coroutine()`.
     */
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        return vt_->dispatch(ex_, c);
+        return vt_->dispatch(ex_, std::move(c));
     }
 
     /** Post a continuation to the wrapped executor.
@@ -236,11 +236,10 @@ public:
         Propagates any exception from the wrapped executor.
 
         @param c The continuation to post for resumption.
-                 Must remain at a stable address until dequeued.
     */
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        vt_->post(ex_, c);
+        vt_->post(ex_, std::move(c));
     }
 
     /** Compare two executor references for equality.
@@ -298,5 +297,7 @@ public:
 
 } // capy
 } // boost
+
+#include <boost/capy/coro_chain.hpp>
 
 #endif

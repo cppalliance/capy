@@ -9,8 +9,7 @@
 
 #include <boost/capy/test/run_blocking.hpp>
 
-#include <boost/capy/ex/abandon.hpp>
-#include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -33,7 +32,7 @@ struct blocking_context::impl
 {
     std::mutex mtx;
     std::condition_variable cv;
-    std::queue<continuation> queue;
+    std::queue<coro_chain> queue;
     std::exception_ptr ep;
     bool done = false;
     bool abandoned = false;
@@ -46,31 +45,24 @@ blocking_context::blocking_context()
 
 blocking_context::~blocking_context()
 {
-    // Nothing will run these now; abandon them as their holder. Each is
-    // taken under the lock and abandoned outside it, since abandoning
-    // one may post another.
     auto drain = [this]
     {
         for(;;)
         {
-            continuation c;
+            coro_chain c;
             {
                 std::lock_guard<std::mutex> lock(impl_->mtx);
                 if(impl_->queue.empty())
                     return;
-                c = impl_->queue.front();
+                c = std::move(impl_->queue.front());
                 impl_->queue.pop();
             }
-            capy::abandon(c);
+            c.reset();
         }
     };
     shutdown();
-    // Takes what the unwinds post too, and the work of any service they
-    // create, which is shut down as it is created.
     drain();
     destroy();
-    // Services give up their work in shutdown(), but anything a
-    // destructor posts anyway is still destroyed.
     drain();
     delete impl_;
 }
@@ -128,7 +120,7 @@ blocking_context::run()
 
     for(;;)
     {
-        continuation c;
+        coro_chain c;
         {
             std::unique_lock<std::mutex> lock(impl_->mtx);
             impl_->cv.wait(lock, [&] {
@@ -136,10 +128,10 @@ blocking_context::run()
             });
             if(impl_->done && impl_->queue.empty())
                 break;
-            c = impl_->queue.front();
+            c = std::move(impl_->queue.front());
             impl_->queue.pop();
         }
-        safe_resume(c.h);
+        c.resume();
     }
     if(impl_->ep)
         std::rethrow_exception(impl_->ep);
@@ -149,10 +141,10 @@ blocking_context::run()
 
 void
 blocking_context::enqueue(
-    continuation const& c)
+    coro_chain&& c)
 {
     std::lock_guard<std::mutex> lock(impl_->mtx);
-    impl_->queue.push(c);
+    impl_->queue.push(std::move(c));
     impl_->cv.notify_one();
 }
 
@@ -183,19 +175,19 @@ blocking_executor::on_work_finished() const noexcept
 
 std::coroutine_handle<>
 blocking_executor::dispatch(
-    continuation& c) const
+    coro_chain&& c) const
 {
     if(running_ == ctx_)
-        return c.h;
-    ctx_->enqueue(c);
+        return c.release_handle();
+    ctx_->enqueue(std::move(c));
     return std::noop_coroutine();
 }
 
 void
 blocking_executor::post(
-    continuation& c) const
+    coro_chain&& c) const
 {
-    ctx_->enqueue(c);
+    ctx_->enqueue(std::move(c));
 }
 
 } // namespace test

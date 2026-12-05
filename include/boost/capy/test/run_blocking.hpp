@@ -96,18 +96,18 @@ struct BOOST_CAPY_DECL blocking_executor
             `std::noop_coroutine()` if the continuation was queued.
     */
     std::coroutine_handle<>
-    dispatch(continuation& c) const;
+    dispatch(coro_chain&& c) const;
 
     /** Post work for deferred execution.
 
-        Enqueues the coroutine handle into the context's work
-        queue. The handle is resumed when the blocking event
+        Enqueues the coroutine chain into the context's work
+        queue. The chain is resumed when the blocking event
         loop processes it.
 
-        @param c The continuation to enqueue.
+        @param c The chain to enqueue.
     */
     void
-    post(continuation& c) const;
+    post(coro_chain&& c) const;
 
 private:
     blocking_context* ctx_;
@@ -210,7 +210,7 @@ public:
         @param c The continuation to enqueue.
     */
     void
-    enqueue(continuation const& c);
+    enqueue(coro_chain&& c);
 };
 
 /** Forward a task's outcome to its handlers, then signal the blocking context.

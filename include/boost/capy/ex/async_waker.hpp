@@ -12,7 +12,7 @@
 #define BOOST_CAPY_EX_ASYNC_WAKER_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -148,7 +148,7 @@ public:
         friend class async_waker;
 
         async_waker* waker_;
-        continuation cont_;
+        coro_chain chain_;
         executor_ref ex_;
 
         // Declared before stop_cb_buf_: the callback accesses
@@ -175,7 +175,7 @@ public:
                     self_->canceled_ = true;
                     self_->claimed_.store(
                         true, std::memory_order_release);
-                    self_->ex_.post(self_->cont_);
+                    self_->ex_.post(std::move(self_->chain_));
                 }
             }
         };
@@ -222,6 +222,7 @@ public:
                     std::memory_order_acq_rel,
                     std::memory_order_acquire);
             }
+            std::ignore = chain_.release_handle();
         }
 
         /** Construct an awaiter for the given waker.
@@ -246,7 +247,7 @@ public:
         */
         wait_awaiter(wait_awaiter&& o) noexcept
             : waker_(o.waker_)
-            , cont_(o.cont_)
+            , chain_(std::move(o.chain_))
             , ex_(o.ex_)
             , canceled_(o.canceled_)
             , active_(std::exchange(o.active_, false))
@@ -344,8 +345,7 @@ public:
                 canceled_ = true;
                 return h;
             }
-            cont_.h = h;
-            cont_.owner = env->owner;
+            chain_ = env->park(h);
             ex_ = env->executor;
             waker_->waiter_ = this;
 
@@ -372,6 +372,7 @@ public:
                 published_ = false;
                 stop_cb_().~stop_cb_t();
                 active_ = false;
+                std::ignore = chain_.release_handle();
                 waker_->st_.store(
                     state_empty, std::memory_order_release);
                 return h;
@@ -384,6 +385,7 @@ public:
             if(env->stop_token.stop_requested())
             {
                 published_ = false;
+                std::ignore = chain_.release_handle();
                 waker_->st_.store(
                     state_empty, std::memory_order_release);
                 canceled_ = true;
@@ -448,7 +450,7 @@ public:
             }
             w->canceled_ = true;
             w->claimed_.store(true, std::memory_order_release);
-            w->ex_.post(w->cont_);
+            w->ex_.post(std::move(w->chain_));
         }
     }
 
@@ -551,7 +553,7 @@ public:
                 w->stop_cb_().~cb_t();
                 w->active_ = false;
                 w->claimed_.store(true, std::memory_order_release);
-                w->ex_.post(w->cont_);
+                w->ex_.post(std::move(w->chain_));
                 return;
             }
         } // LCOV_EXCL_LINE armed CAS lost to a stop callback or failed spuriously

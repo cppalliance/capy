@@ -13,7 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/intrusive.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -164,7 +164,7 @@ public:
         friend class async_mutex;
 
         async_mutex* m_;
-        continuation cont_;
+        coro_chain chain_;
         executor_ref ex_;
 
         // These members must be declared before stop_cb_buf_
@@ -190,7 +190,7 @@ public:
                     true, std::memory_order_acq_rel))
                 {
                     self_->canceled_ = true;
-                    self_->ex_.post(self_->cont_);
+                    self_->ex_.post(std::move(self_->chain_));
                 }
             }
         };
@@ -214,21 +214,6 @@ public:
         }
 
     public:
-        /** Destroy the awaiter, leaving the mutex unable to reach it.
-
-            If the awaiter is suspended in the wait queue, destroys the
-            stop callback and unlinks the awaiter. Neither `unlock()` nor
-            the stop callback can then reach a destroyed awaiter when the
-            coroutine frame is torn down while suspended.
-
-            If the lock was handed to this awaiter and the coroutine is
-            destroyed before it resumes, the lock is released to the next
-            waiter.
-
-            @pre Called on the executor thread. The stop callback may fire
-            from any thread, so destroying a still-suspended awaiter from
-            another thread is undefined.
-        */
         ~lock_awaiter()
         {
             if(active_)
@@ -237,6 +222,10 @@ public:
             }
             if(in_list_)
                 m_->waiters_.remove(this);
+            // If this awaiter is being destroyed while still suspended,
+            // the enclosing coroutine chain is already unwinding from its
+            // root; disarm chain_ so ~coro_chain() does not re-enter abandon().
+            std::ignore = chain_.release_handle();
             // Handed the lock but destroyed before resuming: pass it on.
             if(granted_)
             {
@@ -269,7 +258,7 @@ public:
         */
         lock_awaiter(lock_awaiter&& o) noexcept
             : m_(o.m_)
-            , cont_(o.cont_)
+            , chain_(std::move(o.chain_))
             , ex_(o.ex_)
             , claimed_(o.claimed_.load(
                 std::memory_order_relaxed))
@@ -359,8 +348,7 @@ public:
                 canceled_ = true;
                 return h;
             }
-            cont_.h = h;
-            cont_.owner = env->owner;
+            chain_ = env->park(h);
             ex_ = env->executor;
             m_->waiters_.push_back(this);
             in_list_ = true;
@@ -599,7 +587,7 @@ public:
             if(!w->claimed_.exchange(true, std::memory_order_acq_rel))
             {
                 w->canceled_ = true;
-                w->ex_.post(w->cont_);
+                w->ex_.post(std::move(w->chain_));
             }
         }
     }
@@ -676,7 +664,7 @@ public:
             auto* waiter = grant_next();
             if(!waiter)
                 break;
-            waiter->ex_.post(waiter->cont_);
+            waiter->ex_.post(std::move(waiter->chain_));
             if(scope.gone)
                 return;
         }

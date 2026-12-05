@@ -14,7 +14,7 @@
 #include <boost/capy/concept/execution_context.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <coroutine>
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
@@ -109,17 +109,17 @@ struct test_executor
     void on_work_finished() const noexcept {}
 
     std::coroutine_handle<>
-    dispatch(continuation& c) const
+    dispatch(coro_chain&& c) const
     {
         if(dispatch_count_)
             ++(*dispatch_count_);
-        return c.h;
+        return c.release_handle();
     }
 
     void
-    post(continuation& c) const
+    post(coro_chain&& c) const
     {
-        c.h.resume();
+        c.resume();
     }
 };
 
@@ -261,8 +261,7 @@ struct self_destroy_awaitable
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h, await_context const* env)
     {
-        continuation c{h, nullptr, env->owner};
-        capy::abandon(c);
+        env->park(h).reset();
         return std::noop_coroutine();
     }
     void await_resume() {}
@@ -276,11 +275,11 @@ struct self_destroy_awaitable
 struct resume_via_post
 {
     executor_ref ex;
-    mutable continuation cont;
+    mutable coro_chain chain;
 
     void operator()() const noexcept
     {
-        ex.post(cont);
+        ex.post(std::move(chain));
     }
 };
 
@@ -291,7 +290,7 @@ post_resume(
     await_context const& env,
     std::coroutine_handle<> h) noexcept
 {
-    return resume_via_post{env.executor, continuation{h, nullptr, env.owner}};
+    return resume_via_post{env.executor, env.park(h)};
 }
 
 // test awaitable that must be stopped in order to resume.
@@ -499,10 +498,10 @@ public:
 */
 struct queuing_executor
 {
-    std::queue<continuation>* queue_;
+    std::queue<coro_chain>* queue_;
     test_io_context* ctx_ = nullptr;
 
-    explicit queuing_executor(std::queue<continuation>& q)
+    explicit queuing_executor(std::queue<coro_chain>& q)
         : queue_(&q)
     {
     }
@@ -520,15 +519,15 @@ struct queuing_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        queue_->push(c);
+        queue_->push(std::move(c));
         return std::noop_coroutine();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        queue_->push(c);
+        queue_->push(std::move(c));
     }
 };
 
@@ -541,7 +540,7 @@ static_assert(Executor<queuing_executor>);
 */
 struct closing_executor
 {
-    std::queue<continuation>* q;
+    std::queue<coro_chain>* q;
     bool* closed;
 
     bool operator==(closing_executor const& o) const noexcept
@@ -557,17 +556,17 @@ struct closing_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
         if(*closed)
-            capy::abandon(c);
+            c.reset();
         else
-            q->push(c);
+            q->push(std::move(c));
     }
 };
 
@@ -585,8 +584,6 @@ static_assert(Executor<closing_executor>);
 */
 struct yield_awaitable
 {
-    continuation cont_;
-
     bool await_ready() const noexcept
     {
         return false;
@@ -595,8 +592,7 @@ struct yield_awaitable
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> h, await_context const* env)
     {
         // Post ourselves back to the queue
-        cont_.h = h;
-        env->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -622,28 +618,69 @@ struct destroy_count_t
 };
 
 /** A suspended coroutine as its holder keeps it.
-
-    Its handle, to resume it, and its segment's owner, to
-    @ref abandon it.
 */
-struct parked : continuation
+struct parked
 {
+    coro_chain chain_;
+    std::coroutine_handle<> raw_h_{};
+
+    parked() = default;
+    parked(parked&&) = default;
+    parked& operator=(parked&&) = default;
+
+    ~parked()
+    {
+        // Disarm on normal scope exit so tests that exit without
+        // explicitly calling reset() or resume() behave as before,
+        // or call reset() when explicitly testing abandonment.
+        std::ignore = chain_.release_handle();
+    }
+
     /// Return true while a coroutine is parked here.
     explicit operator bool() const noexcept
     {
-        return static_cast<bool>(h);
+        return static_cast<bool>(chain_) || static_cast<bool>(raw_h_);
     }
 
     /// Resume the parked coroutine.
-    void resume() const
+    void resume()
     {
-        h.resume();
+        if(chain_)
+        {
+            raw_h_ = {};
+            chain_.resume();
+        }
+        else if(raw_h_)
+        {
+            std::exchange(raw_h_, nullptr).resume();
+        }
+    }
+
+    /// Abandon the parked coroutine chain.
+    void reset() noexcept
+    {
+        if(chain_)
+        {
+            raw_h_ = {};
+            chain_.reset();
+        }
+        else if(raw_h_)
+        {
+            std::exchange(raw_h_, nullptr).destroy();
+        }
+    }
+
+    /// Release as a coro_chain for posting to an executor.
+    coro_chain take() noexcept
+    {
+        raw_h_ = {};
+        return std::move(chain_);
     }
 };
 
 /** Parks the awaiting coroutine, handing it to the test.
 
-    The test then plays the holder: resume `*slot`, or abandon it as a
+    The test then plays the holder: resume `*slot`, or reset it as a
     context's teardown would.
 */
 struct park_awaitable
@@ -655,8 +692,8 @@ struct park_awaitable
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
     {
-        slot->h = h;
-        slot->owner = env->owner;
+        slot->chain_ = env->park(h);
+        slot->raw_h_ = h;
         return std::noop_coroutine();
     }
 
@@ -807,13 +844,13 @@ struct lease
 
 /// Resume queued continuations in FIFO order until the queue is empty.
 inline void
-pump(std::queue<continuation>& q)
+pump(std::queue<coro_chain>& q)
 {
     while(!q.empty())
     {
-        auto c = q.front();
+        auto c = std::move(q.front());
         q.pop();
-        safe_resume(c.h);
+        c.resume();
     }
 }
 

@@ -9,9 +9,8 @@
 //
 
 #include <boost/capy/ex/thread_pool.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/thread_local_ptr.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/thread_name.hpp>
 #include <algorithm>
@@ -20,6 +19,7 @@
 #include <cstdio>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 /*
@@ -63,36 +63,21 @@ class thread_pool::impl
     // resume) and post.
     static inline detail::thread_local_ptr<impl const> current_;
 
-    // Intrusive queue of continuations: the next link is stored in
-    // continuation::reserved (typed continuation* round-tripped through
-    // void*). No per-post allocation: the continuation is owned by the caller.
-    continuation* head_ = nullptr;
-    continuation* tail_ = nullptr;
+    chain_queue queue_;
 
-    void push(continuation* c) noexcept
+    void push(coro_chain&& c) noexcept
     {
-        c->reserved = nullptr;
-        if(tail_)
-            tail_->reserved = c;
-        else
-            head_ = c;
-        tail_ = c;
+        queue_.push(std::move(c));
     }
 
-    continuation* pop() noexcept
+    coro_chain pop() noexcept
     {
-        if(!head_)
-            return nullptr;
-        continuation* c = head_;
-        head_ = static_cast<continuation*>(head_->reserved);
-        if(!head_)
-            tail_ = nullptr;
-        return c;
+        return queue_.pop();
     }
 
     bool empty() const noexcept
     {
-        return head_ == nullptr;
+        return queue_.empty();
     }
 
     std::mutex mutex_;
@@ -123,15 +108,17 @@ public:
     {
         for(;;)
         {
-            continuation* c;
+            coro_chain c;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 c = pop();
             }
             if(!c)
                 return;
-            if(c->h && c->h != std::noop_coroutine())
-                capy::abandon(*c);
+            if(c.handle() == std::noop_coroutine())
+                std::ignore = c.release_handle();
+            else
+                c.reset();
         }
     }
 
@@ -148,7 +135,7 @@ public:
     }
 
     void
-    post(continuation& c)
+    post(coro_chain&& c)
     {
         if(!started_.load(std::memory_order_acquire))
         {
@@ -158,14 +145,14 @@ public:
                 {
                     // Stopped before any thread started: nothing will
                     // run it, and the destructor's drain abandons it.
-                    push(&c);
+                    push(std::move(c));
                     return;
                 }
             }
             ensure_started();
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        push(&c);
+        push(std::move(c));
         // Under the lock so the pool cannot drain, join, and
         // destroy the condition variable mid-signal.
         work_cv_.notify_one();
@@ -274,7 +261,7 @@ private:
 
         for(;;)
         {
-            continuation* c = nullptr;
+            coro_chain c;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 work_cv_.wait(lock, [this]{
@@ -286,7 +273,7 @@ private:
                 c = pop();
             }
             if(c)
-                safe_resume(c->h);
+                c.resume();
         }
     }
 };
@@ -299,12 +286,8 @@ thread_pool::
     impl_->stop();
     impl_->join();
     shutdown();
-    // Takes what the unwinds post too, and the work of any service they
-    // create, which is shut down as it is created.
     impl_->drain_abandoned();
     destroy();
-    // Services give up their work in shutdown(), but anything a
-    // destructor posts anyway is still destroyed.
     impl_->drain_abandoned();
     delete impl_;
 }
@@ -356,18 +339,18 @@ on_work_finished() const noexcept
 
 void
 thread_pool::executor_type::
-post(continuation& c) const
+post(coro_chain&& c) const
 {
-    pool_->impl_->post(c);
+    pool_->impl_->post(std::move(c));
 }
 
 std::coroutine_handle<>
 thread_pool::executor_type::
-dispatch(continuation& c) const
+dispatch(coro_chain&& c) const
 {
     if(pool_->impl_->running_in_this_thread())
-        return c.h;
-    pool_->impl_->post(c);
+        return c.release_handle();
+    pool_->impl_->post(std::move(c));
     return std::noop_coroutine();
 }
 

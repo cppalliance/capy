@@ -13,11 +13,10 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/results_combinators.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <coroutine>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/detail/owned_range.hpp>
 #include <boost/capy/ex/frame_alloc_mixin.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -95,7 +94,7 @@ struct when_all_core
     using stop_callback_t = std::stop_callback<stop_callback_fn>;
     std::optional<stop_callback_t> parent_stop_callback_;
 
-    continuation continuation_;
+    coro_chain parent_;
     await_context const* caller_env_ = nullptr;
 
     // Set when a branch is abandoned before finishing: the parent is
@@ -109,8 +108,8 @@ struct when_all_core
         stop_source_.request_stop();
         if(remaining_count_.fetch_sub(1, std::memory_order_acq_rel) == 1)
         {
-            auto parent = continuation_;
-            capy::abandon(parent);
+            auto parent = std::move(parent_);
+            parent.reset();
         }
     }
 
@@ -140,7 +139,6 @@ struct when_all_state
 
     when_all_core core_;
     std::tuple<result_holder<Ts>...> results_;
-    std::array<continuation, task_count> runner_handles_{};
 
     std::atomic<bool> has_error_{false};
     std::error_code first_error_;
@@ -172,7 +170,6 @@ struct when_all_homogeneous_state
 {
     when_all_core core_;
     std::vector<std::optional<T>> results_;
-    std::unique_ptr<continuation[]> runner_handles_;
 
     std::atomic<bool> has_error_{false};
     std::error_code first_error_;
@@ -180,7 +177,6 @@ struct when_all_homogeneous_state
     explicit when_all_homogeneous_state(std::size_t count)
         : core_(count)
         , results_(count)
-        , runner_handles_(std::make_unique<continuation[]>(count))
     {
     }
 
@@ -204,14 +200,12 @@ template<>
 struct when_all_homogeneous_state<std::tuple<>>
 {
     when_all_core core_;
-    std::unique_ptr<continuation[]> runner_handles_;
 
     std::atomic<bool> has_error_{false};
     std::error_code first_error_;
 
     explicit when_all_homogeneous_state(std::size_t count)
         : core_(count)
-        , runner_handles_(std::make_unique<continuation[]>(count))
     {
     }
 
@@ -243,7 +237,7 @@ struct when_all_runner
         std::size_t index_ = 0;
         await_context env_;
         // Owns the branch's segment.
-        chain_owner segment_;
+        chain_state chain_;
         bool done_ = false;
 
         ~promise_type()
@@ -275,13 +269,13 @@ struct when_all_runner
                     auto* counter = &core.remaining_count_;
                     auto* lost = &core.lost_;
                     auto* caller_env = core.caller_env_;
-                    auto& cont = core.continuation_;
+                    auto& parent = core.parent_;
 
                     p_->done_ = true;
                     // Resumed to unwind its abandoned branch: lost, not
                     // finished. Stop is requested while this branch
                     // still holds its share.
-                    if(p_->segment_.abandoned())
+                    if(p_->chain_.abandoned())
                     {
                         lost->store(true, std::memory_order_relaxed);
                         core.stop_source_.request_stop();
@@ -293,11 +287,11 @@ struct when_all_runner
                         return detail::symmetric_transfer(std::noop_coroutine());
                     if(lost->load(std::memory_order_relaxed))
                     {
-                        auto parent = cont;
-                        capy::abandon(parent);
+                        auto p = std::move(parent);
+                        p.reset();
                         return detail::symmetric_transfer(std::noop_coroutine());
                     }
-                    return detail::symmetric_transfer(caller_env->executor.dispatch(cont));
+                    return detail::symmetric_transfer(caller_env->executor.dispatch(std::move(parent)));
                 }
                 void await_resume() const noexcept {} // LCOV_EXCL_LINE final_suspend awaiter, never resumed
             };
@@ -317,11 +311,39 @@ struct when_all_runner
         template<class Awaitable>
         struct transform_awaiter
         {
-            std::decay_t<Awaitable> a_;
+            Awaitable& a_;
             promise_type* p_;
 
-            bool await_ready() { return a_.await_ready(); }
-            decltype(auto) await_resume() { return a_.await_resume(); }
+            bool await_ready()
+            {
+                p_->chain_.bind(
+                    std::coroutine_handle<promise_type>::from_promise(*p_),
+                    p_->env_.executor,
+                    p_->env_.frame_allocator);
+                return a_.await_ready();
+            }
+
+            auto await_resume()
+            {
+#ifndef NDEBUG
+                BOOST_CAPY_ASSERT(!p_->env_.is_parked());
+#endif
+                using R = decltype(a_.await_resume());
+                bool const unwinding = p_->chain_.abandoned();
+                if constexpr (std::is_void_v<R>)
+                {
+                    if(unwinding)
+                        return false;
+                    a_.await_resume();
+                    return true;
+                }
+                else
+                {
+                    if(unwinding)
+                        return std::optional<R>();
+                    return std::optional<R>(a_.await_resume());
+                }
+            }
 
             template<class Promise>
             auto await_suspend(std::coroutine_handle<Promise> h)
@@ -340,8 +362,7 @@ struct when_all_runner
             using A = std::decay_t<Awaitable>;
             if constexpr (ContextAwaitable<A>)
             {
-                return transform_awaiter<Awaitable>{
-                    std::forward<Awaitable>(a), this};
+                return transform_awaiter<A>{a, this};
             }
             else
             {
@@ -386,7 +407,7 @@ make_when_all_homogeneous_runner(Awaitable* inner, StateType* state, std::size_t
     // a runner destroyed unstarted owns no branch, and one destroyed
     // unfinished destroys it before its promise reports the loss.
     Awaitable a(std::move(*inner));
-    auto r = co_await abandonable<Awaitable>{a};
+    auto r = co_await a;
     if(!r)
         co_return;
     auto& result = *r;
@@ -417,7 +438,7 @@ make_when_all_results_runner(Awaitable* inner, when_all_state<Ts...>* state)
     // a runner destroyed unstarted owns no branch, and one destroyed
     // unfinished destroys it before its promise reports the loss.
     Awaitable a(std::move(*inner));
-    auto r = co_await abandonable<Awaitable>{a};
+    auto r = co_await a;
     if(!r)
         co_return;
     auto ec = std::get<0>(*r);
@@ -456,8 +477,7 @@ public:
     std::coroutine_handle<> await_suspend(
         std::coroutine_handle<> continuation, await_context const* caller_env)
     {
-        state_->core_.continuation_.h = continuation;
-        state_->core_.continuation_.owner = caller_env->owner;
+        state_->core_.parent_ = caller_env->park(continuation);
         state_->core_.caller_env_ = caller_env;
 
         if(caller_env->stop_token.stop_possible())
@@ -494,14 +514,15 @@ private:
             &std::get<I>(*awaitables_), state_);
 
         auto h = runner.release();
-        h.promise().state_ = state_;
-        h.promise().segment_.bind(h, caller_ex);
-        h.promise().env_ = await_context{caller_ex, token,
+        auto& rp = h.promise();
+        rp.state_ = state_;
+        rp.env_ = await_context{caller_ex, token,
             state_->core_.caller_env_->frame_allocator,
-            &h.promise().segment_};
+            &rp.chain_};
+        rp.chain_.bind_root(h);
+        rp.chain_.arm_root();
 
-        state_->runner_handles_[I].h = std::coroutine_handle<>{h};
-        state_->core_.caller_env_->executor.post(state_->runner_handles_[I]);
+        state_->core_.caller_env_->executor.post(coro_chain::from_address(&rp.chain_));
     }
 };
 
@@ -559,8 +580,7 @@ public:
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> continuation, await_context const* caller_env)
     {
-        state_->core_.continuation_.h = continuation;
-        state_->core_.continuation_.owner = caller_env->owner;
+        state_->core_.parent_ = caller_env->park(continuation);
         state_->core_.caller_env_ = caller_env;
 
         if(caller_env->stop_token.stop_possible())
@@ -576,6 +596,7 @@ public:
         auto token = state_->core_.stop_source_.get_token();
 
         // Phase 1: Create all runners without dispatching.
+        chain_queue pending;
         std::size_t index = 0;
         for(auto&& a : *range_)
         {
@@ -583,22 +604,23 @@ public:
                 &a, state_, index);
 
             auto h = runner.release();
-            h.promise().state_ = state_;
-            h.promise().index_ = index;
-            h.promise().segment_.bind(h, caller_env->executor);
-            h.promise().env_ = await_context{caller_env->executor, token,
-                caller_env->frame_allocator, &h.promise().segment_};
+            auto& rp = h.promise();
+            rp.state_ = state_;
+            rp.index_ = index;
+            rp.env_ = await_context{caller_env->executor, token,
+                caller_env->frame_allocator, &rp.chain_};
+            rp.chain_.bind_root(h);
+            rp.chain_.arm_root();
 
-            state_->runner_handles_[index].h = std::coroutine_handle<>{h};
+            pending.push(coro_chain::from_address(&rp.chain_));
             ++index;
         }
 
         // Phase 2: Post all runners. Any may complete synchronously.
         // After last post, state_ and this may be destroyed.
-        auto* handles = state_->runner_handles_.get();
-        std::size_t count = state_->core_.remaining_count_.load(std::memory_order_relaxed);
-        for(std::size_t i = 0; i < count; ++i)
-            caller_env->executor.post(handles[i]);
+        auto ex = caller_env->executor;
+        while(auto c = pending.pop())
+            ex.post(std::move(c));
 
         return std::noop_coroutine();
     }

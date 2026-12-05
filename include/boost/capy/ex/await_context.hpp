@@ -12,6 +12,7 @@
 #define BOOST_CAPY_AWAIT_CONTEXT_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 
 #include <coroutine>
@@ -20,8 +21,6 @@
 
 namespace boost {
 namespace capy {
-
-class chain_owner;
 
 /** Carries the executor, stop token, and frame allocator through a coroutine chain.
 
@@ -48,7 +47,7 @@ class chain_owner;
     @par Example
     @par !example example
 
-    @see @ref ContextAwaitable, @ref ContextRunnable
+    @see @ref ContextAwaitable, @ref ContextRunnable, @ref coro_chain
 */
 struct await_context
 {
@@ -64,23 +63,44 @@ struct await_context
     */
     std::pmr::memory_resource* frame_allocator = nullptr;
 
-    /** The owner of the chain segment running in this environment.
+    /** The shared chain state for the segment running in this environment.
 
         Set by whatever started the segment (`run_async`, `run` on
-        another executor, a `when_all` or `when_any` branch). An
-        awaitable that parks or queues a coroutine copies it into the
-        @ref continuation it keeps, so a holder can @ref abandon the
-        segment. Null when nothing owns the segment.
-
-        Some code starts a task under an environment it builds itself,
-        rather than through `run_async`, `run` or a join. Such code must
-        either own the segment, binding a @ref chain_owner, or ensure
-        nothing awaits the coroutines that could be abandoned. With no
-        owner, @ref abandon destroys only the frame it is given, and any
-        frame awaiting it is left holding a destroyed frame.
+        another executor, a `when_all` or `when_any` branch, or
+        @ref root_promise_base). An awaitable that parks or queues a
+        coroutine calls @ref park to obtain an owning @ref coro_chain.
     */
-    chain_owner* owner = nullptr;
+    chain_state* chain = nullptr;
 
+    /** Record `h` as the parked leaf coroutine and return an owning `coro_chain`.
+
+        @pre `chain != nullptr`
+        @param h The suspended leaf coroutine handle.
+        @return An armed @ref coro_chain owning the suspended chain.
+    */
+    coro_chain park(std::coroutine_handle<> h) const noexcept
+    {
+        BOOST_CAPY_ASSERT(chain);
+        chain->set_leaf(h, frame_allocator);
+        return coro_chain::from_address(chain);
+    }
+
+    /** Check whether the chain segment is currently unwinding after abandonment.
+
+        @return `true` if the segment is unwinding; otherwise `false`.
+    */
+    bool is_unwinding() const noexcept
+    {
+        return chain && chain->abandoned();
+    }
+
+#ifndef NDEBUG
+    /// Return true in debug builds if a parked handle has not yet been consumed.
+    bool is_parked() const noexcept
+    {
+        return chain && chain->is_parked();
+    }
+#endif
 };
 
 } // capy

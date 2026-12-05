@@ -9,7 +9,7 @@
 
 #include "src/ex/detail/strand_impl.hpp"
 #include <boost/capy/ex/detail/strand_service.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/config.hpp>
 #include <coroutine>
 #include <memory>
@@ -82,7 +82,7 @@ public:
 
     // Returns the service when the caller must post an invoker.
     static strand_service_impl*
-    enqueue(strand_impl& impl, continuation& c)
+    enqueue(strand_impl& impl, coro_chain&& c)
     {
         // A closed strand never locks: the mutex it borrowed may have
         // gone with its service.
@@ -91,7 +91,7 @@ public:
             std::lock_guard<std::mutex> lock(*impl.mutex_);
             if(auto* svc = impl.service_.load(std::memory_order_relaxed))
             {
-                impl.pending_.push(c);
+                impl.pending_.push(std::move(c));
                 if(!impl.locked_)
                 {
                     impl.locked_ = true;
@@ -100,8 +100,8 @@ public:
                 return nullptr;
             }
         }
-        // Shut down: nothing will run it, so abandon it as its holder.
-        capy::abandon(c);
+        // Shut down: nothing will run it, so unwind it as its holder.
+        c.reset();
         return nullptr;
     }
 
@@ -112,20 +112,19 @@ public:
         taken
     };
 
-    // Takes back a continuation whose invoker could not be posted.
+    // Takes back a chain whose invoker could not be posted.
     // `taken` means a shutdown took it first and abandoned it.
     static withdrawal
-    withdraw(strand_impl& impl, continuation& c) noexcept
+    withdraw(strand_impl& impl, coro_chain& out) noexcept
     {
         std::lock_guard<std::mutex> lock(*impl.mutex_);
         if(!impl.service_.load(std::memory_order_relaxed))
             return withdrawal::taken;
         // Nothing takes from the queue while it waits for an invoker,
-        // so `c` is still first.
-        BOOST_CAPY_ASSERT(impl.pending_.front() == &c);
-        std::ignore = c;
-        impl.pending_.pop_front();
-        // Posts queued behind `c` returned trusting its invoker, so
+        // so the item is still first.
+        out = impl.pending_.pop_front();
+        BOOST_CAPY_ASSERT(static_cast<bool>(out));
+        // Posts queued behind `out` returned trusting its invoker, so
         // the strand stays locked until one runs them.
         if(!impl.pending_.empty())
             return withdrawal::followed;
@@ -203,15 +202,7 @@ protected:
                 std::lock_guard<std::mutex> impl_lock(*p->mutex_);
                 p->locked_ = true;
                 p->service_.store(nullptr, std::memory_order_release);
-                auto b = p->pending_.take_all();
-                if(b.head)
-                {
-                    if(doomed.tail)
-                        doomed.tail->reserved = b.head;
-                    else
-                        doomed.head = b.head;
-                    doomed.tail = b.tail;
-                }
+                doomed.splice(p->pending_.take_all());
             }
         }
         // Outside the mutexes: a destroyed frame may drop the last
@@ -242,7 +233,7 @@ struct strand_invoker
     {
         // Stored in the coroutine frame so its address is stable for
         // posting to the inner executor.
-        continuation self_;
+        chain_state self_;
 
         // The service is the one enqueue() saw under the strand's lock;
         // the impl's own pointer may be cleared by a concurrent shutdown.
@@ -330,14 +321,17 @@ strand_service_impl::post_invoker(
 {
     auto invoker = make_invoker(svc, std::move(impl));
     auto& self = invoker.h_.promise().self_;
-    self.h = invoker.h_;
+    self.bind_root(invoker.h_);
+    self.arm_root();
+    coro_chain c = coro_chain::from_address(&self);
     try
     {
-        ex.post(self);
+        ex.post(std::move(c));
     }
     catch(...)
     {
-        invoker.h_.destroy();
+        // If ex.post threw before taking ownership, c is still armed
+        // and its destructor destroys invoker.h_.
         throw;
     }
 }
@@ -350,7 +344,7 @@ post_or_withdraw(
     strand_service_impl* svc,
     std::shared_ptr<strand_impl> const& impl,
     executor_ref ex,
-    continuation& c)
+    coro_chain& caller_c)
 {
     try
     {
@@ -359,7 +353,7 @@ post_or_withdraw(
     catch(...)
     {
         using withdrawal = strand_service_impl::withdrawal;
-        auto const w = strand_service_impl::withdraw(*impl, c);
+        auto const w = strand_service_impl::withdraw(*impl, caller_c);
         if(w == withdrawal::taken)
             return;
         if(w == withdrawal::followed)
@@ -410,12 +404,12 @@ strand_service::
 dispatch(
     std::shared_ptr<strand_impl> const& impl,
     executor_ref ex,
-    continuation& c)
+    coro_chain&& c)
 {
     if(running_in_this_thread(*impl))
-        return c.h;
+        return c.release_handle();
 
-    if(auto* svc = strand_service_impl::enqueue(*impl, c))
+    if(auto* svc = strand_service_impl::enqueue(*impl, std::move(c)))
         post_or_withdraw(svc, impl, ex, c);
     return std::noop_coroutine();
 }
@@ -425,9 +419,9 @@ strand_service::
 post(
     std::shared_ptr<strand_impl> const& impl,
     executor_ref ex,
-    continuation& c)
+    coro_chain&& c)
 {
-    if(auto* svc = strand_service_impl::enqueue(*impl, c))
+    if(auto* svc = strand_service_impl::enqueue(*impl, std::move(c)))
         post_or_withdraw(svc, impl, ex, c);
 }
 
