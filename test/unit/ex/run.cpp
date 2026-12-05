@@ -11,7 +11,6 @@
 #include <boost/capy/ex/run.hpp>
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
@@ -72,7 +71,7 @@ struct park_plain
     parked* slot;
 
     bool await_ready() const noexcept { return false; }
-    void await_suspend(std::coroutine_handle<> h) noexcept { slot->h = h; }
+    void await_suspend(std::coroutine_handle<> h) noexcept { slot->raw_h_ = h; }
     void await_resume() const noexcept {}
 };
 
@@ -636,7 +635,7 @@ struct run_test
     // Executor that queues posts and counts outstanding work.
     struct counting_queue_executor
     {
-        std::queue<continuation>* q_;
+        std::queue<coro_chain>* q_;
         int* work_;
 
         bool operator==(counting_queue_executor const& o) const noexcept
@@ -649,14 +648,14 @@ struct run_test
         }
         void on_work_started() const noexcept { ++*work_; }
         void on_work_finished() const noexcept { --*work_; }
-        std::coroutine_handle<> dispatch(continuation& c) const
+        std::coroutine_handle<> dispatch(coro_chain&& c) const
         {
-            q_->push(c);
+            q_->push(std::move(c));
             return std::noop_coroutine();
         }
-        void post(continuation& c) const
+        void post(coro_chain&& c) const
         {
-            q_->push(c);
+            q_->push(std::move(c));
         }
     };
 
@@ -680,7 +679,7 @@ struct run_test
         };
         run_async(caller)(owner(destroy_count_t(owner_down)));
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(owner_down, 1);
         BOOST_TEST(mr.allocs.load() > 0);
@@ -708,7 +707,7 @@ struct run_test
         BOOST_TEST(slot);
         auto* const before = get_current_frame_allocator();
         set_current_frame_allocator(&mine);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST(get_current_frame_allocator() == &mine);
         set_current_frame_allocator(before);
     }
@@ -717,7 +716,7 @@ struct run_test
     void testInnerTeardownFreesBeforeResourceOwnerEx()
     {
         lease_resource mr;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int child_down = 0, owner_down = 0, n = 0;
         parked slot;
         queuing_executor caller(q);
@@ -736,7 +735,7 @@ struct run_test
         run_async(caller)(owner(destroy_count_t(owner_down)));
         pump(q);
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         pump(q);
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(owner_down, 1);
@@ -765,7 +764,7 @@ struct run_test
             };
             run_async(caller)(parent(destroy_count_t(parent_down)));
             BOOST_TEST(slot);
-            capy::abandon(slot);
+            slot.reset();
         }
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
@@ -778,7 +777,7 @@ struct run_test
     void testInnerTeardownWithRunExAllocator()
     {
         alloc_counts st;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int child_down = 0, parent_down = 0, n = 0;
         parked slot;
         {
@@ -797,7 +796,7 @@ struct run_test
             run_async(caller)(parent(destroy_count_t(parent_down)));
             pump(q);
             BOOST_TEST(slot);
-            capy::abandon(slot);
+            slot.reset();
             pump(q);
         }
         BOOST_TEST_EQ(child_down, 1);
@@ -810,7 +809,7 @@ struct run_test
     // the caller's executor; running it destroys the parent there.
     void testInnerTeardownReapsParentOnCallerExecutor()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int work = 0, child_down = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -828,7 +827,7 @@ struct run_test
         BOOST_TEST(slot);
         BOOST_TEST_EQ(work, 2); // run_async's guard and run(ex)'s hold
 
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 0); // not inline: queued on caller
         BOOST_TEST_EQ(q.size(), 1u);
@@ -845,7 +844,7 @@ struct run_test
     {
         struct closing_executor
         {
-            std::queue<continuation>* q_;
+            std::queue<coro_chain>* q_;
             bool* closed_;
 
             bool operator==(closing_executor const& o) const noexcept
@@ -858,21 +857,21 @@ struct run_test
             }
             void on_work_started() const noexcept {}
             void on_work_finished() const noexcept {}
-            std::coroutine_handle<> dispatch(continuation& c) const
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
             {
-                post(c);
+                post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(continuation& c) const
+            void post(coro_chain&& c) const
             {
                 if(*closed_)
-                    capy::abandon(c);
+                    c.reset();
                 else
-                    q_->push(c);
+                    q_->push(std::move(c));
             }
         };
         alloc_counts st;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         bool closed = false;
         int child_down = 0, parent_down = 0, n = 0;
         parked slot;
@@ -891,7 +890,7 @@ struct run_test
         pump(q);
         BOOST_TEST(slot);
         closed = true;
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST(st.allocs > 0);
@@ -902,7 +901,7 @@ struct run_test
     // boundary instead; the inner task and the parent still come down.
     void testClosedInnerExecutorDestroysBoundary()
     {
-        std::queue<continuation> q, iq;
+        std::queue<coro_chain> q, iq;
         bool closed = false;
         int work = 0, child_down = 0, parent_down = 0;
         parked slot;
@@ -926,7 +925,7 @@ struct run_test
         BOOST_TEST(slot);
 
         closed = true;
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST(iq.empty());
         BOOST_TEST_EQ(parent_down, 0);
@@ -941,7 +940,7 @@ struct run_test
     // it still destroys the parent.
     void testDrainedUnwindDestroysParent()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int work = 0, child_down = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -957,10 +956,10 @@ struct run_test
         };
         run_async(caller)(parent(destroy_count_t(parent_down)));
         pump(q);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(q.size(), 1u);
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST_EQ(work, 0);
@@ -971,7 +970,7 @@ struct run_test
     // resumed.
     void testRunHoldsCallerWork()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int work = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -990,7 +989,7 @@ struct run_test
         slot.resume();          // child finishes, parent posted
         BOOST_TEST_EQ(work, 2); // still held while the parent is queued
         BOOST_TEST_EQ(q.size(), 1u);
-        q.front().h.resume();     // parent resumes, run(ex) releases
+        q.front().resume();     // parent resumes, run(ex) releases
         q.pop();
         BOOST_TEST_EQ(work, 0);
         pump(q);
@@ -1001,7 +1000,7 @@ struct run_test
     // still releases run(ex)'s hold.
     void testDrainedParentReleasesWork()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int work = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -1018,7 +1017,7 @@ struct run_test
         pump(q);
         slot.resume();
         BOOST_TEST_EQ(q.size(), 1u);
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         pump(q);
         BOOST_TEST_EQ(parent_down, 1);
@@ -1037,11 +1036,11 @@ struct run_test
         }
         void on_work_started() const noexcept {}
         void on_work_finished() const noexcept {}
-        std::coroutine_handle<> dispatch(continuation&) const
+        std::coroutine_handle<> dispatch(coro_chain&&) const
         {
             throw std::runtime_error("dispatch");
         }
-        void post(continuation&) const
+        void post(coro_chain&&) const
         {
             throw std::runtime_error("post");
         }
@@ -1053,11 +1052,12 @@ struct run_test
     // so inside a task the throw terminates instead.
     void testRunExPostThrows()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         int work = 0, child_down = 0;
         bool caught = false;
         counting_queue_executor caller{&q, &work};
-        await_context env{executor_ref(caller), {}, nullptr};
+        chain_state st;
+        await_context env{executor_ref(caller), {}, nullptr, &st};
         auto child = [](destroy_count_t) -> task<void> { co_return; };
         {
             auto aw = capy::run(throwing_post_executor{})(
@@ -1087,7 +1087,8 @@ struct run_test
     {
         int n = 0;
         test_executor caller(n);
-        await_context env{executor_ref(caller), {}, nullptr};
+        chain_state st;
+        await_context env{executor_ref(caller), {}, nullptr, &st};
         auto t = parent();
         t.handle().promise().set_environment(&env);
         t.handle().resume();

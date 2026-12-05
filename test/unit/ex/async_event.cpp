@@ -12,7 +12,6 @@
 
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/error.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -78,7 +77,7 @@ struct async_event_test
     testSingleWaiter()
     {
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         bool resumed = false;
@@ -90,8 +89,10 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         h.resume();
@@ -101,7 +102,7 @@ struct async_event_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -114,7 +115,7 @@ struct async_event_test
     testMultipleWaiters()
     {
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         int count = 0;
@@ -137,11 +138,13 @@ struct async_event_test
         t2.release();
         t3.release();
 
-        await_context env;
-        env.executor = executor_ref(ex);
-        h1.promise().set_environment(&env);
-        h2.promise().set_environment(&env);
-        h3.promise().set_environment(&env);
+        chain_state st1, st2, st3;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
+        h1.promise().set_environment(&env1);
+        h2.promise().set_environment(&env2);
+        h3.promise().set_environment(&env3);
 
         h1.resume();
         h2.resume();
@@ -152,7 +155,7 @@ struct async_event_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -194,7 +197,7 @@ struct async_event_test
     testSetClearSetSequence()
     {
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         int count = 0;
@@ -208,8 +211,10 @@ struct async_event_test
 
         auto h1 = t1.handle();
         t1.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
+        env.chain = &st;
         h1.promise().set_environment(&env);
         h1.resume();
         BOOST_TEST_EQ(count, 0);
@@ -217,7 +222,7 @@ struct async_event_test
         event.set();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
         BOOST_TEST_EQ(count, 1);
@@ -241,7 +246,7 @@ struct async_event_test
         event.set();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
         BOOST_TEST_EQ(count, 2);
@@ -252,7 +257,7 @@ struct async_event_test
     testResumeOrder()
     {
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         std::vector<int> order;
@@ -275,11 +280,13 @@ struct async_event_test
         t2.release();
         t3.release();
 
-        await_context env;
-        env.executor = executor_ref(ex);
-        h1.promise().set_environment(&env);
-        h2.promise().set_environment(&env);
-        h3.promise().set_environment(&env);
+        chain_state st1, st2, st3;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
+        h1.promise().set_environment(&env1);
+        h2.promise().set_environment(&env2);
+        h3.promise().set_environment(&env3);
 
         h1.resume();
         h2.resume();
@@ -288,7 +295,7 @@ struct async_event_test
         event.set();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -315,7 +322,7 @@ struct async_event_test
     {
         // Stop token cancels a waiting coroutine
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -331,9 +338,11 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
         env.stop_token = ss.get_token();
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         h.resume();
@@ -343,7 +352,7 @@ struct async_event_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -359,7 +368,7 @@ struct async_event_test
     {
         // Cancel one waiter, set() wakes the rest
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -382,15 +391,18 @@ struct async_event_test
 
         auto h1 = w1.handle();
         w1.release();
+        chain_state st1, st2;
         await_context env1;
         env1.executor = executor_ref(ex);
         env1.stop_token = ss.get_token();
+        env1.chain = &st1;
         h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
         await_context env2;
         env2.executor = executor_ref(ex);
+        env2.chain = &st2;
         h2.promise().set_environment(&env2);
 
         h1.resume();
@@ -402,7 +414,7 @@ struct async_event_test
         ss.request_stop();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
         BOOST_TEST(w1_done);
@@ -413,7 +425,7 @@ struct async_event_test
         event.set();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
         BOOST_TEST(w2_done);
@@ -428,7 +440,7 @@ struct async_event_test
     {
         // Pre-signaled token on contended event
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -495,7 +507,7 @@ struct async_event_test
         // Destroying a coroutine while suspended properly
         // unlinks the awaiter
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         auto t = [](async_event& ev) -> task<void> {
@@ -505,8 +517,10 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
+        env.chain = &st;
         h.promise().set_environment(&env);
         h.resume();
 
@@ -524,7 +538,7 @@ struct async_event_test
         // set() claims the waiter first, stop callback
         // loses the race -- no double resume
         async_event event;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -540,9 +554,11 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
         env.stop_token = ss.get_token();
+        env.chain = &st;
         h.promise().set_environment(&env);
         h.resume();
         BOOST_TEST(!done);
@@ -555,7 +571,7 @@ struct async_event_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -583,8 +599,10 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         h.resume();
@@ -626,11 +644,13 @@ struct async_event_test
         t2.release();
         t3.release();
 
-        await_context env;
-        env.executor = executor_ref(ex);
-        h1.promise().set_environment(&env);
-        h2.promise().set_environment(&env);
-        h3.promise().set_environment(&env);
+        chain_state st1, st2, st3;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
+        h1.promise().set_environment(&env1);
+        h2.promise().set_environment(&env2);
+        h3.promise().set_environment(&env3);
 
         h1.resume();
         h2.resume();
@@ -668,9 +688,11 @@ struct async_event_test
 
         auto h = t.handle();
         t.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
         env.stop_token = ss.get_token();
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         h.resume();
@@ -752,7 +774,7 @@ struct async_event_test
             auto [r] = co_await e.wait();
             out = r;
         };
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         run_async(queuing_executor(q))(waiter(*ev, ec, destroy_count_t(down)));
         pump(q);
         ev.reset();
@@ -772,7 +794,7 @@ struct async_event_test
         int inner_down = 0, outer_down = 0, server_down = 0;
         int canceled = 0;
         parked slot;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         auto inner = [&](async_event& e, destroy_count_t) -> task<void>
         {
@@ -799,13 +821,13 @@ struct async_event_test
         pump(q);
         BOOST_TEST(slot);
 
-        capy::abandon(slot);
+        slot.reset();
         // Run only the posted unwind; the canceled waiters it posts
         // stay queued.
         BOOST_TEST_EQ(q.size(), 1u);
-        auto unwind = q.front();
+        auto unwind = std::move(q.front());
         q.pop();
-        unwind.h.resume();
+        unwind.resume();
         BOOST_TEST_EQ(server_down, 1);
         BOOST_TEST_EQ(inner_down, 0);
         BOOST_TEST_EQ(q.size(), static_cast<std::size_t>(count));
@@ -813,13 +835,13 @@ struct async_event_test
         // Half resume, half are torn down with their context.
         for(int i = 0; i < count / 2; ++i)
         {
-            auto c = q.front();
+            auto c = std::move(q.front());
             q.pop();
-            c.h.resume();
+            c.resume();
         }
         while(!q.empty())
         {
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
         }
         BOOST_TEST_EQ(canceled, count / 2);
@@ -832,7 +854,7 @@ struct async_event_test
     // destroyed frame owned.
     void testSetWhenPostDestroysOwner()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -857,7 +879,7 @@ struct async_event_test
     // The same, with set() called from a destructor inside a teardown.
     void testSetFromTeardownWhenPostDestroysOwner()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -880,7 +902,7 @@ struct async_event_test
             ~set_on_exit() { (*e)->set(); }
         };
         parked slot;
-        std::queue<continuation> q2;
+        std::queue<coro_chain> q2;
         auto notifier = [](async_event** e,
             parked* sl) -> task<void>
         {
@@ -892,7 +914,7 @@ struct async_event_test
         pump(q2);
         BOOST_TEST(slot);
         ctx->shutdown();
-        capy::abandon(slot);
+        slot.reset();
         pump(q2);
         BOOST_TEST_EQ(down, 1);
     }
@@ -902,7 +924,7 @@ struct async_event_test
     void testStopClaimedWaiterOutlivesEvent()
     {
         auto p = std::make_unique<async_event>();
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         std::stop_source ss;
         int down = 0;
         auto waiter = [](async_event& x, destroy_count_t) -> task<void>
@@ -915,7 +937,7 @@ struct async_event_test
         ss.request_stop();
         BOOST_TEST_EQ(q.size(), 1u);
         p.reset();
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         pump(q);
         BOOST_TEST_EQ(down, 1);

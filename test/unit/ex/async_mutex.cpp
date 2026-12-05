@@ -12,7 +12,6 @@
 
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/error.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -73,7 +72,7 @@ struct async_mutex_test
     testContendedLock()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         bool first_done = false;
@@ -94,13 +93,14 @@ struct async_mutex_test
 
         auto h1 = first.handle();
         first.release();
-        await_context env;
-        env.executor = executor_ref(ex);
-        h1.promise().set_environment(&env);
+        chain_state st1, st2;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        h1.promise().set_environment(&env1);
 
         auto h2 = second.handle();
         second.release();
-        h2.promise().set_environment(&env);
+        h2.promise().set_environment(&env2);
 
         h1.resume();
         BOOST_TEST(first_done);
@@ -113,7 +113,7 @@ struct async_mutex_test
         BOOST_TEST(!second_done);
 
         BOOST_TEST(!q.empty());
-        q.front().h.resume();
+        q.front().resume();
         q.pop();
         BOOST_TEST(second_done);
         BOOST_TEST(!cm.is_locked());
@@ -126,7 +126,7 @@ struct async_mutex_test
     testCancellation()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -149,8 +149,10 @@ struct async_mutex_test
 
         auto h1 = holder.handle();
         holder.release();
+        chain_state st1, st2;
         await_context env1;
         env1.executor = executor_ref(ex);
+        env1.chain = &st1;
         h1.promise().set_environment(&env1);
 
         auto h2 = waiter.handle();
@@ -158,6 +160,7 @@ struct async_mutex_test
         await_context env2;
         env2.executor = executor_ref(ex);
         env2.stop_token = ss.get_token();
+        env2.chain = &st2;
         h2.promise().set_environment(&env2);
 
         h1.resume();
@@ -169,7 +172,7 @@ struct async_mutex_test
         ss.request_stop();
 
         BOOST_TEST(!q.empty());
-        q.front().h.resume();
+        q.front().resume();
         q.pop();
 
         BOOST_TEST(waiter_done);
@@ -187,7 +190,7 @@ struct async_mutex_test
     testScopedLockCancellation()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -210,8 +213,10 @@ struct async_mutex_test
 
         auto h1 = holder.handle();
         holder.release();
+        chain_state st1, st2;
         await_context env1;
         env1.executor = executor_ref(ex);
+        env1.chain = &st1;
         h1.promise().set_environment(&env1);
 
         auto h2 = waiter.handle();
@@ -219,6 +224,7 @@ struct async_mutex_test
         await_context env2;
         env2.executor = executor_ref(ex);
         env2.stop_token = ss.get_token();
+        env2.chain = &st2;
         h2.promise().set_environment(&env2);
 
         h1.resume();
@@ -230,7 +236,7 @@ struct async_mutex_test
         ss.request_stop();
 
         BOOST_TEST(!q.empty());
-        q.front().h.resume();
+        q.front().resume();
         q.pop();
 
         BOOST_TEST(waiter_done);
@@ -248,7 +254,7 @@ struct async_mutex_test
     testDestroyWhileSuspended()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         bool holder_done = false;
@@ -266,8 +272,10 @@ struct async_mutex_test
 
         auto h1 = holder.handle();
         holder.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
+        env.chain = &st;
         h1.promise().set_environment(&env);
 
         auto h2 = waiter.handle();
@@ -291,7 +299,7 @@ struct async_mutex_test
     testUnlockSkipsCanceled()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss1;
         std::stop_source ss2;
@@ -330,28 +338,23 @@ struct async_mutex_test
 
         auto hh = holder.handle();
         holder.release();
-        await_context env_h;
-        env_h.executor = executor_ref(ex);
+        chain_state st_h, st1, st2, st3;
+        await_context env_h{executor_ref(ex), {}, nullptr, &st_h};
         hh.promise().set_environment(&env_h);
 
         auto h1 = w1.handle();
         w1.release();
-        await_context env1;
-        env1.executor = executor_ref(ex);
-        env1.stop_token = ss1.get_token();
+        await_context env1{executor_ref(ex), ss1.get_token(), nullptr, &st1};
         h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
-        await_context env2;
-        env2.executor = executor_ref(ex);
-        env2.stop_token = ss2.get_token();
+        await_context env2{executor_ref(ex), ss2.get_token(), nullptr, &st2};
         h2.promise().set_environment(&env2);
 
         auto h3 = w3.handle();
         w3.release();
-        await_context env3;
-        env3.executor = executor_ref(ex);
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
         h3.promise().set_environment(&env3);
 
         hh.resume();
@@ -366,7 +369,7 @@ struct async_mutex_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -380,7 +383,7 @@ struct async_mutex_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -404,7 +407,7 @@ struct async_mutex_test
         // remove() must be idempotent so this second unlink is a no-op.
         // The queuing executor makes the interleaving deterministic.
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss1;
 
@@ -434,21 +437,18 @@ struct async_mutex_test
 
         auto hh = holder.handle();
         holder.release();
-        await_context env_h;
-        env_h.executor = executor_ref(ex);
+        chain_state st_h, st1, st2;
+        await_context env_h{executor_ref(ex), {}, nullptr, &st_h};
         hh.promise().set_environment(&env_h);
 
         auto h1 = w1.handle();
         w1.release();
-        await_context env1;
-        env1.executor = executor_ref(ex);
-        env1.stop_token = ss1.get_token();
+        await_context env1{executor_ref(ex), ss1.get_token(), nullptr, &st1};
         h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
-        await_context env2;
-        env2.executor = executor_ref(ex);
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
         h2.promise().set_environment(&env2);
 
         hh.resume();
@@ -467,7 +467,7 @@ struct async_mutex_test
 
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -488,7 +488,7 @@ struct async_mutex_test
     testPreSignaledToken()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -602,7 +602,7 @@ struct async_mutex_test
     testPreSignaledScopedLock()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -656,7 +656,7 @@ struct async_mutex_test
     testFIFOOrder()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         int order = 0;
@@ -690,21 +690,24 @@ struct async_mutex_test
 
         auto hh = holder.handle();
         holder.release();
-        await_context env;
-        env.executor = executor_ref(ex);
-        hh.promise().set_environment(&env);
+        chain_state st_h, st1, st2, st3;
+        await_context env_h{executor_ref(ex), {}, nullptr, &st_h};
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
+        hh.promise().set_environment(&env_h);
 
         auto h1 = w1.handle();
         w1.release();
-        h1.promise().set_environment(&env);
+        h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
-        h2.promise().set_environment(&env);
+        h2.promise().set_environment(&env2);
 
         auto h3 = w3.handle();
         w3.release();
-        h3.promise().set_environment(&env);
+        h3.promise().set_environment(&env3);
 
         hh.resume();
         h1.resume();
@@ -714,7 +717,7 @@ struct async_mutex_test
         cm.unlock();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -733,7 +736,7 @@ struct async_mutex_test
     testCancelMiddleWaiter()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -770,27 +773,23 @@ struct async_mutex_test
 
         auto hh = holder.handle();
         holder.release();
-        await_context env_h;
-        env_h.executor = executor_ref(ex);
+        chain_state st_h, st1, st2, st3;
+        await_context env_h{executor_ref(ex), {}, nullptr, &st_h};
         hh.promise().set_environment(&env_h);
 
         auto h1 = w1.handle();
         w1.release();
-        await_context env1;
-        env1.executor = executor_ref(ex);
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
         h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
-        await_context env2;
-        env2.executor = executor_ref(ex);
-        env2.stop_token = ss.get_token();
+        await_context env2{executor_ref(ex), ss.get_token(), nullptr, &st2};
         h2.promise().set_environment(&env2);
 
         auto h3 = w3.handle();
         w3.release();
-        await_context env3;
-        env3.executor = executor_ref(ex);
+        await_context env3{executor_ref(ex), {}, nullptr, &st3};
         h3.promise().set_environment(&env3);
 
         hh.resume();
@@ -801,7 +800,7 @@ struct async_mutex_test
         ss.request_stop();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
         BOOST_TEST(w2_done);
@@ -810,7 +809,7 @@ struct async_mutex_test
         cm.unlock();
         while(!q.empty())
         {
-            q.front().h.resume();
+            q.front().resume();
             q.pop();
         }
 
@@ -828,7 +827,7 @@ struct async_mutex_test
     testDestroyMultipleSuspended()
     {
         async_mutex cm;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
 
         auto holder = [](async_mutex& cm) -> task<void> {
@@ -848,17 +847,19 @@ struct async_mutex_test
 
         auto hh = holder.handle();
         holder.release();
-        await_context env;
-        env.executor = executor_ref(ex);
-        hh.promise().set_environment(&env);
+        chain_state st_h, st1, st2;
+        await_context env_h{executor_ref(ex), {}, nullptr, &st_h};
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        hh.promise().set_environment(&env_h);
 
         auto h1 = w1.handle();
         w1.release();
-        h1.promise().set_environment(&env);
+        h1.promise().set_environment(&env1);
 
         auto h2 = w2.handle();
         w2.release();
-        h2.promise().set_environment(&env);
+        h2.promise().set_environment(&env2);
 
         hh.resume();
         h1.resume();
@@ -931,13 +932,14 @@ struct async_mutex_test
 
         auto h1 = first.handle();
         first.release();
-        await_context env;
-        env.executor = executor_ref(ex);
-        h1.promise().set_environment(&env);
+        chain_state st1, st2;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
+        await_context env2{executor_ref(ex), {}, nullptr, &st2};
+        h1.promise().set_environment(&env1);
 
         auto h2 = second.handle();
         second.release();
-        h2.promise().set_environment(&env);
+        h2.promise().set_environment(&env2);
 
         h1.resume();
         BOOST_TEST(first_done);
@@ -984,15 +986,13 @@ struct async_mutex_test
 
         auto h1 = holder.handle();
         holder.release();
-        await_context env1;
-        env1.executor = executor_ref(ex);
+        chain_state st1, st2;
+        await_context env1{executor_ref(ex), {}, nullptr, &st1};
         h1.promise().set_environment(&env1);
 
         auto h2 = waiter.handle();
         waiter.release();
-        await_context env2;
-        env2.executor = executor_ref(ex);
-        env2.stop_token = ss.get_token();
+        await_context env2{executor_ref(ex), ss.get_token(), nullptr, &st2};
         h2.promise().set_environment(&env2);
 
         h1.resume();
@@ -1028,7 +1028,7 @@ struct async_mutex_test
             auto [e] = co_await mx.lock();
             out = e;
         };
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         run_async(queuing_executor(q))(waiter(*m, ec, destroy_count_t(down)));
         pump(q);
         m.reset();
@@ -1046,7 +1046,7 @@ struct async_mutex_test
     {
         int down = 0;
         parked slot;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         int resumed = 0;
         auto waiter = [](async_mutex& mx, int& resumed, destroy_count_t)
@@ -1070,10 +1070,10 @@ struct async_mutex_test
         run_async(ex, std::allocator<std::byte>{})(owner());
         pump(q);
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         while(!q.empty())
         {
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
         }
         BOOST_TEST_EQ(down, 2);
@@ -1084,7 +1084,7 @@ struct async_mutex_test
     // destroys it destroys the mutex while unlock() is still running.
     void testUnlockWhenPostDestroysOwner()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -1112,7 +1112,7 @@ struct async_mutex_test
     void testHandoffChainDoesNotRecurse()
     {
         constexpr int count = 100000;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -1145,12 +1145,12 @@ struct async_mutex_test
         {
             std::ignore = co_await mx.lock();
         };
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         run_async(queuing_executor(q))(waiter(*m, destroy_count_t(down)));
         pump(q);
         m.reset();
         BOOST_TEST_EQ(q.size(), 1u);
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         pump(q);
         BOOST_TEST_EQ(down, 1);
@@ -1162,7 +1162,7 @@ struct async_mutex_test
     {
         async_mutex m;
         BOOST_TEST(m.lock().await_ready());
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto waiter = [](async_mutex& mx) -> task<void>
         {
             std::ignore = co_await mx.lock();
@@ -1172,7 +1172,7 @@ struct async_mutex_test
         pump(q);                 // waiter queued on the mutex
         m.unlock();              // hands the lock over, posts the waiter
         BOOST_TEST_EQ(q.size(), 1u);
-        capy::abandon(q.front()); // torn down before it resumes
+        q.front().reset(); // torn down before it resumes
         q.pop();
         pump(q);
         BOOST_TEST(!m.is_locked());
@@ -1183,7 +1183,7 @@ struct async_mutex_test
     void testStopClaimedWaiterOutlivesMutex()
     {
         auto p = std::make_unique<async_mutex>();
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         std::stop_source ss;
         // Held by the test, not a coroutine: nothing unlocks it later,
         // and unlocking first would pop the claimed waiter before the
@@ -1200,7 +1200,7 @@ struct async_mutex_test
         ss.request_stop();
         BOOST_TEST_EQ(q.size(), 1u);
         p.reset();
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         pump(q);
         BOOST_TEST_EQ(down, 1);

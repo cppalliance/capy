@@ -52,9 +52,9 @@ namespace {
 struct posts_on_destroy
 {
     blocking_executor ex;
-    continuation* c;
+    coro_chain* c;
 
-    posts_on_destroy(blocking_executor e, continuation* cc) noexcept
+    posts_on_destroy(blocking_executor e, coro_chain* cc) noexcept
         : ex(e)
         , c(cc)
     {
@@ -69,7 +69,7 @@ struct posts_on_destroy
     ~posts_on_destroy()
     {
         if(c)
-            ex.post(*c);
+            ex.post(std::move(*c));
     }
 };
 
@@ -89,9 +89,9 @@ plain_probe(destroy_count_t)
 struct dtor_poster : execution_context::service
 {
     blocking_executor ex_;
-    continuation* c_;
+    coro_chain* c_;
 
-    dtor_poster(execution_context&, blocking_executor ex, continuation& c)
+    dtor_poster(execution_context&, blocking_executor ex, coro_chain& c)
         : ex_(ex)
         , c_(&c)
     {
@@ -99,7 +99,7 @@ struct dtor_poster : execution_context::service
 
     ~dtor_poster()
     {
-        ex_.post(*c_);
+        ex_.post(std::move(*c_));
     }
 
     void shutdown() override {}
@@ -110,12 +110,12 @@ struct dtor_poster : execution_context::service
 struct shutdown_poster : execution_context::service
 {
     blocking_executor ex_;
-    std::vector<continuation>* cs_;
+    std::vector<coro_chain>* cs_;
 
     shutdown_poster(
         execution_context&,
         blocking_executor ex,
-        std::vector<continuation>& cs)
+        std::vector<coro_chain>& cs)
         : ex_(ex)
         , cs_(&cs)
     {
@@ -126,7 +126,7 @@ struct shutdown_poster : execution_context::service
         std::thread t([this]
         {
             for(auto& c : *cs_)
-                ex_.post(c);
+                ex_.post(std::move(c));
         });
         t.join();
     }
@@ -136,12 +136,12 @@ struct shutdown_poster : execution_context::service
 struct shutdown_dispatcher : execution_context::service
 {
     blocking_executor ex_;
-    continuation* c_;
+    coro_chain* c_;
 
     shutdown_dispatcher(
         execution_context&,
         blocking_executor ex,
-        continuation& c)
+        coro_chain& c)
         : ex_(ex)
         , c_(&c)
     {
@@ -149,7 +149,7 @@ struct shutdown_dispatcher : execution_context::service
 
     void shutdown() override
     {
-        safe_resume(ex_.dispatch(*c_));
+        safe_resume(ex_.dispatch(std::move(*c_)));
     }
 };
 
@@ -158,9 +158,9 @@ struct shutdown_dispatcher : execution_context::service
 struct late_poster : execution_context::service
 {
     blocking_executor ex_;
-    continuation* c_;
+    coro_chain* c_;
 
-    late_poster(execution_context&, blocking_executor ex, continuation& c)
+    late_poster(execution_context&, blocking_executor ex, coro_chain& c)
         : ex_(ex)
         , c_(&c)
     {
@@ -168,7 +168,7 @@ struct late_poster : execution_context::service
 
     void shutdown() override
     {
-        ex_.post(*c_);
+        ex_.post(std::move(*c_));
     }
 };
 
@@ -204,9 +204,9 @@ struct teardown_witness : execution_context::service
 struct poster_maker
 {
     blocking_context* ctx;
-    continuation* c;
+    coro_chain* c;
 
-    poster_maker(blocking_context& x, continuation& cont) noexcept
+    poster_maker(blocking_context& x, coro_chain& cont) noexcept
         : ctx(&x)
         , c(&cont)
     {
@@ -496,12 +496,13 @@ struct run_blocking_test
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        auto h = t.handle();
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
         {
             blocking_context ctx;
-            continuation c{h};
-            ctx.get_executor().post(c);
+            ctx.get_executor().post(coro_chain::from_address(&st));
         }
         BOOST_TEST_EQ(down, 1);
     }
@@ -514,12 +515,15 @@ struct run_blocking_test
         constexpr int n = 16;
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
-        std::vector<continuation> cs;
+        std::vector<chain_state> sts(n);
+        std::vector<coro_chain> cs;
         cs.reserve(n);
         for(int i = 0; i < n; ++i)
         {
             auto t = probe(destroy_count_t(down));
-            cs.push_back(continuation{t.handle()});
+            sts[i].bind_root(t.handle());
+            sts[i].arm_root();
+            cs.push_back(coro_chain::from_address(&sts[i]));
             t.release();
         }
         {
@@ -542,7 +546,10 @@ struct run_blocking_test
             co_return;
         };
         auto t = probe(destroy_count_t(down), ran);
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
+        auto c = coro_chain::from_address(&st);
         t.release();
         {
             blocking_context ctx;
@@ -584,7 +591,10 @@ struct run_blocking_test
     {
         int down = 0;
         auto t = plain_probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
+        auto c = coro_chain::from_address(&st);
         t.release();
         {
             blocking_context ctx;
@@ -604,13 +614,19 @@ struct run_blocking_test
         int seen = -1;
         auto maker = [](poster_maker) -> task<void> { co_return; };
         auto t = plain_probe(destroy_count_t(down));
-        continuation probe_c{t.handle()};
+        chain_state probe_st;
+        probe_st.bind_root(t.handle());
+        probe_st.arm_root();
+        auto probe_c = coro_chain::from_address(&probe_st);
         t.release();
-        continuation maker_c;
+        chain_state maker_st;
+        coro_chain maker_c;
         {
             blocking_context ctx;
             auto m = maker(poster_maker(ctx, probe_c));
-            maker_c.h = m.handle();
+            maker_st.bind_root(m.handle());
+            maker_st.arm_root();
+            maker_c = coro_chain::from_address(&maker_st);
             m.release();
             ctx.make_service<late_poster>(ctx.get_executor(), maker_c);
             ctx.make_service<teardown_witness>(down, seen);
@@ -629,20 +645,23 @@ struct run_blocking_test
         // Outlives the context, so the queued work is given up by the
         // context's shutdown rather than by the strand's destructor.
         std::optional<strand<blocking_executor>> s;
-        continuation c1;
-        continuation c2;
+        chain_state st1, st2;
+        coro_chain c2;
         {
             blocking_context ctx;
             auto ex = ctx.get_executor();
             s.emplace(ex);
             auto t2 = plain_probe(destroy_count_t(posted_down));
-            c2.h = t2.handle();
+            st2.bind_root(t2.handle());
+            st2.arm_root();
             t2.release();
+            c2 = coro_chain::from_address(&st2);
             auto t1 = posting_probe(
                 destroy_count_t(down), posts_on_destroy(ex, &c2));
-            c1.h = t1.handle();
+            st1.bind_root(t1.handle());
+            st1.arm_root();
             t1.release();
-            s->post(c1);
+            s->post(coro_chain::from_address(&st1));
         }
         s.reset();
         BOOST_TEST_EQ(down, 1);

@@ -12,7 +12,6 @@
 
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/error.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/run_async.hpp>
@@ -64,8 +63,9 @@ struct parking_stream
         std::coroutine_handle<>
         await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
         {
-            slot->h = h;
-            slot->owner = env->owner;
+            if(env->chain)
+                slot->chain_ = env->park(h);
+            slot->raw_h_ = h;
             return std::noop_coroutine();
         }
         results<std::size_t> await_resume() const noexcept
@@ -396,7 +396,7 @@ public:
         run_async(ex, counting_allocator<std::byte>(st))(
             parent(destroy_count_t(parent_down)));
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST(st.allocs > 1);
         BOOST_TEST(st.balanced());
@@ -452,7 +452,7 @@ public:
         BOOST_TEST_EQ(first, 1u);
         BOOST_TEST_EQ(parent_down, 0);
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(parent_down, 1);
     }
 

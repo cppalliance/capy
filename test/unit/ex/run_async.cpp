@@ -12,7 +12,6 @@
 #include <boost/capy/ex/run_async.hpp>
 
 #include <boost/capy/task.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 
@@ -92,16 +91,16 @@ struct sync_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
         if(dispatch_count_)
             ++(*dispatch_count_);
-        return c.h;
+        return c.release_handle();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        c.h.resume();
+        c.resume();
     }
 };
 
@@ -112,11 +111,11 @@ static_assert(Executor<sync_executor>);
 /// Queuing executor - queues for manual execution.
 struct queue_executor
 {
-    std::queue<continuation>* queue_;
+    std::queue<coro_chain>* queue_;
     test_io_context* ctx_ = nullptr;
     static test_io_context default_ctx_;
 
-    explicit queue_executor(std::queue<continuation>& q)
+    explicit queue_executor(std::queue<coro_chain>& q)
         : queue_(&q)
     {
     }
@@ -134,15 +133,15 @@ struct queue_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        queue_->push(c);
+        queue_->push(std::move(c));
         return std::noop_coroutine();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        queue_->push(c);
+        queue_->push(std::move(c));
     }
 };
 
@@ -182,12 +181,12 @@ struct refusing_executor
     void on_work_started() const noexcept { ++*work_; }
     void on_work_finished() const noexcept { --*work_; }
 
-    std::coroutine_handle<> dispatch(continuation&) const
+    std::coroutine_handle<> dispatch(coro_chain&&) const
     {
         throw_test_exception("dispatch");
     }
 
-    void post(continuation&) const
+    void post(coro_chain&&) const
     {
         throw_test_exception("post");
     }
@@ -335,7 +334,7 @@ struct run_async_test
         alloc_counts st;
         int task_down = 0, handler_down = 0;
         {
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             queuing_executor ex(q);
             auto probe = [](destroy_count_t) -> task<void> { co_return; };
             run_async(ex, counting_allocator<std::byte>(st),
@@ -343,9 +342,9 @@ struct run_async_test
                 [](std::exception_ptr) { BOOST_TEST(false); })(
                 probe(destroy_count_t(task_down)));
             BOOST_TEST_EQ(q.size(), 1u);
-            auto h = q.front();
+            auto h = std::move(q.front());
             q.pop();
-            capy::abandon(h);
+            h.reset();
             pump(q);
         }
         BOOST_TEST_EQ(task_down, 1);
@@ -360,7 +359,7 @@ struct run_async_test
         int task_down = 0, handler_down = 0;
         lease_resource mr;
         {
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             queuing_executor ex(q);
             auto probe = [](destroy_count_t) -> task<void> { co_return; };
             run_async(ex, &mr,
@@ -371,9 +370,9 @@ struct run_async_test
                 [](std::exception_ptr) { BOOST_TEST(false); })(
                 probe(destroy_count_t(task_down)));
             BOOST_TEST_EQ(q.size(), 1u);
-            auto h = q.front();
+            auto h = std::move(q.front());
             q.pop();
-            capy::abandon(h);
+            h.reset();
             pump(q);
         }
         BOOST_TEST_EQ(task_down, 1);
@@ -740,7 +739,7 @@ struct run_async_test
         // Three tasks on the same executor: one with a scoped stop token,
         // two with the default (empty) token. Cancelling the scoped token
         // should only affect that task, not the others.
-        std::queue<continuation> queue;
+        std::queue<coro_chain> queue;
         queue_executor d(queue);
 
         bool default_1_stopped = true;
@@ -764,9 +763,9 @@ struct run_async_test
 
         while(!queue.empty())
         {
-            auto h = queue.front().h;
+            auto c = std::move(queue.front());
             queue.pop();
-            h.resume();
+            c.resume();
         }
 
         BOOST_TEST(!default_1_stopped);
@@ -883,7 +882,7 @@ struct run_async_test
     void
     testAsyncDispatcherBasic()
     {
-        std::queue<continuation> queue;
+        std::queue<coro_chain> queue;
         queue_executor d(queue);
         int result = 0;
 
@@ -896,9 +895,9 @@ struct run_async_test
         // Execute the queued work
         while(!queue.empty())
         {
-            auto h = queue.front().h;
+            auto c = std::move(queue.front());
             queue.pop();
-            h.resume();
+            c.resume();
         }
 
         BOOST_TEST_EQ(result, 42);
@@ -907,7 +906,7 @@ struct run_async_test
     void
     testAsyncDispatcherMultiple()
     {
-        std::queue<continuation> queue;
+        std::queue<coro_chain> queue;
         queue_executor d(queue);
         int sum = 0;
 
@@ -921,9 +920,9 @@ struct run_async_test
         // Execute all
         while(!queue.empty())
         {
-            auto h = queue.front().h;
+            auto c = std::move(queue.front());
             queue.pop();
-            h.resume();
+            c.resume();
         }
 
         BOOST_TEST_EQ(sum, 126);

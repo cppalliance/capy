@@ -9,7 +9,8 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
@@ -43,7 +44,7 @@ namespace capy {
 namespace {
 
 // Parks the awaiting coroutine without the environment protocol,
-// taking the owner from its promise instead.
+// taking the environment from its promise instead.
 struct plain_park
 {
     parked* slot;
@@ -53,8 +54,8 @@ struct plain_park
     template<class Promise>
     void await_suspend(std::coroutine_handle<Promise> h) noexcept
     {
-        slot->h = h;
-        slot->owner = h.promise().environment()->owner;
+        slot->chain_ = h.promise().environment()->park(h);
+        slot->raw_h_ = h;
     }
 
     void await_resume() const noexcept {}
@@ -139,8 +140,7 @@ struct own_delete_task
         if(h_)
         {
             auto const* env = h_.promise().environment();
-            auto* owner = env ? env->owner : nullptr;
-            if(lent_ && !h_.done() && !(owner && owner->abandoned()))
+            if(lent_ && !h_.done() && !(env && env->is_unwinding()))
                 std::terminate();
             h_.destroy();
         }
@@ -185,10 +185,7 @@ struct holder_param
     ~holder_param()
     {
         if(h && *h)
-        {
-            auto c = std::exchange(*h, parked{});
-            capy::abandon(c);
-        }
+            h->reset();
     }
 };
 
@@ -198,13 +195,7 @@ struct holder_param
 */
 struct parking_lot
 {
-    std::vector<continuation> hs;
-
-    ~parking_lot()
-    {
-        for(auto& c : hs)
-            capy::abandon(c);
-    }
+    std::vector<coro_chain> hs;
 
     struct awaiter
     {
@@ -215,7 +206,7 @@ struct parking_lot
         std::coroutine_handle<>
         await_suspend(std::coroutine_handle<> h, await_context const* env)
         {
-            lot->hs.push_back(continuation{h, nullptr, env->owner});
+            lot->hs.push_back(env->park(h));
             return std::noop_coroutine();
         }
 
@@ -258,8 +249,8 @@ struct signal_park
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
     {
-        slot->h = h;
-        slot->owner = env->owner;
+        slot->chain_ = env->park(h);
+        slot->raw_h_ = h;
         done->release();
         return std::noop_coroutine();
     }
@@ -282,13 +273,14 @@ struct counting_executor
     }
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        post(c);
+        post(std::move(c));
         return std::noop_coroutine();
     }
-    void post(continuation&) const
+    void post(coro_chain&& c) const
     {
+        std::ignore = c.release_handle();
         ++*posts;
     }
 };
@@ -298,23 +290,20 @@ struct counting_executor
 struct owner_root
 {
     struct promise_type
-        : context_awaitable_promise_base<promise_type>
+        : root_promise_base<promise_type>
     {
-        chain_owner owner_;
-        await_context env_;
-
         template<class... Args>
         promise_type(executor_ref ex, Args&&...)
-            : env_{ex, {}, get_current_frame_allocator(), &owner_}
         {
-            this->set_environment(&env_);
+            this->bind_chain(
+                std::coroutine_handle<promise_type>::from_promise(*this),
+                ex, {}, get_current_frame_allocator());
         }
 
         owner_root get_return_object()
         {
             auto self =
                 std::coroutine_handle<promise_type>::from_promise(*this);
-            owner_.bind(self, env_.executor);
             return {self};
         }
         std::suspend_always initial_suspend() noexcept { return {}; }
@@ -357,7 +346,7 @@ owner_root wait_owned(
     destroy_count_t)
 {
     auto t = parked_child(slot);
-    auto r = co_await abandonable(t);
+    auto r = co_await std::move(t);
     if(!r)
     {
         ++*unwound;
@@ -377,7 +366,7 @@ struct abandon_test
         constexpr int count = 1000;
         int inner_down = 0, outer_down = 0, server_down = 0;
         parked slot;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         auto inner = [](parking_lot& l, destroy_count_t) -> task<void>
         {
@@ -403,7 +392,7 @@ struct abandon_test
         BOOST_TEST(slot);
         BOOST_TEST_EQ(inner_down, 0);
 
-        capy::abandon(slot);
+        slot.reset();
         pump(q);
         BOOST_TEST_EQ(inner_down, count);
         BOOST_TEST_EQ(outer_down, count);
@@ -436,7 +425,7 @@ struct abandon_test
                 struct exit_holder
                 {
                     parked* h;
-                    ~exit_holder() { capy::abandon(*h); }
+                    ~exit_holder() { h->reset(); }
                 };
                 thread_local exit_holder holder{&slot};
             }).join();
@@ -460,7 +449,7 @@ struct abandon_test
                 ~exit_holder()
                 {
                     if(h)
-                        capy::abandon(h);
+                        h.reset();
                 }
             };
             thread_local exit_holder holder;
@@ -505,7 +494,7 @@ struct abandon_test
         struct unwind_holder
         {
             parked* h;
-            ~unwind_holder() { capy::abandon(*h); }
+            ~unwind_holder() { h->reset(); }
         };
         try
         {
@@ -543,7 +532,7 @@ struct abandon_test
                 parent(&slot, destroy_count_t(parent_down)));
             BOOST_TEST(slot);
 
-            capy::abandon(slot);
+            slot.reset();
         }
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
@@ -585,7 +574,7 @@ struct abandon_test
         BOOST_TEST(slot);
         BOOST_TEST(other);
 
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(other_down, 1);
         BOOST_TEST_EQ(other_parent_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
@@ -616,7 +605,7 @@ struct abandon_test
         if(!BOOST_TEST(done.try_acquire_for(std::chrono::seconds(30))))
             return;
 
-        capy::abandon(slot);
+        slot.reset();
         pool.join();
         BOOST_TEST(child_at == pool_thread);
         BOOST_TEST(root_at == pool_thread);
@@ -649,7 +638,7 @@ struct abandon_test
         if(!BOOST_TEST(done.try_acquire_for(std::chrono::seconds(30))))
             return;
 
-        capy::abandon(slot);
+        slot.reset();
         // The launch holds work on the caller until its unwind is done,
         // which follows the inner one.
         caller.join();
@@ -664,7 +653,7 @@ struct abandon_test
     {
         int posts = 0;
         counting_executor ex{&posts};
-        chain_owner owner;
+        chain_state owner;
         owner.bind(std::noop_coroutine(), ex);
         owner.abandon();
         owner.abandon();
@@ -672,22 +661,25 @@ struct abandon_test
         BOOST_TEST_EQ(posts, 1);
     }
 
-    // A continuation with no owner is destroyed directly.
+    // A standalone root chain_state with no executor is destroyed directly.
     void testAbandonWithoutOwnerDestroys()
     {
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
-        capy::abandon(c);
+        auto c = coro_chain::from_address(&st);
+        c.reset();
         BOOST_TEST_EQ(down, 1);
     }
 
     // An owner reads its segment's result once the segment completes.
     void testAbandonableSeesCompletion()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         parked slot;
         std::optional<int> out;
@@ -710,7 +702,7 @@ struct abandon_test
     // Abandoning the parked child resumes the owner with no result.
     void testAbandonableSeesAbandon()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         parked slot;
         std::optional<int> out;
@@ -723,12 +715,12 @@ struct abandon_test
         if(!BOOST_TEST(slot))
             return;
 
-        capy::abandon(slot);
+        slot.reset();
         if(!BOOST_TEST_EQ(q.size(), 1u))
             return;
-        auto c = q.front();
+        auto c = std::move(q.front());
         q.pop();
-        c.h.resume();
+        c.resume();
 
         BOOST_TEST_EQ(freed, 1);
         BOOST_TEST(!out);

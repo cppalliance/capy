@@ -11,7 +11,6 @@
 // Test that header file is self-contained.
 #include <boost/capy/task.hpp>
 
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/run.hpp>
@@ -43,6 +42,8 @@ static_assert(ContextAwaitable<task<void>>);
 static_assert(ContextAwaitable<task<int>>);
 static_assert(ContextRunnable<task<void>>);
 static_assert(ContextRunnable<task<int>>);
+static_assert(sizeof(task<void>) == sizeof(void*));
+static_assert(sizeof(task<int>) == sizeof(void*));
 
 // Verify set_continuation/set_environment are part of ContextRunnable
 static_assert(requires(task<void>::promise_type& p) {
@@ -84,17 +85,17 @@ struct tracking_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
         ++(*dispatch_count_);
         if (dispatch_log)
             dispatch_log->push_back(id);
-        return c.h;
+        return c.release_handle();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        c.h.resume();
+        c.resume();
     }
 };
 
@@ -1352,7 +1353,7 @@ struct task_test
         run_async(ex, counting_allocator<std::byte>(st))(
             parent(&slot, destroy_count_t(parent_down)));
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST(st.allocs > 0);
@@ -1366,7 +1367,7 @@ struct task_test
         lease_resource mr;
         int leaf_down = 0, mid_down = 0, owner_down = 0;
         parked slot;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         auto leaf = [](parked* s, destroy_count_t)
             -> task<void>
@@ -1386,7 +1387,7 @@ struct task_test
         pump(q);
         BOOST_TEST(slot);
 
-        capy::abandon(slot);
+        slot.reset();
         pump(q);
         BOOST_TEST_EQ(leaf_down, 1);
         BOOST_TEST_EQ(mid_down, 1);
@@ -1403,7 +1404,7 @@ struct task_test
         lease_resource mr;
         int leaf_down = 0, root_down = 0;
         parked slot;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         auto leaf = [](parked* s, destroy_count_t)
             -> task<void>
@@ -1421,7 +1422,7 @@ struct task_test
         pump(q);
         BOOST_TEST(slot);
 
-        capy::abandon(slot);
+        slot.reset();
         pump(q);
         BOOST_TEST_EQ(leaf_down, 1);
         BOOST_TEST_EQ(root_down, 1);
@@ -1476,7 +1477,7 @@ struct task_test
                 note local(log, "root local");
                 co_await mid(note(log, "mid param"));
             };
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             queuing_executor ex(q);
             run_async(ex,
                 [n = note(log, "handler")] { BOOST_TEST(false); },
@@ -1485,7 +1486,7 @@ struct task_test
             pump(q);
             BOOST_TEST(slot);
 
-            capy::abandon(slot);
+            slot.reset();
             pump(q);
         }
         std::vector<std::string> const expected{
@@ -1502,7 +1503,7 @@ struct task_test
         int down = 0;
         parked slot;
         {
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             queuing_executor ex(q);
             run_async(ex, counting_allocator<std::byte>(st))(
                 nest_chain(depth, &slot, &down, destroy_count_t(down)));
@@ -1510,7 +1511,7 @@ struct task_test
             BOOST_TEST(slot);
             BOOST_TEST_EQ(down, 0);
 
-            capy::abandon(slot);
+            slot.reset();
             pump(q);
         }
         BOOST_TEST_EQ(down, depth + 1);
@@ -1545,7 +1546,7 @@ struct task_test
         run_async(ex, counting_allocator<std::byte>(st))(
             parent(&slot, destroy_count_t(parent_down)));
         BOOST_TEST(slot);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(sub_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST(st.allocs > 0);
@@ -1557,7 +1558,7 @@ struct task_test
     void testDestroyAwaitedChildThroughRun()
     {
         int child_down = 0, parent_down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         {
             int dispatch_count = 0;
             test_executor ex(dispatch_count);
@@ -1572,9 +1573,9 @@ struct task_test
             };
             run_async(caller)(parent(destroy_count_t(parent_down)));
             BOOST_TEST_EQ(q.size(), 1u);
-            auto start = q.front();
+            auto start = std::move(q.front());
             q.pop();
-            safe_resume(start.h);
+            start.resume();
             BOOST_TEST_EQ(child_down, 1);
             BOOST_TEST_EQ(parent_down, 0);
             BOOST_TEST(!q.empty());

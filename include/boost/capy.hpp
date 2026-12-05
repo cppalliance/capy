@@ -52,7 +52,7 @@
 #include <boost/capy/concept/write_stream.hpp>
 
 // Execution
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_mutex.hpp>
@@ -63,6 +63,7 @@
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/immediate.hpp>
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>

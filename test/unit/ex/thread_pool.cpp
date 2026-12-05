@@ -150,12 +150,12 @@ name_checker check_thread_name(name_check_result& result, char const* prefix)
 struct late_poster : execution_context::service
 {
     thread_pool::executor_type ex_;
-    continuation* c_;
+    coro_chain* c_;
 
     late_poster(
         execution_context&,
         thread_pool::executor_type ex,
-        continuation& c)
+        coro_chain& c)
         : ex_(ex)
         , c_(&c)
     {
@@ -163,7 +163,7 @@ struct late_poster : execution_context::service
 
     void shutdown() override
     {
-        ex_.post(*c_);
+        ex_.post(std::move(*c_));
     }
 };
 
@@ -171,12 +171,12 @@ struct late_poster : execution_context::service
 struct dtor_poster : execution_context::service
 {
     thread_pool::executor_type ex_;
-    continuation* c_;
+    coro_chain* c_;
 
     dtor_poster(
         execution_context&,
         thread_pool::executor_type ex,
-        continuation& c)
+        coro_chain& c)
         : ex_(ex)
         , c_(&c)
     {
@@ -184,7 +184,7 @@ struct dtor_poster : execution_context::service
 
     ~dtor_poster()
     {
-        ex_.post(*c_);
+        ex_.post(std::move(*c_));
     }
 
     void shutdown() override {}
@@ -195,12 +195,12 @@ struct dtor_poster : execution_context::service
 struct shutdown_poster : execution_context::service
 {
     thread_pool::executor_type ex_;
-    std::vector<continuation>* cs_;
+    std::vector<coro_chain>* cs_;
 
     shutdown_poster(
         execution_context&,
         thread_pool::executor_type ex,
-        std::vector<continuation>& cs)
+        std::vector<coro_chain>& cs)
         : ex_(ex)
         , cs_(&cs)
     {
@@ -211,7 +211,7 @@ struct shutdown_poster : execution_context::service
         std::thread t([this]
         {
             for(auto& c : *cs_)
-                ex_.post(c);
+                ex_.post(std::move(c));
         });
         t.join();
     }
@@ -249,9 +249,9 @@ struct teardown_witness : execution_context::service
 struct poster_maker
 {
     thread_pool* pool;
-    continuation* c;
+    coro_chain* c;
 
-    poster_maker(thread_pool& p, continuation& cont) noexcept
+    poster_maker(thread_pool& p, coro_chain& cont) noexcept
         : pool(&p)
         , c(&cont)
     {
@@ -275,9 +275,9 @@ struct poster_maker
 struct dtor_poster_maker
 {
     thread_pool* pool;
-    continuation* c;
+    coro_chain* c;
 
-    dtor_poster_maker(thread_pool& p, continuation& cont) noexcept
+    dtor_poster_maker(thread_pool& p, coro_chain& cont) noexcept
         : pool(&p)
         , c(&cont)
     {
@@ -308,8 +308,8 @@ struct signal_park
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
     {
-        slot->h = h;
-        slot->owner = env->owner;
+        slot->chain_ = env->park(h);
+        slot->raw_h_ = h;
         parked->release();
         return std::noop_coroutine();
     }
@@ -381,13 +381,14 @@ struct thread_pool_test
     void
     testPostWork()
     {
-        // continuation must outlive pool (LIFO destruction order)
-        continuation c{std::noop_coroutine()};
+        chain_state st;
+        st.bind_root(std::noop_coroutine());
+        st.arm_root();
         thread_pool pool(1);
         auto ex = pool.get_executor();
 
         // Post a noop coroutine and verify no exceptions
-        ex.post(c);
+        ex.post(coro_chain::from_address(&st));
 
         // Basic test: pool constructs and destructs without issue
         (void)ex;
@@ -412,19 +413,20 @@ struct thread_pool_test
         // From outside any pool, dispatch() posts.
         auto probe = make_probe();
         auto probe_h = probe.handle();
-        auto* target = new continuation{probe_h};
+        chain_state st;
+        st.bind_root(probe_h);
+        st.arm_root();
 
         std::coroutine_handle<> returned;
         {
             thread_pool pool(1);
             auto ex = pool.get_executor();
-            returned = ex.dispatch(*target);
+            returned = ex.dispatch(coro_chain::from_address(&st));
         }
 
         BOOST_TEST(returned != probe_h);
         if(returned != probe_h)
             probe.release();
-        delete target;
     }
 
     void
@@ -435,10 +437,9 @@ struct thread_pool_test
         // enqueue the continuation.
         auto probe = make_probe();
         auto probe_h = probe.handle();
-
-        // Heap-allocated so target outlives the pool if a buggy
-        // implementation erroneously posts it.
-        auto* target = new continuation{probe_h};
+        chain_state st;
+        st.bind_root(probe_h);
+        st.arm_root();
 
         std::atomic<bool> done{false};
         std::coroutine_handle<> returned;
@@ -448,7 +449,7 @@ struct thread_pool_test
             auto ex = pool.get_executor();
 
             run_async(ex, [&]{
-                returned = ex.dispatch(*target);
+                returned = ex.dispatch(coro_chain::from_address(&st));
                 done.store(true);
             })(void_task());
 
@@ -464,7 +465,6 @@ struct thread_pool_test
         // the probe_coro dtor does not double-destroy.
         if(returned != probe_h)
             probe.release();
-        delete target;
     }
 
     void
@@ -475,7 +475,9 @@ struct thread_pool_test
         // symmetric-transfer.
         auto probe = make_probe();
         auto probe_h = probe.handle();
-        auto* target = new continuation{probe_h};
+        chain_state st;
+        st.bind_root(probe_h);
+        st.arm_root();
 
         std::atomic<bool> done{false};
         std::coroutine_handle<> returned;
@@ -487,7 +489,7 @@ struct thread_pool_test
             auto ex_b = pool_b.get_executor();
 
             run_async(ex_a, [&]{
-                returned = ex_b.dispatch(*target);
+                returned = ex_b.dispatch(coro_chain::from_address(&st));
                 done.store(true);
             })(void_task());
 
@@ -497,7 +499,6 @@ struct thread_pool_test
         BOOST_TEST(returned != probe_h);
         if(returned != probe_h)
             probe.release();
-        delete target;
     }
 
     void
@@ -540,14 +541,15 @@ struct thread_pool_test
     void
     testConcurrentPost()
     {
-        // Pre-allocate continuations: must outlive the pool
-        // (LIFO destruction order).
         constexpr int num_threads = 8;
         constexpr int posts_per_thread = 10;
-        std::vector<std::array<continuation, posts_per_thread>> all_conts(num_threads);
-        for(auto& arr : all_conts)
-            for(auto& c : arr)
-                c.h = std::noop_coroutine();
+        std::vector<std::array<chain_state, posts_per_thread>> all_states(num_threads);
+        for(auto& arr : all_states)
+            for(auto& s : arr)
+            {
+                s.bind_root(std::noop_coroutine());
+                s.arm_root();
+            }
 
         thread_pool pool(4);
         auto ex = pool.get_executor();
@@ -559,11 +561,11 @@ struct thread_pool_test
 
         for(int i = 0; i < num_threads; ++i)
         {
-            threads.emplace_back([&ex, &post_count, conts = all_conts[i].data()]{
+            threads.emplace_back([&ex, &post_count, states = all_states[i].data()]{
                 // Multiple threads posting concurrently
                 for(int j = 0; j < posts_per_thread; ++j)
                 {
-                    ex.post(conts[j]);
+                    ex.post(coro_chain::from_address(&states[j]));
                     ++post_count;
                 }
             });
@@ -607,9 +609,11 @@ struct thread_pool_test
         {
             name_check_result result;
             auto nc = check_thread_name(result, "capy-pool-");
-            continuation c{nc.h};
+            chain_state st;
+            st.bind_root(nc.h);
+            st.arm_root();
             thread_pool pool(1);
-            pool.get_executor().post(c);
+            pool.get_executor().post(coro_chain::from_address(&st));
 
             BOOST_TEST(wait_for([&]{ return result.done.load(); }));
             BOOST_TEST(result.matches.load());
@@ -619,9 +623,11 @@ struct thread_pool_test
         {
             name_check_result result;
             auto nc = check_thread_name(result, "mypool-");
-            continuation c{nc.h};
+            chain_state st;
+            st.bind_root(nc.h);
+            st.arm_root();
             thread_pool pool(1, "mypool-");
-            pool.get_executor().post(c);
+            pool.get_executor().post(coro_chain::from_address(&st));
 
             BOOST_TEST(wait_for([&]{ return result.done.load(); }));
             BOOST_TEST(result.matches.load());
@@ -631,9 +637,11 @@ struct thread_pool_test
         {
             name_check_result result;
             auto nc = check_thread_name(result, "idx-0");
-            continuation c{nc.h};
+            chain_state st;
+            st.bind_root(nc.h);
+            st.arm_root();
             thread_pool pool(1, "idx-");
-            pool.get_executor().post(c);
+            pool.get_executor().post(coro_chain::from_address(&st));
 
             BOOST_TEST(wait_for([&]{ return result.done.load(); }));
             BOOST_TEST(result.matches.load());
@@ -732,7 +740,7 @@ struct thread_pool_test
         {
             std::atomic<bool> busy{false};
             std::atomic<bool> release{false};
-            std::array<continuation, 50> conts;
+            std::array<chain_state, 50> states;
 
             thread_pool pool(1);
             auto ex = pool.get_executor();
@@ -751,8 +759,9 @@ struct thread_pool_test
             // Queue items that can't be processed yet
             for(int i = 0; i < 50; ++i)
             {
-                conts[i].h = std::noop_coroutine();
-                ex.post(conts[i]);
+                states[i].bind_root(std::noop_coroutine());
+                states[i].arm_root();
+                ex.post(coro_chain::from_address(&states[i]));
             }
 
             // Release worker, then pool destructs immediately.
@@ -915,14 +924,16 @@ struct thread_pool_test
     {
         for(int i = 0; i < 200; ++i)
         {
-            continuation c{std::noop_coroutine()};
+            chain_state st;
+            st.bind_root(std::noop_coroutine());
+            st.arm_root();
             thread_pool pool(4);
             std::atomic<bool> go{false};
             std::thread t([&]{
                 while(!go.load())
                 {
                 }
-                pool.get_executor().post(c);
+                pool.get_executor().post(coro_chain::from_address(&st));
             });
             go.store(true);
             pool.join();
@@ -1062,7 +1073,7 @@ struct thread_pool_test
         if(!BOOST_TEST(parked.try_acquire_for(std::chrono::seconds(30))))
             return;
 
-        capy::abandon(slot);
+        slot.reset();
         pool.join();
         BOOST_TEST_EQ(child_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
@@ -1083,14 +1094,19 @@ struct thread_pool_test
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto maker = [](poster_maker) -> task<void> { co_return; };
         auto p = probe(destroy_count_t(down));
-        continuation probe_c{p.handle()};
+        chain_state probe_st, maker_st;
+        probe_st.bind_root(p.handle());
+        probe_st.arm_root();
         p.release();
-        continuation maker_c;
+        auto probe_c = coro_chain::from_address(&probe_st);
+        coro_chain maker_c;
         {
             thread_pool pool(1);
             auto m = maker(poster_maker(pool, probe_c));
-            maker_c.h = m.handle();
+            maker_st.bind_root(m.handle());
+            maker_st.arm_root();
             m.release();
+            maker_c = coro_chain::from_address(&maker_st);
             pool.make_service<late_poster>(pool.get_executor(), maker_c);
             pool.make_service<teardown_witness>(down, seen);
         }
@@ -1111,13 +1127,18 @@ struct thread_pool_test
             auto maker = [](dtor_poster_maker) -> task<void> { co_return; };
             int down = 0;
             auto p = probe(destroy_count_t(down));
-            continuation probe_c{p.handle()};
+            chain_state probe_st, maker_st;
+            probe_st.bind_root(p.handle());
+            probe_st.arm_root();
             p.release();
-            continuation maker_c;
+            auto probe_c = coro_chain::from_address(&probe_st);
+            coro_chain maker_c;
             thread_pool pool(1);
             auto m = maker(dtor_poster_maker(pool, probe_c));
-            maker_c.h = m.handle();
+            maker_st.bind_root(m.handle());
+            maker_st.arm_root();
             m.release();
+            maker_c = coro_chain::from_address(&maker_st);
             pool.make_service<dtor_poster>(pool.get_executor(), maker_c);
         }));
     }
@@ -1133,7 +1154,7 @@ struct thread_pool_test
         int child_down = 0, parent_down = 0, handler_down = 0;
         parked slot;
         std::binary_semaphore parked{0};
-        continuation c;
+        coro_chain c;
         {
             thread_pool pool(1);
             auto child = [&](destroy_count_t) -> task<void>
@@ -1151,7 +1172,7 @@ struct thread_pool_test
             // Bounds a hang, not a timing assertion.
             if(!BOOST_TEST(parked.try_acquire_for(std::chrono::seconds(30))))
                 return;
-            c = slot;
+            c = slot.take();
             pool.make_service<late_poster>(pool.get_executor(), c);
         }
         BOOST_TEST_EQ(child_down, 1);
@@ -1169,8 +1190,11 @@ struct thread_pool_test
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
+        auto c = coro_chain::from_address(&st);
         {
             thread_pool pool(1);
             pool.make_service<late_poster>(pool.get_executor(), c);
@@ -1186,8 +1210,11 @@ struct thread_pool_test
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
+        auto c = coro_chain::from_address(&st);
         {
             thread_pool pool(1);
             pool.make_service<dtor_poster>(pool.get_executor(), c);
@@ -1203,13 +1230,16 @@ struct thread_pool_test
         constexpr int n = 16;
         int down = 0;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
-        std::vector<continuation> cs;
+        std::array<chain_state, n> states;
+        std::vector<coro_chain> cs;
         cs.reserve(n);
         for(int i = 0; i < n; ++i)
         {
             auto t = probe(destroy_count_t(down));
-            cs.push_back(continuation{t.handle()});
+            states[i].bind_root(t.handle());
+            states[i].arm_root();
             t.release();
+            cs.push_back(coro_chain::from_address(&states[i]));
         }
         {
             thread_pool pool(1);

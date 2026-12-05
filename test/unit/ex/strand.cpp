@@ -16,7 +16,6 @@
 
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/ex/any_executor.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
@@ -52,7 +51,7 @@ static_assert(Executor<strand<any_executor>>,
 // Fails its next posts, running a hook in each failing post first.
 struct reentrant_executor
 {
-    std::queue<continuation>* q_;
+    std::queue<coro_chain>* q_;
     test_io_context* ctx_;
     int* fails_;
     std::function<void()>* on_fail_;
@@ -64,12 +63,12 @@ struct reentrant_executor
     test_io_context& context() const noexcept { return *ctx_; }
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        post(c);
+        post(std::move(c));
         return std::noop_coroutine();
     }
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
         if(*fails_ > 0)
         {
@@ -78,7 +77,7 @@ struct reentrant_executor
                 std::exchange(*on_fail_, nullptr)();
             throw std::runtime_error("post");
         }
-        q_->push(c);
+        q_->push(std::move(c));
     }
 };
 
@@ -88,11 +87,15 @@ struct counter_coro
     struct promise_type
     {
         std::atomic<int>* counter;
+        chain_state chain_;
 
         counter_coro
         get_return_object() noexcept
         {
-            return counter_coro{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return counter_coro{h};
         }
 
         std::suspend_always
@@ -154,6 +157,19 @@ struct counter_coro
         h_ = nullptr;
     }
 
+    coro_chain
+    take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
+
+    coro_chain
+    peek_chain() noexcept
+    {
+        return coro_chain::from_address(&h_.promise().chain_);
+    }
+
 private:
     explicit counter_coro(std::coroutine_handle<promise_type> h)
         : h_(h)
@@ -179,11 +195,15 @@ struct order_coro
         std::vector<int>* log;
         std::mutex* log_mutex;
         int id;
+        chain_state chain_;
 
         order_coro
         get_return_object() noexcept
         {
-            return order_coro{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return order_coro{h};
         }
 
         std::suspend_always
@@ -245,6 +265,13 @@ struct order_coro
         h_ = nullptr;
     }
 
+    coro_chain
+    take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
+
 private:
     explicit order_coro(std::coroutine_handle<promise_type> h)
         : h_(h)
@@ -267,11 +294,15 @@ struct lifetime_coro
 {
     struct promise_type
     {
+        chain_state chain_;
+
         lifetime_coro
         get_return_object() noexcept
         {
-            return lifetime_coro{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return lifetime_coro{h};
         }
         std::suspend_always initial_suspend() noexcept { return {}; }
         std::suspend_never  final_suspend()   noexcept { return {}; }
@@ -293,6 +324,13 @@ struct lifetime_coro
 
     std::coroutine_handle<void> handle() const noexcept { return h_; }
     void release() noexcept { h_ = nullptr; }
+
+    coro_chain
+    take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
 
 private:
     explicit lifetime_coro(std::coroutine_handle<promise_type> h) : h_(h) {}
@@ -459,11 +497,15 @@ struct strand_test
         {
             struct promise_type
             {
+                chain_state chain_;
+
                 latched_coro
                 get_return_object() noexcept
                 {
-                    return latched_coro{
-                        std::coroutine_handle<promise_type>::from_promise(*this)};
+                    auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+                    chain_.bind_root(h);
+                    chain_.arm_root();
+                    return latched_coro{h};
                 }
                 std::suspend_always initial_suspend() noexcept { return {}; }
                 std::suspend_never  final_suspend()   noexcept { return {}; }
@@ -471,6 +513,12 @@ struct strand_test
                 void unhandled_exception() { std::terminate(); }
             };
             std::coroutine_handle<promise_type> h_;
+
+            coro_chain take_chain() noexcept
+            {
+                auto h = std::exchange(h_, nullptr);
+                return coro_chain::from_address(&h.promise().chain_);
+            }
         };
 
         auto make_latched =
@@ -486,18 +534,14 @@ struct strand_test
 
         auto coro_a = make_latched(
             &a_started, a_done, std::chrono::milliseconds(200));
-        continuation ca{coro_a.h_};
-        sA.post(ca);
-        coro_a.h_ = nullptr;
+        sA.post(coro_a.take_chain());
 
         // Wait until A is actively sleeping
         BOOST_TEST(wait_for([&]{ return a_started.load(); }));
 
         auto coro_b = make_latched(
             nullptr, b_done, std::chrono::milliseconds(0));
-        continuation cb{coro_b.h_};
-        sB.post(cb);
-        coro_b.h_ = nullptr;
+        sB.post(coro_b.take_chain());
 
         // B should complete while A is still sleeping
         BOOST_TEST(wait_for(
@@ -516,16 +560,11 @@ struct strand_test
         std::atomic<bool> done{false};
         std::weak_ptr<detail::strand_impl> impl_weak;
 
-        // c must outlive its time in the strand queue; the strand
-        // links it intrusively rather than copying.
-        continuation c;
         {
             auto s = strand(pool.get_executor());
             impl_weak = s.impl_;
             auto coro = make_lifetime_coro(done);
-            c.h = coro.handle();
-            s.post(c);
-            coro.release();
+            s.post(coro.take_chain());
         }   // strand handle dropped here
 
         BOOST_TEST(wait_for([&]{ return done.load(); }));
@@ -548,19 +587,12 @@ struct strand_test
         for(int i = 0; i < num_strands; ++i)
             strands.push_back(strand(pool.get_executor()));
 
-        std::vector<counter_coro> coros;
-        coros.reserve(num_strands * posts_per_strand);
-        std::vector<continuation> conts;
-        conts.reserve(num_strands * posts_per_strand);
-
         for(int i = 0; i < num_strands; ++i)
         {
             for(int j = 0; j < posts_per_strand; ++j)
             {
-                coros.push_back(make_counter_coro(total));
-                conts.push_back({coros.back().handle()});
-                strands[i].post(conts.back());
-                coros.back().release();
+                auto coro = make_counter_coro(total);
+                strands[i].post(coro.take_chain());
             }
         }
 
@@ -637,12 +669,8 @@ struct strand_test
 
         auto coroA = make_busy();
         auto coroB = make_busy();
-        continuation cA{coroA.handle()};
-        continuation cB{coroB.handle()};
-        sA.post(cA);
-        sB.post(cB);
-        coroA.release();
-        coroB.release();
+        sA.post(coroA.take_chain());
+        sB.post(coroB.take_chain());
 
         BOOST_TEST(wait_for(
             [&]{ return done.load() >= 2; },
@@ -669,9 +697,7 @@ struct strand_test
         std::atomic<int> counter{0};
 
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        s.post(c);
-        coro.release();
+        s.post(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -686,9 +712,7 @@ struct strand_test
         std::atomic<int> counter{0};
 
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        s.dispatch(c);
-        coro.release();
+        s.dispatch(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -703,17 +727,10 @@ struct strand_test
         std::atomic<int> counter{0};
         constexpr int N = 100;
 
-        std::vector<counter_coro> coros;
-        coros.reserve(N);
-        std::vector<continuation> conts;
-        conts.reserve(N);
-
         for(int i = 0; i < N; ++i)
         {
-            coros.push_back(make_counter_coro(counter));
-            conts.push_back({coros.back().handle()});
-            s.post(conts.back());
-            coros.back().release();
+            auto coro = make_counter_coro(counter);
+            s.post(coro.take_chain());
         }
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= N; }));
@@ -733,29 +750,15 @@ struct strand_test
         std::vector<std::thread> threads;
         threads.reserve(num_threads);
 
-        // Storage hoisted out of the threads so each continuation
-        // outlives its time in the strand queue.
-        std::vector<std::vector<counter_coro>> coros_per_thread(num_threads);
-        std::vector<std::vector<continuation>> conts_per_thread(num_threads);
-        for(int i = 0; i < num_threads; ++i)
-        {
-            coros_per_thread[i].reserve(per_thread);
-            conts_per_thread[i].reserve(per_thread);
-        }
-
         for(int i = 0; i < num_threads; ++i)
         {
             threads.emplace_back(
-                [&s, &counter,
-                 &my_coros = coros_per_thread[i],
-                 &my_conts = conts_per_thread[i]]
+                [&s, &counter]
                 {
                     for(int j = 0; j < per_thread; ++j)
                     {
-                        my_coros.push_back(make_counter_coro(counter));
-                        my_conts.push_back({my_coros.back().handle()});
-                        s.post(my_conts.back());
-                        my_coros.back().release();
+                        auto coro = make_counter_coro(counter);
+                        s.post(coro.take_chain());
                     }
                 });
         }
@@ -778,18 +781,11 @@ struct strand_test
         std::mutex log_mutex;
         constexpr int N = 50;
 
-        std::vector<order_coro> coros;
-        coros.reserve(N);
-        std::vector<continuation> conts;
-        conts.reserve(N);
-
         // Post coroutines with sequential IDs
         for(int i = 0; i < N; ++i)
         {
-            coros.push_back(make_order_coro(log, log_mutex, i));
-            conts.push_back({coros.back().handle()});
-            s.post(conts.back());
-            coros.back().release();
+            auto coro = make_order_coro(log, log_mutex, i);
+            s.post(coro.take_chain());
         }
 
         BOOST_TEST(wait_for([&]{
@@ -821,11 +817,15 @@ struct strand_test
         {
             struct promise_type
             {
+                chain_state chain_;
+
                 tracking_coro
                 get_return_object() noexcept
                 {
-                    return tracking_coro{
-                        std::coroutine_handle<promise_type>::from_promise(*this)};
+                    auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+                    chain_.bind_root(h);
+                    chain_.arm_root();
+                    return tracking_coro{h};
                 }
 
                 std::suspend_always initial_suspend() noexcept { return {}; }
@@ -861,6 +861,12 @@ struct strand_test
 
             void release() noexcept { h_ = nullptr; }
 
+            coro_chain take_chain() noexcept
+            {
+                auto h = std::exchange(h_, nullptr);
+                return coro_chain::from_address(&h.promise().chain_);
+            }
+
         private:
             explicit tracking_coro(std::coroutine_handle<promise_type> h)
                 : h_(h)
@@ -883,17 +889,10 @@ struct strand_test
             co_return;
         };
 
-        std::vector<tracking_coro> coros;
-        coros.reserve(N);
-        std::vector<continuation> conts;
-        conts.reserve(N);
-
         for(int i = 0; i < N; ++i)
         {
-            coros.push_back(make_tracking_coro());
-            conts.push_back({coros.back().handle()});
-            s.post(conts.back());
-            coros.back().release();
+            auto coro = make_tracking_coro();
+            s.post(coro.take_chain());
         }
 
         BOOST_TEST(wait_for([&]{ return completed.load() >= N; }));
@@ -956,17 +955,10 @@ struct strand_test
             std::atomic<int> counter{0};
             constexpr int N = 20;
 
-            std::vector<counter_coro> coros;
-            coros.reserve(N);
-            std::vector<continuation> conts;
-            conts.reserve(N);
-
             for(int i = 0; i < N; ++i)
             {
-                coros.push_back(make_counter_coro(counter));
-                conts.push_back({coros.back().handle()});
-                s.post(conts.back());
-                coros.back().release();
+                auto coro = make_counter_coro(counter);
+                s.post(coro.take_chain());
             }
 
             BOOST_TEST(wait_for([&]{ return counter.load() >= N; }));
@@ -991,8 +983,7 @@ struct strand_test
         alloc_counts st;
         int child_down = 0, parent_down = 0;
         parked slot;
-        continuation c;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         {
             auto ctx = std::make_unique<test_io_context>();
             queuing_executor qe(q);
@@ -1012,12 +1003,11 @@ struct strand_test
             pump(q);
             BOOST_TEST(slot);
 
-            c = slot;
-            s.post(c);
+            s.post(slot.take());
             // The strand's runner is lost; the chain stays queued.
             while(!q.empty())
             {
-                capy::abandon(q.front());
+                q.front().reset();
                 q.pop();
             }
             BOOST_TEST_EQ(parent_down, 0);
@@ -1035,13 +1025,14 @@ struct strand_test
     testShutdownDestroysQueuedAcrossStrands()
     {
         int down[4] = {};
-        continuation conts[4] = {};
-        std::queue<continuation> q;
+        chain_state states[4];
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         for(std::size_t i = 0; i < 4; ++i)
         {
             auto t = probe(destroy_count_t(down[i]));
-            conts[i].h = t.handle();
+            states[i].bind_root(t.handle());
+            states[i].arm_root();
             t.release();
         }
         auto ctx = std::make_unique<test_io_context>();
@@ -1049,14 +1040,14 @@ struct strand_test
         qe.ctx_ = ctx.get();
         strand<queuing_executor> s1{qe};
         strand<queuing_executor> s2{qe};
-        s1.post(conts[0]);
-        s1.post(conts[1]);
-        s2.post(conts[2]);
-        s2.post(conts[3]);
+        s1.post(coro_chain::from_address(&states[0]));
+        s1.post(coro_chain::from_address(&states[1]));
+        s2.post(coro_chain::from_address(&states[2]));
+        s2.post(coro_chain::from_address(&states[3]));
         BOOST_TEST_EQ(q.size(), 2u);
         while(!q.empty())
         {
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
         }
         for(int d : down)
@@ -1074,23 +1065,24 @@ struct strand_test
     testShutdownLeavesNothingForStrandDestructor()
     {
         int down[2] = {};
-        continuation conts[2] = {};
-        std::queue<continuation> q;
+        chain_state states[2];
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         for(std::size_t i = 0; i < 2; ++i)
         {
             auto t = probe(destroy_count_t(down[i]));
-            conts[i].h = t.handle();
+            states[i].bind_root(t.handle());
+            states[i].arm_root();
             t.release();
         }
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
         auto s = std::make_unique<strand<queuing_executor>>(qe);
-        s->post(conts[0]);
-        s->post(conts[1]);
+        s->post(coro_chain::from_address(&states[0]));
+        s->post(coro_chain::from_address(&states[1]));
         BOOST_TEST_EQ(q.size(), 1u);
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         for(int d : down)
             BOOST_TEST_EQ(d, 0);
@@ -1129,7 +1121,7 @@ struct strand_test
         struct locked_queue
         {
             std::mutex m;
-            std::vector<continuation> v;
+            std::vector<coro_chain> v;
         };
         struct locked_executor
         {
@@ -1143,15 +1135,15 @@ struct strand_test
             test_io_context& context() const noexcept { return *ctx_; }
             void on_work_started() const noexcept {}
             void on_work_finished() const noexcept {}
-            std::coroutine_handle<> dispatch(continuation& c) const
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
             {
-                post(c);
+                post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(continuation& c) const
+            void post(coro_chain&& c) const
             {
                 std::lock_guard<std::mutex> lk(q_->m);
-                q_->v.push_back(c);
+                q_->v.push_back(std::move(c));
             }
         };
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
@@ -1163,22 +1155,22 @@ struct strand_test
             locked_executor le{&q, ctx.get()};
             auto s = std::make_unique<strand<locked_executor>>(le);
             auto t = probe(destroy_count_t(down));
-            continuation c{t.handle()};
+            chain_state st;
+            st.bind_root(t.handle());
+            st.arm_root();
             t.release();
             std::atomic<int> go{0};
             std::thread a([&]{
                 go.fetch_add(1);
                 while(go.load() < 2)
                     std::this_thread::yield();
-                s->post(c);
+                s->post(coro_chain::from_address(&st));
             });
             go.fetch_add(1);
             while(go.load() < 2)
                 std::this_thread::yield();
             ctx->shutdown();
             a.join();
-            for(auto& queued : q.v)
-                capy::abandon(queued);
             q.v.clear();
             s.reset();
             ctx.reset();
@@ -1193,7 +1185,7 @@ struct strand_test
     {
         struct throwing_executor
         {
-            std::queue<continuation>* q_;
+            std::queue<coro_chain>* q_;
             test_io_context* ctx_;
             bool* fail_;
 
@@ -1204,37 +1196,37 @@ struct strand_test
             test_io_context& context() const noexcept { return *ctx_; }
             void on_work_started() const noexcept {}
             void on_work_finished() const noexcept {}
-            std::coroutine_handle<> dispatch(continuation& c) const
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
             {
-                post(c);
+                post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(continuation& c) const
+            void post(coro_chain&& c) const
             {
                 if(*fail_)
                     throw std::runtime_error("post");
-                q_->push(c);
+                q_->push(std::move(c));
             }
         };
         std::atomic<int> ran{0};
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         bool fail = true;
         auto held = make_counter_coro(ran);
         auto ctx = std::make_unique<closable_test_context>();
         auto s = std::make_unique<strand<throwing_executor>>(
             throwing_executor{&q, ctx.get(), &fail});
-        continuation c1{held.handle()};
-        BOOST_TEST_THROWS(s->post(c1), std::runtime_error);
+        auto c1 = held.peek_chain();
+        BOOST_TEST_THROWS(s->post(std::move(c1)), std::runtime_error);
+        // c1 was restored on throw; disarm so ~held() destroys it once
+        std::ignore = c1.release_handle();
         fail = false;
         auto next = make_counter_coro(ran);
-        continuation c2{next.handle()};
-        next.release();
-        s->post(c2);
+        s->post(next.take_chain());
         while(!q.empty())
         {
-            auto c = q.front();
+            auto c = std::move(q.front());
             q.pop();
-            c.h.resume();
+            c.resume();
         }
         BOOST_TEST_EQ(ran.load(), 1);
         s.reset();
@@ -1250,7 +1242,7 @@ struct strand_test
         auto attempt = [](int fails, int& ran, int& down)
         {
             std::atomic<int> count{0};
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             std::function<void()> on_fail;
             auto held = make_counter_coro(count);
             auto behind = [](std::atomic<int>* n, destroy_count_t)
@@ -1259,19 +1251,19 @@ struct strand_test
                 ++*n;
                 co_return;
             }(&count, destroy_count_t(down));
-            continuation c1{held.handle()};
-            continuation c2{behind.handle()};
-            behind.release();
+            auto c1 = held.peek_chain();
+            auto c2 = behind.take_chain();
             auto ctx = std::make_unique<closable_test_context>();
             auto s = std::make_unique<strand<reentrant_executor>>(
                 reentrant_executor{&q, ctx.get(), &fails, &on_fail});
-            on_fail = [&] { s->post(c2); };
-            BOOST_TEST_THROWS(s->post(c1), std::runtime_error);
+            on_fail = [&] { s->post(std::move(c2)); };
+            BOOST_TEST_THROWS(s->post(std::move(c1)), std::runtime_error);
+            std::ignore = c1.release_handle();
             while(!q.empty())
             {
-                auto c = q.front();
+                auto c = std::move(q.front());
                 q.pop();
-                c.h.resume();
+                c.resume();
             }
             ran = count.load();
             s.reset();
@@ -1300,11 +1292,13 @@ struct strand_test
     {
         int down = 0;
         int fails = 1;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         std::function<void()> on_fail;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
         auto ctx = std::make_unique<closable_test_context>();
         auto s = std::make_unique<strand<reentrant_executor>>(
@@ -1313,7 +1307,7 @@ struct strand_test
         bool threw = false;
         try
         {
-            s->post(c);
+            s->post(coro_chain::from_address(&st));
         }
         catch(std::runtime_error const&)
         {
@@ -1334,24 +1328,30 @@ struct strand_test
     {
         int held_down = 0, behind_down = 0;
         int fails = 2;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         std::function<void()> on_fail;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         {
             auto held = probe(destroy_count_t(held_down));
             auto behind = probe(destroy_count_t(behind_down));
-            continuation c1{held.handle()};
-            continuation c2{behind.handle()};
+            chain_state st1, st2;
+            st1.bind_root(held.handle());
+            st1.arm_root();
+            held.release();
+            st2.bind_root(behind.handle());
+            st2.arm_root();
             behind.release();
+            coro_chain c1 = coro_chain::from_address(&st1);
+            coro_chain c2 = coro_chain::from_address(&st2);
             auto ctx = std::make_unique<closable_test_context>();
             auto s = std::make_unique<strand<reentrant_executor>>(
                 reentrant_executor{&q, ctx.get(), &fails, &on_fail});
             on_fail = [&]
             {
-                s->post(c2);
+                s->post(std::move(c2));
                 on_fail = [&] { ctx->shutdown(); };
             };
-            BOOST_TEST_THROWS(s->post(c1), std::runtime_error);
+            BOOST_TEST_THROWS(s->post(std::move(c1)), std::runtime_error);
             BOOST_TEST_EQ(held_down, 0);
             BOOST_TEST_EQ(behind_down, 1);
             BOOST_TEST(q.empty());
@@ -1368,10 +1368,12 @@ struct strand_test
     testStrandCreatedAfterShutdownIsClosed()
     {
         int down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
@@ -1379,7 +1381,7 @@ struct strand_test
         strand<queuing_executor> before{qe};
         ctx->shutdown();
         auto after = std::make_unique<strand<queuing_executor>>(qe);
-        after->post(c);
+        after->post(coro_chain::from_address(&st));
         BOOST_TEST_EQ(down, 1);
         BOOST_TEST(q.empty());
         ctx.reset();
@@ -1392,17 +1394,19 @@ struct strand_test
     testStrandServiceCreatedAfterShutdown()
     {
         int down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
         ctx->shutdown();
         auto s = std::make_unique<strand<queuing_executor>>(qe);
-        s->post(c);
+        s->post(coro_chain::from_address(&st));
         BOOST_TEST_EQ(down, 1);
         BOOST_TEST(q.empty());
         ctx.reset();
@@ -1418,9 +1422,9 @@ struct strand_test
         down = 0;
         struct older_service : execution_context::service
         {
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             std::optional<strand<queuing_executor>> s;
-            continuation c;
+            chain_state st;
 
             explicit older_service(execution_context&) {}
 
@@ -1431,9 +1435,10 @@ struct strand_test
                     co_return;
                 };
                 auto t = probe(destroy_count_t(down));
-                c.h = t.handle();
+                st.bind_root(t.handle());
+                st.arm_root();
                 t.release();
-                s->post(c);
+                s->post(coro_chain::from_address(&st));
             }
 
             void shutdown() override {}
@@ -1454,17 +1459,19 @@ struct strand_test
     testPostAfterShutdownDestroyed()
     {
         int down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
-        continuation c{t.handle()};
+        chain_state st;
+        st.bind_root(t.handle());
+        st.arm_root();
         t.release();
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
         strand<queuing_executor> s{qe};
         ctx->shutdown();
-        s.post(c);
+        s.post(coro_chain::from_address(&st));
         BOOST_TEST_EQ(down, 1);
         BOOST_TEST(q.empty());
     }
@@ -1475,20 +1482,23 @@ struct strand_test
     testQueuedCoroutinesDestroyedWithStrand()
     {
         int a_down = 0, b_down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto ta = probe(destroy_count_t(a_down));
         auto tb = probe(destroy_count_t(b_down));
-        continuation ca{ta.handle()};
-        continuation cb{tb.handle()};
+        chain_state sa, sb;
+        sa.bind_root(ta.handle());
+        sa.arm_root();
+        sb.bind_root(tb.handle());
+        sb.arm_root();
         ta.release();
         tb.release();
         {
             strand<queuing_executor> s{queuing_executor(q)};
-            s.post(ca);
-            s.post(cb);
+            s.post(coro_chain::from_address(&sa));
+            s.post(coro_chain::from_address(&sb));
             BOOST_TEST_EQ(q.size(), 1u);
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
         }
         BOOST_TEST_EQ(a_down, 1);
@@ -1503,7 +1513,7 @@ struct strand_test
     {
         int pa_down = 0, pb_down = 0;
         parked slot_q, slot_f;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto qa = [](parked* s) -> task<void>
         {
             co_await park_awaitable{s};
@@ -1530,19 +1540,18 @@ struct strand_test
         run_async(ex)(pa(&slot_q, destroy_count_t(pa_down)));
         BOOST_TEST(slot_q);
 
-        continuation c{slot_q};
         {
             strand<queuing_executor> s{queuing_executor(q)};
-            s.post(c);
+            s.post(slot_q.take());
             BOOST_TEST_EQ(q.size(), 1u);
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
             run_async(ex)(pb(std::move(s), &slot_f, destroy_count_t(pb_down)));
         }
         BOOST_TEST(slot_f);
         BOOST_TEST_EQ(pa_down, 0);
 
-        capy::abandon(slot_f);
+        slot_f.reset();
         BOOST_TEST_EQ(pa_down, 1);
         BOOST_TEST_EQ(pb_down, 1);
     }
@@ -1556,9 +1565,8 @@ struct strand_test
         constexpr std::size_t count = 64;
         int parents_down = 0, holder_down = 0;
         std::array<parked, count> slots{};
-        std::array<continuation, count> conts{};
         parked slot_leaf;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto queued = [](parked* s) -> task<void>
         {
             co_await park_awaitable{s};
@@ -1588,11 +1596,10 @@ struct strand_test
             strand<queuing_executor> s{queuing_executor(q)};
             for(std::size_t i = 0; i < count; ++i)
             {
-                conts[i] = slots[i];
-                s.post(conts[i]);
+                s.post(slots[i].take());
             }
             BOOST_TEST_EQ(q.size(), 1u);
-            capy::abandon(q.front());
+            q.front().reset();
             q.pop();
             run_async(ex)(holder(
                 std::move(s), &slot_leaf, destroy_count_t(holder_down)));
@@ -1600,7 +1607,7 @@ struct strand_test
         BOOST_TEST(slot_leaf);
         BOOST_TEST_EQ(parents_down, 0);
 
-        capy::abandon(slot_leaf);
+        slot_leaf.reset();
         BOOST_TEST_EQ(parents_down, static_cast<int>(count));
         BOOST_TEST_EQ(holder_down, 1);
     }

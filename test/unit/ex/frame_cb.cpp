@@ -8,9 +8,10 @@
 //
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/results.hpp>
@@ -22,20 +23,71 @@
 #include <coroutine>
 #include <latch>
 #include <memory>
+#include <optional>
 
 namespace boost {
 namespace capy {
 
-namespace detail {
+namespace {
 
-struct frame_cb
+struct test_cb_node : frame_cb
 {
-    void (*resume)(frame_cb*);
-    void (*destroy)(frame_cb*);
-    void* data;
+    void* data = nullptr;
+
+    static void BOOST_CAPY_CORO_ABI set_true_resume(frame_cb* p)
+    {
+        *static_cast<bool*>(static_cast<test_cb_node*>(p)->data) = true;
+    }
+
+    static void BOOST_CAPY_CORO_ABI noop(frame_cb*)
+    {
+    }
+
+    static void BOOST_CAPY_CORO_ABI set_true_destroy(frame_cb* p)
+    {
+        *static_cast<bool*>(static_cast<test_cb_node*>(p)->data) = true;
+    }
+
+    static void BOOST_CAPY_CORO_ABI set_42_resume(frame_cb* p)
+    {
+        *static_cast<int*>(static_cast<test_cb_node*>(p)->data) = 42;
+    }
 };
 
-} // detail
+struct callback_root_probe : root_work_base<callback_root_probe>
+{
+    std::optional<task<int>> t_;
+    int* out_ = nullptr;
+    int* abandoned_ = nullptr;
+
+    callback_root_probe(task<int>&& t, int& out, int& ab)
+        : t_(std::move(t))
+        , out_(&out)
+        , abandoned_(&ab)
+    {
+    }
+
+    void start(executor_ref ex)
+    {
+        auto h = this->bind_chain(ex);
+        auto next = t_->await_suspend(h, &this->env_);
+        if(next != std::noop_coroutine())
+            next.resume();
+    }
+
+    void on_resume()
+    {
+        *out_ = t_->await_resume();
+    }
+
+    void on_abandon() noexcept
+    {
+        ++*abandoned_;
+        t_.reset();
+    }
+};
+
+} // namespace
 
 struct frame_cb_test
 {
@@ -43,14 +95,12 @@ struct frame_cb_test
     testResumeCallsFunctionPointer()
     {
         bool called = false;
-        detail::frame_cb cb;
-        cb.resume = +[](detail::frame_cb* p) {
-            *static_cast<bool*>(p->data) = true;
-        };
-        cb.destroy = +[](detail::frame_cb*) {};
+        test_cb_node cb;
+        cb.resume = &test_cb_node::set_true_resume;
+        cb.destroy = &test_cb_node::noop;
         cb.data = &called;
 
-        cb.resume(&cb);
+        cb.handle().resume();
         BOOST_TEST(called);
     }
 
@@ -58,14 +108,12 @@ struct frame_cb_test
     testDestroyIsNoOp()
     {
         bool destroy_called = false;
-        detail::frame_cb cb;
-        cb.resume = +[](detail::frame_cb*) {};
-        cb.destroy = +[](detail::frame_cb* p) {
-            *static_cast<bool*>(p->data) = true;
-        };
+        test_cb_node cb;
+        cb.resume = &test_cb_node::noop;
+        cb.destroy = &test_cb_node::set_true_destroy;
         cb.data = &destroy_called;
 
-        cb.destroy(&cb);
+        cb.handle().destroy();
         BOOST_TEST(destroy_called);
     }
 
@@ -73,15 +121,52 @@ struct frame_cb_test
     testDataPointerPassedThrough()
     {
         int value = 0;
-        detail::frame_cb cb;
-        cb.resume = +[](detail::frame_cb* p) {
-            *static_cast<int*>(p->data) = 42;
-        };
-        cb.destroy = +[](detail::frame_cb*) {};
+        test_cb_node cb;
+        cb.resume = &test_cb_node::set_42_resume;
+        cb.destroy = &test_cb_node::noop;
         cb.data = &value;
 
-        cb.resume(&cb);
+        cb.handle().resume();
         BOOST_TEST_EQ(value, 42);
+    }
+
+    void
+    testRootWorkBaseResumeAndAbandon()
+    {
+        std::queue<coro_chain> q;
+        queuing_executor ex(q);
+
+        // 1. Normal completion through root_work_base
+        {
+            int out = 0, ab = 0;
+            auto body = []() -> task<int> { co_return 77; };
+            callback_root_probe probe(body(), out, ab);
+            probe.start(ex);
+            BOOST_TEST_EQ(out, 77);
+            BOOST_TEST_EQ(ab, 0);
+        }
+
+        // 2. Abandonment through root_work_base unwinds inner task
+        {
+            int out = 0, ab = 0, child_down = 0;
+            parked slot;
+            auto body = [](parked* s, destroy_count_t) -> task<int>
+            {
+                co_await park_awaitable{s};
+                co_return 11;
+            };
+            callback_root_probe probe(
+                body(&slot, destroy_count_t(child_down)), out, ab);
+            probe.start(ex);
+            BOOST_TEST(slot);
+            BOOST_TEST_EQ(child_down, 0);
+
+            slot.reset();
+            pump(q);
+            BOOST_TEST_EQ(out, 0);
+            BOOST_TEST_EQ(ab, 1);
+            BOOST_TEST_EQ(child_down, 1);
+        }
     }
 
     // ContextAwaitable that resumes synchronously and returns a value
@@ -131,7 +216,6 @@ struct frame_cb_test
     struct async_awaitable
     {
         int value;
-        continuation cont_;
 
         bool await_ready() const noexcept
         {
@@ -143,8 +227,7 @@ struct frame_cb_test
             std::coroutine_handle<> h,
             await_context const* env) noexcept
         {
-            cont_.h = h;
-            env->executor.post(cont_);
+            env->executor.post(env->park(h));
             return std::noop_coroutine();
         }
 
@@ -159,7 +242,7 @@ struct frame_cb_test
     static task<int>
     await_async(int v)
     {
-        auto [ec, result] = co_await async_awaitable{v, {}};
+        auto [ec, result] = co_await async_awaitable{v};
         co_return result;
     }
 
@@ -190,6 +273,7 @@ struct frame_cb_test
         testResumeCallsFunctionPointer();
         testDestroyIsNoOp();
         testDataPointerPassedThrough();
+        testRootWorkBaseResumeAndAbandon();
         testWithContextAwaitable();
         testWithAsyncAwaitable();
     }

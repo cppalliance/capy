@@ -9,7 +9,7 @@
 
 #include <boost/capy/ex/thread_pool.hpp>
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 
 #include "fault.hpp"
 #include "test_suite.hpp"
@@ -41,50 +41,60 @@ struct thread_pool_faults_test
     void
     testRetryStartsOnlyMissingThreads()
     {
-        // Declared first: join() can stop the pool with c2 still
-        // queued, and the destructor then abandons it.
-        continuation c1, c2;
-        c1.h = c2.h = std::noop_coroutine();
+        chain_state s1, s2;
+        s1.bind_root(std::noop_coroutine());
+        s1.arm_root();
+        s2.bind_root(std::noop_coroutine());
+        s2.arm_root();
+        coro_chain c1 = coro_chain::from_address(&s1);
+        coro_chain c2 = coro_chain::from_address(&s2);
         thread_pool pool(2);
 
         {
             fault_scope fault(sys::pthread_create, EAGAIN, 2);
             BOOST_TEST_THROWS(
-                pool.get_executor().post(c1), std::system_error);
+                pool.get_executor().post(std::move(c1)), std::system_error);
             BOOST_TEST(fault.fired());
         }
         {
             fault_scope counter(sys::pthread_create, EAGAIN, count_only);
-            pool.get_executor().post(c2);
+            pool.get_executor().post(std::move(c2));
             BOOST_TEST_EQ(counter.count(), 1u);
         }
 
         pool.join();
+        std::ignore = c1.release_handle();
+        std::ignore = c2.release_handle();
     }
 
     // The first worker fails to start, so the retry starts both.
     void
     testRetryAfterFirstThreadFails()
     {
-        // Declared first: join() can stop the pool with c2 still
-        // queued, and the destructor then abandons it.
-        continuation c1, c2;
-        c1.h = c2.h = std::noop_coroutine();
+        chain_state s1, s2;
+        s1.bind_root(std::noop_coroutine());
+        s1.arm_root();
+        s2.bind_root(std::noop_coroutine());
+        s2.arm_root();
+        coro_chain c1 = coro_chain::from_address(&s1);
+        coro_chain c2 = coro_chain::from_address(&s2);
         thread_pool pool(2);
 
         {
             fault_scope fault(sys::pthread_create, EAGAIN);
             BOOST_TEST_THROWS(
-                pool.get_executor().post(c1), std::system_error);
+                pool.get_executor().post(std::move(c1)), std::system_error);
             BOOST_TEST(fault.fired());
         }
         {
             fault_scope counter(sys::pthread_create, EAGAIN, count_only);
-            pool.get_executor().post(c2);
+            pool.get_executor().post(std::move(c2));
             BOOST_TEST_EQ(counter.count(), 2u);
         }
 
         pool.join();
+        std::ignore = c1.release_handle();
+        std::ignore = c2.release_handle();
     }
 
     void

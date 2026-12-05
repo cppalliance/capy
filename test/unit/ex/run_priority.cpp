@@ -43,11 +43,14 @@ struct log_coro
     {
         std::vector<std::string>* log;
         std::string msg;
+        chain_state chain_;
 
         log_coro get_return_object() noexcept
         {
-            return log_coro{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return log_coro{h};
         }
 
         std::suspend_always initial_suspend() noexcept { return {}; }
@@ -65,6 +68,12 @@ struct log_coro
     std::coroutine_handle<void> handle() const noexcept { return h_; }
 
     void release() noexcept { h_ = nullptr; }
+
+    coro_chain take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
 
 private:
     explicit log_coro(std::coroutine_handle<promise_type> h) : h_(h) {}
@@ -88,7 +97,7 @@ struct run_priority_test
     void
     testForwardCrossing()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);
@@ -110,9 +119,7 @@ struct run_priority_test
         run_async(pe, [&]() { outer_done = true; })(outer_task_fn());
 
         auto sibling_coro = make_log_coro(log, "sibling");
-        continuation sibling_cont{sibling_coro.handle()};
-        pe.post(sibling_cont);
-        sibling_coro.release();
+        pe.post(sibling_coro.take_chain());
 
         pump(q);
 
@@ -135,7 +142,7 @@ struct run_priority_test
     void
     testReturnTripParentWrongFrame()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);
@@ -151,9 +158,7 @@ struct run_priority_test
             log.push_back("outer_start");
 
             auto pending_high_coro = make_log_coro(log, "pending_high");
-            continuation pending_high_cont{pending_high_coro.handle()};
-            pe.post_high(pending_high_cont);
-            pending_high_coro.release();
+            pe.post_high(pending_high_coro.take_chain());
 
             int dummy = 0;
             test_executor inline_ex(1, dummy);
@@ -184,7 +189,7 @@ struct run_priority_test
     void
     testExitStrandOverPriority()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);

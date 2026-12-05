@@ -11,7 +11,6 @@
 #include <boost/capy/io/any_read_stream.hpp>
 
 #include <boost/capy/buffers/make_buffer.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/cond.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -699,7 +698,7 @@ public:
             auto unused = s.read_some(mutable_buffer(&d, 1));
         }
         BOOST_TEST_EQ(down, 0);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(down, 1);
     }
 
@@ -723,7 +722,7 @@ public:
         BOOST_TEST(static_cast<bool>(slot));
         s.reset();
         BOOST_TEST_EQ(down, 1);
-        capy::abandon(slot);
+        slot.reset();
         BOOST_TEST_EQ(down, 1);
     }
 
@@ -751,9 +750,9 @@ public:
         BOOST_TEST_EQ(down, 1);
         run_async(ex)(op(s));
         BOOST_TEST(static_cast<bool>(second));
-        capy::abandon(first);
+        first.reset();
         BOOST_TEST_EQ(down, 1);
-        capy::abandon(second);
+        second.reset();
         BOOST_TEST_EQ(down, 2);
     }
 
@@ -783,7 +782,7 @@ public:
         BOOST_TEST_EQ(st.ops_down, 1);
         BOOST_TEST_EQ(st.late, 0);
 
-        capy::abandon(st.slot);
+        st.slot.reset();
         BOOST_TEST_EQ(st.ops_down, 1);
     }
 

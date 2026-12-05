@@ -692,7 +692,8 @@ struct park_awaitable
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
     {
-        slot->chain_ = env->park(h);
+        if(env->chain)
+            slot->chain_ = env->park(h);
         slot->raw_h_ = h;
         return std::noop_coroutine();
     }
@@ -839,6 +840,27 @@ struct lease
     {
         if(r)
             r->leased.store(false);
+    }
+};
+
+/** Helper to wrap an unstarted coroutine handle into a 1-frame `coro_chain`.
+
+    Used by low-level executor unit tests that post a raw coroutine handle
+    without `run_async`.
+*/
+struct root_chain_holder
+{
+    chain_state state_;
+
+    root_chain_holder() = default;
+    root_chain_holder(root_chain_holder const&) = delete;
+    root_chain_holder& operator=(root_chain_holder const&) = delete;
+
+    coro_chain bind(std::coroutine_handle<> h) noexcept
+    {
+        state_.bind_root(h);
+        state_.arm_root();
+        return coro_chain::from_address(&state_);
     }
 };
 

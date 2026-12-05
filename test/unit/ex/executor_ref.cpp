@@ -45,11 +45,15 @@ struct counter_coro
     struct promise_type
     {
         std::atomic<int>* counter;
+        chain_state chain_;
 
         counter_coro
         get_return_object() noexcept
         {
-            return counter_coro{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return counter_coro{h};
         }
 
         std::suspend_always
@@ -111,6 +115,13 @@ struct counter_coro
         h_ = nullptr;
     }
 
+    coro_chain
+    take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
+
 private:
     explicit counter_coro(std::coroutine_handle<promise_type> h)
         : h_(h)
@@ -149,8 +160,8 @@ struct counting_executor
     execution_context& context() const noexcept { return *ctx_; }
     void on_work_started() const noexcept { ++ctx_->work; }
     void on_work_finished() const noexcept { --ctx_->work; }
-    std::coroutine_handle<> dispatch(continuation& c) const { return c.h; }
-    void post(continuation&) const { }
+    std::coroutine_handle<> dispatch(coro_chain&& c) const { return c.release_handle(); }
+    void post(coro_chain&&) const { }
 };
 
 static_assert(Executor<counting_executor>);
@@ -242,9 +253,7 @@ struct executor_ref_test
 
         std::atomic<int> counter{0};
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        ex.dispatch(c);
-        coro.release();
+        ex.dispatch(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -259,9 +268,7 @@ struct executor_ref_test
 
         std::atomic<int> counter{0};
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        ex.post(c);
-        coro.release();
+        ex.post(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -273,8 +280,6 @@ struct executor_ref_test
         std::atomic<int> counter{0};
         constexpr int N = 10;
 
-        // continuations must outlive pool to avoid
-        // dangling pointers in the executor queue.
         counter_coro coros[N] = {
             make_counter_coro(counter),
             make_counter_coro(counter),
@@ -287,7 +292,6 @@ struct executor_ref_test
             make_counter_coro(counter),
             make_counter_coro(counter),
         };
-        continuation conts[N] = {};
 
         thread_pool pool(2);
         auto executor = pool.get_executor();
@@ -295,9 +299,7 @@ struct executor_ref_test
 
         for(int i = 0; i < N; ++i)
         {
-            conts[i] = continuation{coros[i].handle()};
-            ex.post(conts[i]);
-            coros[i].release();
+            ex.post(coros[i].take_chain());
         }
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= N; }));

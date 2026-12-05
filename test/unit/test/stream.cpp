@@ -684,7 +684,7 @@ public:
         // Driven manually on a queuing executor for deterministic,
         // non-blocking control (mirrors async_mutex's cancellation test).
         auto [a, b] = make_stream_pair();
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -703,9 +703,11 @@ public:
 
         auto h = reader.handle();
         reader.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
         env.stop_token = ss.get_token();
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         // No data available: the read suspends.
@@ -716,8 +718,9 @@ public:
         ss.request_stop();
         BOOST_TEST(! q.empty());
 
-        q.front().h.resume();
+        auto c = std::move(q.front());
         q.pop();
+        c.resume();
 
         BOOST_TEST(reader_done);
         BOOST_TEST(reader_ec == make_error_code(error::canceled));
@@ -755,7 +758,7 @@ public:
         // coroutine, which another thread could then resume and finish
         // while await_suspend still writes to its frame.
         auto [a, b] = make_stream_pair();
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -795,7 +798,7 @@ public:
         // the stop callback and unlink the pending slot, so a later peer
         // operation does not touch a freed claim flag.
         auto [a, b] = make_stream_pair();
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -809,9 +812,11 @@ public:
 
         auto h = reader.handle();
         reader.release();
+        chain_state st;
         await_context env;
         env.executor = executor_ref(ex);
         env.stop_token = ss.get_token();
+        env.chain = &st;
         h.promise().set_environment(&env);
 
         h.resume();

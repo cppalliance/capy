@@ -49,11 +49,15 @@ struct counter_coro
     struct promise_type
     {
         std::atomic<int>* counter;
+        chain_state chain_;
 
         counter_coro
         get_return_object() noexcept
         {
-            return counter_coro{std::coroutine_handle<promise_type>::from_promise(*this)};
+            auto h = std::coroutine_handle<promise_type>::from_promise(*this);
+            chain_.bind_root(h);
+            chain_.arm_root();
+            return counter_coro{h};
         }
 
         std::suspend_always
@@ -115,6 +119,13 @@ struct counter_coro
         h_ = nullptr;
     }
 
+    coro_chain
+    take_chain() noexcept
+    {
+        auto h = std::exchange(h_, nullptr);
+        return coro_chain::from_address(&h.promise().chain_);
+    }
+
 private:
     explicit counter_coro(std::coroutine_handle<promise_type> h)
         : h_(h)
@@ -153,8 +164,8 @@ struct counting_executor
     execution_context& context() const noexcept { return *ctx_; }
     void on_work_started() const noexcept { ++ctx_->work; }
     void on_work_finished() const noexcept { --ctx_->work; }
-    std::coroutine_handle<> dispatch(continuation& c) const { return c.h; }
-    void post(continuation&) const { }
+    std::coroutine_handle<> dispatch(coro_chain&& c) const { return c.release_handle(); }
+    void post(coro_chain&&) const { }
 };
 
 static_assert(Executor<counting_executor>);
@@ -367,9 +378,7 @@ struct any_executor_test
 
         std::atomic<int> counter{0};
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        ex.dispatch(c);
-        coro.release();
+        ex.dispatch(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -384,9 +393,7 @@ struct any_executor_test
 
         std::atomic<int> counter{0};
         auto coro = make_counter_coro(counter);
-        continuation c{coro.handle()};
-        ex.post(c);
-        coro.release();
+        ex.post(coro.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 1; }));
         BOOST_TEST_EQ(counter.load(), 1);
@@ -398,8 +405,6 @@ struct any_executor_test
         std::atomic<int> counter{0};
         constexpr int N = 10;
 
-        // continuations must outlive pool to avoid
-        // dangling pointers in the executor queue.
         counter_coro coros[N] = {
             make_counter_coro(counter),
             make_counter_coro(counter),
@@ -412,7 +417,6 @@ struct any_executor_test
             make_counter_coro(counter),
             make_counter_coro(counter),
         };
-        continuation conts[N] = {};
 
         thread_pool pool(2);
         auto executor = pool.get_executor();
@@ -420,9 +424,7 @@ struct any_executor_test
 
         for(int i = 0; i < N; ++i)
         {
-            conts[i] = continuation{coros[i].handle()};
-            ex.post(conts[i]);
-            coros[i].release();
+            ex.post(coros[i].take_chain());
         }
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= N; }));
@@ -434,14 +436,9 @@ struct any_executor_test
     {
         std::atomic<int> counter{0};
 
-        // continuations must outlive pool to avoid
-        // dangling pointers in the executor queue.
         auto coro1 = make_counter_coro(counter);
         auto coro2 = make_counter_coro(counter);
         auto coro3 = make_counter_coro(counter);
-        continuation c1{coro1.handle()};
-        continuation c2{coro2.handle()};
-        continuation c3{coro3.handle()};
 
         thread_pool pool(1);
         auto executor = pool.get_executor();
@@ -456,12 +453,9 @@ struct any_executor_test
         BOOST_TEST(ex2 == ex3);
 
         // Post through different copies
-        ex1.post(c1);
-        coro1.release();
-        ex2.post(c2);
-        coro2.release();
-        ex3.post(c3);
-        coro3.release();
+        ex1.post(coro1.take_chain());
+        ex2.post(coro2.take_chain());
+        ex3.post(coro3.take_chain());
 
         BOOST_TEST(wait_for([&]{ return counter.load() >= 3; }));
         BOOST_TEST_EQ(counter.load(), 3);

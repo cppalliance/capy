@@ -13,7 +13,6 @@
 #include <boost/capy/cond.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/async_event.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
@@ -1348,7 +1347,7 @@ struct when_all_results_test
     void testRunnersDestroyedBeforeStartDestroyParent()
     {
         int a_down = 0, b_down = 0, parent_down = 0;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         auto branch = [](destroy_count_t) -> task<results<>>
         {
             co_return results<>{};
@@ -1361,20 +1360,20 @@ struct when_all_results_test
         };
         run_async(queuing_executor(q))(parent(destroy_count_t(parent_down)));
         BOOST_TEST_EQ(q.size(), 1u);
-        auto start = q.front();
+        auto start = std::move(q.front());
         q.pop();
-        safe_resume(start.h);     // parent posts both runners
+        start.resume();     // parent posts both runners
         BOOST_TEST_EQ(q.size(), 2u);
 
         // An unstarted runner owns no branch: the branches stay with the
         // join until it is unwound.
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         BOOST_TEST_EQ(a_down, 0);
         BOOST_TEST_EQ(b_down, 0);
         BOOST_TEST_EQ(parent_down, 0);
 
-        capy::abandon(q.front());
+        q.front().reset();
         q.pop();
         pump(q);
         BOOST_TEST_EQ(a_down, 1);
@@ -1404,10 +1403,10 @@ struct when_all_results_test
         test_executor ex(n);
         run_async(ex)(parent(destroy_count_t(parent_down)));
         BOOST_TEST(sa && sb);
-        capy::abandon(sa);
+        sa.reset();
         BOOST_TEST_EQ(a_down, 1);
         BOOST_TEST_EQ(parent_down, 0); // b still holds a share
-        capy::abandon(sb);
+        sb.reset();
         BOOST_TEST_EQ(b_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
     }
@@ -1432,7 +1431,7 @@ struct when_all_results_test
         int n = 0;
         test_executor ex(n);
         run_async(ex)(parent(destroy_count_t(parent_down)));
-        capy::abandon(sa);
+        sa.reset();
         sb.resume();
         BOOST_TEST(!resumed);
         BOOST_TEST_EQ(parent_down, 1);
@@ -1462,8 +1461,8 @@ struct when_all_results_test
         test_executor ex(n);
         run_async(ex, counting_allocator<std::byte>(st))(
             parent(&sa, &sb, destroy_count_t(parent_down)));
-        capy::abandon(sa);
-        capy::abandon(sb);
+        sa.reset();
+        sb.reset();
         BOOST_TEST_EQ(parent_down, 1);
         BOOST_TEST(st.allocs > 0);
         BOOST_TEST(st.balanced());
@@ -1496,8 +1495,8 @@ struct when_all_results_test
         };
         run_async(ex)(owner(destroy_count_t(owner_down)));
         BOOST_TEST(sa && sb);
-        capy::abandon(sa);
-        capy::abandon(sb);
+        sa.reset();
+        sb.reset();
         BOOST_TEST_EQ(a_down, 1);
         BOOST_TEST_EQ(b_down, 1);
         BOOST_TEST_EQ(owner_down, 1);
@@ -1532,7 +1531,7 @@ struct when_all_results_test
         for(int i = 0; i < count; ++i)
         {
             BOOST_TEST(slots[i]);
-            capy::abandon(slots[i]);
+            slots[i].reset();
             for(int j = 0; j < count; ++j)
                 BOOST_TEST_EQ(down[j], j <= i ? 1 : 0);
             BOOST_TEST_EQ(parent_down, i == count - 1 ? 1 : 0);
@@ -1561,7 +1560,7 @@ struct when_all_results_test
         run_async(ex)(parent(destroy_count_t(parent_down)));
         sa.resume();
         BOOST_TEST_EQ(parent_down, 0);
-        capy::abandon(sb);
+        sb.reset();
         BOOST_TEST(!resumed);
         BOOST_TEST_EQ(parent_down, 1);
     }
@@ -1594,12 +1593,12 @@ struct when_all_results_test
         test_executor ex(n);
         run_async(ex)(parent(destroy_count_t(parent_down)));
         BOOST_TEST(sa && sb && sc);
-        capy::abandon(sb);
-        capy::abandon(sa);
+        sb.reset();
+        sa.reset();
         BOOST_TEST_EQ(leaf_down, 2);
         BOOST_TEST_EQ(inner_down, 0);
         BOOST_TEST_EQ(parent_down, 0);
-        capy::abandon(sc);
+        sc.reset();
         BOOST_TEST_EQ(leaf_down, 3);
         BOOST_TEST_EQ(inner_down, 1);
         BOOST_TEST_EQ(parent_down, 1);
@@ -1611,7 +1610,7 @@ struct when_all_results_test
     // sanitizer, and only libstdc++'s callback order makes it reachable.
     void testStopLosingLastBranch()
     {
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         bool closed = false;
         int parent_down = 0;
         async_event ev;
@@ -1644,7 +1643,7 @@ struct when_all_results_test
     {
         int leaf_down = 0, hop_down = 0, parent_down = 0, n = 0;
         parked sa, sb;
-        std::queue<continuation> q;
+        std::queue<coro_chain> q;
         queuing_executor caller(q);
         test_executor inner(n);
         auto leaf = [](parked* s, destroy_count_t) -> task<void>
@@ -1666,7 +1665,7 @@ struct when_all_results_test
         pump(q);
         BOOST_TEST(sa && sb);
 
-        capy::abandon(sa);
+        sa.reset();
         BOOST_TEST_EQ(leaf_down, 1);
         BOOST_TEST_EQ(hop_down, 0); // lost on the caller's executor
         BOOST_TEST(!q.empty());
@@ -1674,7 +1673,7 @@ struct when_all_results_test
         BOOST_TEST_EQ(hop_down, 1);
         BOOST_TEST_EQ(parent_down, 0);
 
-        capy::abandon(sb);
+        sb.reset();
         pump(q);
         BOOST_TEST_EQ(leaf_down, 2);
         BOOST_TEST_EQ(hop_down, 2);
@@ -1688,7 +1687,7 @@ struct when_all_results_test
         for(bool range : {false, true})
         {
             lease_resource mr;
-            std::queue<continuation> q;
+            std::queue<coro_chain> q;
             bool closed = false;
             int owner_down = 0;
             auto branch = []() -> task<results<>>
@@ -1720,9 +1719,9 @@ struct when_all_results_test
             closed = true;
             while(!q.empty())
             {
-                auto c = q.front();
+                auto c = std::move(q.front());
                 q.pop();
-                capy::abandon(c);
+                c.reset();
             }
             BOOST_TEST_EQ(owner_down, 1);
             BOOST_TEST(mr.balanced());
@@ -1751,9 +1750,9 @@ struct when_all_results_test
         test_executor ex(n);
         run_async(ex)(parent());
         BOOST_TEST(!seen.stop_requested());
-        capy::abandon(sa);
+        sa.reset();
         BOOST_TEST(seen.stop_requested());
-        capy::abandon(sb);
+        sb.reset();
     }
 
     void

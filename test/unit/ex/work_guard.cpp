@@ -64,13 +64,13 @@ struct guard_test_executor
     }
 
     std::coroutine_handle<>
-    dispatch(continuation& c) const
+    dispatch(coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
 
     void
-    post(continuation&) const
+    post(coro_chain&&) const
     {
     }
 };

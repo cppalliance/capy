@@ -11,7 +11,7 @@
 #define BOOST_CAPY_TEST_UNIT_EX_PRIORITY_EXECUTOR_HPP
 
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
@@ -33,10 +33,8 @@ namespace test {
 struct priority_executor_state
 {
     std::mutex mutex;
-    continuation* high_head = nullptr;
-    continuation* high_tail = nullptr;
-    continuation* low_head = nullptr;
-    continuation* low_tail = nullptr;
+    chain_queue high_q;
+    chain_queue low_q;
     bool locked = false;
     std::atomic<std::thread::id> dispatch_thread{};
 };
@@ -47,7 +45,7 @@ struct priority_invoker
 {
     struct promise_type
     {
-        continuation self;
+        ::boost::capy::chain_state self;
 
         priority_invoker get_return_object() noexcept
         {
@@ -64,15 +62,10 @@ struct priority_invoker
 };
 
 inline void
-drain_list(continuation* head) noexcept
+drain_list(chain_queue& q) noexcept
 {
-    while(head)
-    {
-        continuation* c = head;
-        head = static_cast<continuation*>(c->reserved);
-        c->reserved = nullptr;
-        ::boost::capy::safe_resume(c->h);
-    }
+    while(auto c = q.pop())
+        c.resume();
 }
 
 inline priority_invoker
@@ -84,24 +77,20 @@ make_priority_invoker(priority_executor_state* s)
             std::this_thread::get_id(),
             std::memory_order_release);
 
-        continuation* high_head;
-        continuation* low_head;
+        chain_queue high_batch;
+        chain_queue low_batch;
         {
             std::lock_guard<std::mutex> lk(s->mutex);
-            high_head = s->high_head;
-            low_head = s->low_head;
-            s->high_head = nullptr;
-            s->high_tail = nullptr;
-            s->low_head = nullptr;
-            s->low_tail = nullptr;
+            high_batch = std::move(s->high_q);
+            low_batch = std::move(s->low_q);
         }
 
-        drain_list(high_head);
-        drain_list(low_head);
+        drain_list(high_batch);
+        drain_list(low_batch);
 
         {
             std::lock_guard<std::mutex> lk(s->mutex);
-            if(!s->high_head && !s->low_head)
+            if(s->high_q.empty() && s->low_q.empty())
             {
                 s->locked = false;
                 s->dispatch_thread.store(
@@ -127,30 +116,21 @@ class priority_executor
     enum class priority { high, low };
 
     void
-    enqueue_under_lock(continuation& c, priority p) const noexcept
+    enqueue_under_lock(coro_chain&& c, priority p) const noexcept
     {
-        c.reserved = nullptr;
         if(p == priority::high)
-        {
-            if(state_->high_tail) state_->high_tail->reserved = &c;
-            else state_->high_head = &c;
-            state_->high_tail = &c;
-        }
+            state_->high_q.push(std::move(c));
         else
-        {
-            if(state_->low_tail) state_->low_tail->reserved = &c;
-            else state_->low_head = &c;
-            state_->low_tail = &c;
-        }
+            state_->low_q.push(std::move(c));
     }
 
     void
-    post_with_priority(continuation& c, priority p) const
+    post_with_priority(coro_chain&& c, priority p) const
     {
         bool first;
         {
             std::lock_guard<std::mutex> lk(state_->mutex);
-            enqueue_under_lock(c, p);
+            enqueue_under_lock(std::move(c), p);
             first = !state_->locked;
             if(first) state_->locked = true;
         }
@@ -163,9 +143,9 @@ class priority_executor
     {
         auto inv = detail::make_priority_invoker(state_);
         auto& self = inv.h_.promise().self;
-        self.h = inv.h_;
-        self.reserved = nullptr;
-        inner_ex_.post(self);
+        self.bind_root(inv.h_);
+        self.arm_root();
+        inner_ex_.post(coro_chain::from_address(&self));
     }
 
 public:
@@ -207,30 +187,30 @@ public:
     }
 
     std::coroutine_handle<>
-    dispatch(continuation& c) const
+    dispatch(coro_chain&& c) const
     {
         if(running_in_this_thread())
-            return c.h;
-        post_with_priority(c, priority::low);
+            return c.release_handle();
+        post_with_priority(std::move(c), priority::low);
         return std::noop_coroutine();
     }
 
     void
-    post(continuation& c) const
+    post(coro_chain&& c) const
     {
-        post_with_priority(c, priority::low);
+        post_with_priority(std::move(c), priority::low);
     }
 
     void
-    post_high(continuation& c) const
+    post_high(coro_chain&& c) const
     {
-        post_with_priority(c, priority::high);
+        post_with_priority(std::move(c), priority::high);
     }
 
     void
-    post_low(continuation& c) const
+    post_low(coro_chain&& c) const
     {
-        post_with_priority(c, priority::low);
+        post_with_priority(std::move(c), priority::low);
     }
 };
 
