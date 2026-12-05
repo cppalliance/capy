@@ -12,6 +12,7 @@
 #define BOOST_CAPY_IO_ANY_READ_STREAM_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/detail/aligned_memory.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/detail/buffer_array.hpp>
@@ -70,24 +71,35 @@ class any_read_stream
 {
     struct vtable;
 
-    template<ReadStream S>
+    template<ReadStream S, bool Owning = false>
     struct vtable_for_impl;
 
     // ordered for cache line coherence
     void* stream_ = nullptr;
     vtable const* vt_ = nullptr;
     void* cached_awaitable_ = nullptr;
-    void* storage_ = nullptr;
-    bool awaitable_active_ = false;
     // The flag of the awaitable whose operation is active, cleared
-    // when the stream ends that operation itself.
-    bool* owner_ = nullptr;
+    // when the stream ends that operation itself. When the stream
+    // was moved from while an operation was in flight, points at
+    // disowned_active() so end_operation() still destroys the inner
+    // awaitable.
+    bool* active_owner_ = nullptr;
+
+    static bool&
+    disowned_active() noexcept
+    {
+        static bool dummy = false;
+        return dummy;
+    }
 
     void
     disown() noexcept
     {
-        if(owner_)
-            *std::exchange(owner_, nullptr) = false;
+        if(active_owner_)
+        {
+            *active_owner_ = false;
+            active_owner_ = &disowned_active();
+        }
     }
 
 public:
@@ -136,10 +148,9 @@ public:
         : stream_(std::exchange(other.stream_, nullptr))
         , vt_(std::exchange(other.vt_, nullptr))
         , cached_awaitable_(std::exchange(other.cached_awaitable_, nullptr))
-        , storage_(std::exchange(other.storage_, nullptr))
-        , awaitable_active_(std::exchange(other.awaitable_active_, false))
     {
         other.disown();
+        active_owner_ = std::exchange(other.active_owner_, nullptr);
     }
 
     /** Assign by moving.
@@ -255,14 +266,14 @@ protected:
         @param new_stream The new stream to bind to. Must be the same
             type as the original stream.
 
-        @note Terminates if called with a stream of different type
-            than the original.
+        @note Terminates if called on an owning wrapper or with a
+            stream of different type than the original.
     */
     template<ReadStream S>
     void
     rebind(S& new_stream) noexcept
     {
-        if(vt_ != &vtable_for_impl<S>::value)
+        if(vt_ != &vtable_for_impl<S, false>::value)
             std::terminate();
         stream_ = &new_stream;
     }
@@ -281,19 +292,34 @@ struct any_read_stream::vtable
     void (*destroy_awaitable)(void*) noexcept;
     std::size_t awaitable_size;
     std::size_t awaitable_align;
-    void (*destroy)(void*) noexcept;
+    void (*release)(void* stream, void* cached_awaitable) noexcept;
 };
 
-template<ReadStream S>
+template<ReadStream S, bool Owning>
 struct any_read_stream::vtable_for_impl
 {
     using Awaitable = decltype(std::declval<S&>().read_some(
         std::span<mutable_buffer const>{}));
 
+    static constexpr std::size_t block_align =
+        Owning
+            ? detail::max_align(alignof(Awaitable), alignof(S))
+            : alignof(Awaitable);
+
+    static constexpr std::size_t stream_offset =
+        detail::align_up(sizeof(Awaitable), alignof(S));
+
+    static constexpr std::size_t block_size =
+        Owning
+            ? stream_offset + sizeof(S)
+            : sizeof(Awaitable);
+
     static void
-    do_destroy_impl(void* stream) noexcept
+    do_release_impl(void* stream, void* cached_awaitable) noexcept
     {
-        static_cast<S*>(stream)->~S();
+        if constexpr (Owning)
+            static_cast<S*>(stream)->~S();
+        detail::aligned_deallocate(cached_awaitable, block_align);
     }
 
     static void
@@ -323,18 +349,17 @@ struct any_read_stream::vtable_for_impl
         },
         sizeof(Awaitable),
         alignof(Awaitable),
-        &do_destroy_impl
+        &do_release_impl
     };
 };
 
 inline void
 any_read_stream::end_operation() noexcept
 {
-    disown();
-    if(awaitable_active_)
+    if(auto* owner = std::exchange(active_owner_, nullptr))
     {
+        *owner = false;
         vt_->destroy_awaitable(cached_awaitable_);
-        awaitable_active_ = false;
     }
 }
 
@@ -343,12 +368,7 @@ any_read_stream::~any_read_stream()
 {
     end_operation();
     if(cached_awaitable_)
-        ::operator delete(cached_awaitable_);
-    if(storage_)
-    {
-        vt_->destroy(stream_);
-        ::operator delete(storage_);
-    }
+        vt_->release(stream_, cached_awaitable_);
 }
 
 inline any_read_stream&
@@ -357,19 +377,13 @@ any_read_stream::operator=(any_read_stream&& other) noexcept
     if(this != &other)
     {
         end_operation();
-        other.disown();
         if(cached_awaitable_)
-            ::operator delete(cached_awaitable_);
-        if(storage_)
-        {
-            vt_->destroy(stream_);
-            ::operator delete(storage_);
-        }
+            vt_->release(stream_, cached_awaitable_);
+        other.disown();
         stream_ = std::exchange(other.stream_, nullptr);
         vt_ = std::exchange(other.vt_, nullptr);
         cached_awaitable_ = std::exchange(other.cached_awaitable_, nullptr);
-        storage_ = std::exchange(other.storage_, nullptr);
-        awaitable_active_ = std::exchange(other.awaitable_active_, false);
+        active_owner_ = std::exchange(other.active_owner_, nullptr);
     }
     return *this;
 }
@@ -377,38 +391,33 @@ any_read_stream::operator=(any_read_stream&& other) noexcept
 template<ReadStream S>
     requires (!std::same_as<std::decay_t<S>, any_read_stream>)
 any_read_stream::any_read_stream(S s)
-    : vt_(&vtable_for_impl<S>::value)
+    : vt_(&vtable_for_impl<S, true>::value)
 {
+    using impl = vtable_for_impl<S, true>;
+    void* block = detail::aligned_allocate(
+        impl::block_size, impl::block_align);
     struct guard {
-        any_read_stream* self;
-        bool committed = false;
+        void* p;
         ~guard() {
-            if(!committed && self->storage_) {
-                if(self->stream_)
-                    self->vt_->destroy(self->stream_); // LCOV_EXCL_LINE OOM rollback: only when the cached-awaitable allocation throws
-                ::operator delete(self->storage_);
-                self->storage_ = nullptr;
-                self->stream_ = nullptr;
-            }
+            if(p)
+                detail::aligned_deallocate(p, impl::block_align);
         }
-    } g{this};
+    } g{block};
 
-    storage_ = ::operator new(sizeof(S));
-    stream_ = ::new(storage_) S(std::move(s));
-
-    // Preallocate the awaitable storage
-    cached_awaitable_ = ::operator new(vt_->awaitable_size);
-
-    g.committed = true;
+    void* stream_mem = static_cast<char*>(block) + impl::stream_offset;
+    stream_ = ::new(stream_mem) S(std::move(s));
+    cached_awaitable_ = block;
+    g.p = nullptr;
 }
 
 template<ReadStream S>
 any_read_stream::any_read_stream(S* s)
     : stream_(s)
-    , vt_(&vtable_for_impl<S>::value)
+    , vt_(&vtable_for_impl<S, false>::value)
 {
-    // Preallocate the awaitable storage
-    cached_awaitable_ = ::operator new(vt_->awaitable_size);
+    using impl = vtable_for_impl<S, false>;
+    cached_awaitable_ = detail::aligned_allocate(
+        impl::block_size, impl::block_align);
 }
 
 template<MutableBufferSequence MB>
@@ -433,9 +442,9 @@ any_read_stream::read_some(MB buffers)
         {
             if(owns_)
             {
+                owns_ = false;
+                self_->active_owner_ = nullptr;
                 self_->vt_->destroy_awaitable(self_->cached_awaitable_);
-                self_->awaitable_active_ = false;
-                self_->owner_ = nullptr;
             }
         }
 
@@ -453,19 +462,20 @@ any_read_stream::read_some(MB buffers)
             , owns_(std::exchange(other.owns_, false))
         {
             if(owns_)
-                self_->owner_ = &owns_;
+                self_->active_owner_ = &owns_;
         }
 
         bool
         await_ready()
         {
+            if(self_->active_owner_)
+                self_->end_operation();
             self_->vt_->construct_awaitable(
                 self_->stream_,
                 self_->cached_awaitable_,
                 ba_.to_span());
-            self_->awaitable_active_ = true;
             owns_ = true;
-            self_->owner_ = &owns_;
+            self_->active_owner_ = &owns_;
 
             return self_->vt_->await_ready(
                 self_->cached_awaitable_);
@@ -484,11 +494,10 @@ any_read_stream::read_some(MB buffers)
             struct guard {
                 awaitable* a;
                 ~guard() {
+                    a->owns_ = false;
+                    a->self_->active_owner_ = nullptr;
                     a->self_->vt_->destroy_awaitable(
                         a->self_->cached_awaitable_);
-                    a->self_->awaitable_active_ = false;
-                    a->self_->owner_ = nullptr;
-                    a->owns_ = false;
                 }
             } g{this};
             return self_->vt_->await_resume(
