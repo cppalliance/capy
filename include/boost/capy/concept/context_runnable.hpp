@@ -15,6 +15,7 @@
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/ex/await_context.hpp>
 
+#include <concepts>
 #include <coroutine>
 #include <exception>
 #include <type_traits>
@@ -37,7 +38,8 @@ namespace capy {
     @li `ct.handle()` (callable on a `const` task) returns
         `std::coroutine_handle<T::promise_type>`, must be `noexcept`.
     @li `t.release()` releases ownership, must be `noexcept`.
-    @li `p.exception()` returns `std::exception_ptr`, must be `noexcept`.
+    @li `cp.exception()` (callable on a `const` promise) returns
+        `std::exception_ptr`, must be `noexcept`.
     @li `p.result()` returns the task result (required for non-void tasks).
     @li `p.set_continuation(h)` sets the continuation handle, must be `noexcept`.
     @li `p.set_environment(env)` sets the execution environment, must be `noexcept`.
@@ -114,7 +116,7 @@ concept ContextRunnable =
         { p.set_continuation(std::coroutine_handle<>{}) } noexcept;
         { p.set_environment(static_cast<await_context const*>(nullptr)) } noexcept;
     } &&
-    (std::is_void_v<decltype(std::declval<T&>().await_resume())> ||
+    (std::is_void_v<awaitable_result_t<T>> ||
      requires(typename T::promise_type& p) {
          p.result();
      });

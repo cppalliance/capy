@@ -135,6 +135,24 @@ struct awaitable_no_move
     void await_resume() const noexcept {}
 };
 
+// Move-only awaitable
+struct awaitable_move_only
+{
+    awaitable_move_only() = default;
+    awaitable_move_only(awaitable_move_only const&) = delete;
+    awaitable_move_only(awaitable_move_only&&) = default;
+
+    bool await_ready() const noexcept { return true; }
+
+    void await_suspend(
+        std::coroutine_handle<>,
+        await_context const*) const noexcept
+    {
+    }
+
+    void await_resume() const noexcept {}
+};
+
 // Convertible to a handle but not a handle
 struct handle_convertible
 {
@@ -166,6 +184,8 @@ static_assert(!ContextAwaitable<awaitable_suspend_int>);
 static_assert(!ContextAwaitable<awaitable_one_arg_suspend>);
 static_assert(!ContextAwaitable<awaitable_ready_void>);
 static_assert(!ContextAwaitable<awaitable_no_move>);
+static_assert(!ContextAwaitable<awaitable_no_move&>);
+static_assert(!ContextAwaitable<awaitable_suspend_void&>);
 static_assert(!ContextAwaitable<int>);
 
 // awaitable_result_t names the await_resume return type
@@ -174,6 +194,9 @@ static_assert(std::same_as<awaitable_result_t<awaitable_suspend_bool>, int>);
 
 // ContextAwaitableRange requires a sized input range of ContextAwaitables
 static_assert(ContextAwaitableRange<std::vector<awaitable_suspend_void>>);
+static_assert(ContextAwaitableRange<std::vector<awaitable_move_only>>);
+static_assert(ContextAwaitableRange<std::vector<awaitable_move_only>&>);
+static_assert(!ContextAwaitableRange<std::vector<awaitable_move_only> const&>);
 static_assert(!ContextAwaitableRange<std::vector<awaitable_one_arg_suspend>>);
 static_assert(!ContextAwaitableRange<awaitable_suspend_void>);
 
