@@ -442,14 +442,19 @@ template<MutableBufferSequence MB>
 auto
 any_read_stream::read_some(MB buffers)
 {
-    // VFALCO in theory, we could use if constexpr to detect a
-    // span and then pass that through to read_some without the array
+    constexpr bool is_single =
+        std::convertible_to<MB, mutable_buffer>;
+    using storage_type = std::conditional_t<
+        is_single,
+        mutable_buffer,
+        detail::mutable_buffer_array<detail::max_iovec_>>;
+
     // LCOV_EXCL_START read_some awaitable: exercised by tests, but the
     // coverage tooling reports its templated body uncovered per-instantiation
     struct awaitable
     {
         any_read_stream* self_;
-        detail::mutable_buffer_array<detail::max_iovec_> ba_;
+        storage_type bufs_;
         // Set while this awaitable, not another on the same stream,
         // holds the stream's inner awaitable.
         bool owns_ = false;
@@ -468,19 +473,28 @@ any_read_stream::read_some(MB buffers)
 
         awaitable(
             any_read_stream* self,
-            detail::mutable_buffer_array<detail::max_iovec_> ba) noexcept
+            storage_type bufs) noexcept
             : self_(self)
-            , ba_(ba)
+            , bufs_(bufs)
         {
         }
 
         awaitable(awaitable&& other) noexcept
             : self_(std::exchange(other.self_, nullptr))
-            , ba_(other.ba_)
+            , bufs_(other.bufs_)
             , owns_(std::exchange(other.owns_, false))
         {
             if(owns_)
                 self_->active_owner_ = &owns_;
+        }
+
+        std::span<mutable_buffer const>
+        as_span() const noexcept
+        {
+            if constexpr (is_single)
+                return {&bufs_, bufs_.size() ? 1u : 0u};
+            else
+                return bufs_.to_span();
         }
 
         bool
@@ -491,7 +505,7 @@ any_read_stream::read_some(MB buffers)
             self_->vt_->construct_awaitable(
                 self_->stream_,
                 self_->cached_awaitable_,
-                ba_.to_span());
+                as_span());
             owns_ = true;
             self_->active_owner_ = &owns_;
 
@@ -523,8 +537,7 @@ any_read_stream::read_some(MB buffers)
         }
     };
     // LCOV_EXCL_STOP
-    return awaitable{this,
-        detail::mutable_buffer_array<detail::max_iovec_>(buffers)};
+    return awaitable{this, storage_type(buffers)};
 }
 
 } // namespace capy

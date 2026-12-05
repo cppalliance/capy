@@ -444,10 +444,17 @@ template<ConstBufferSequence CB>
 auto
 any_write_stream::write_some(CB buffers)
 {
+    constexpr bool is_single =
+        std::convertible_to<CB, const_buffer>;
+    using storage_type = std::conditional_t<
+        is_single,
+        const_buffer,
+        detail::const_buffer_array<detail::max_iovec_>>;
+
     struct awaitable
     {
         any_write_stream* self_;
-        detail::const_buffer_array<detail::max_iovec_> ba_;
+        storage_type bufs_;
         // Set while this awaitable, not another on the same stream,
         // holds the stream's inner awaitable.
         bool owns_ = false;
@@ -468,24 +475,34 @@ any_write_stream::write_some(CB buffers)
             any_write_stream* self,
             CB const& buffers) noexcept
             : self_(self)
-            , ba_(buffers)
+            , bufs_(buffers)
         {
         }
 
         awaitable(awaitable&& other) noexcept
             : self_(std::exchange(other.self_, nullptr))
-            , ba_(other.ba_)
+            , bufs_(other.bufs_)
             , owns_(std::exchange(other.owns_, false))
         {
             if(owns_)
                 self_->active_owner_ = &owns_;
         }
 
+        std::span<const_buffer const>
+        as_span() const noexcept
+        {
+            if constexpr (is_single)
+                return {&bufs_, bufs_.size() ? 1u : 0u};
+            else
+                return bufs_.to_span();
+        }
+
         bool
         await_ready()
         {
+            auto const sp = as_span();
             // An empty write never touches the underlying stream
-            if(ba_.to_span().empty())
+            if(sp.empty())
                 return true;
 
             if(self_->active_owner_)
@@ -493,7 +510,7 @@ any_write_stream::write_some(CB buffers)
             self_->vt_->construct_awaitable(
                 self_->stream_,
                 self_->cached_awaitable_,
-                ba_.to_span());
+                sp);
             owns_ = true;
             self_->active_owner_ = &owns_;
 

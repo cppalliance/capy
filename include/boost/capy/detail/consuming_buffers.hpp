@@ -103,6 +103,43 @@ public:
     }
 };
 
+/** Specialize `consuming_buffers` for single-buffer types.
+
+    Stores the remaining buffer directly by value (16 bytes) and returns
+    `buffer_type` from `data()` without constructing a `slice_of` range.
+*/
+template<class Seq>
+    requires ConstBufferSequence<Seq> &&
+        std::convertible_to<Seq, const_buffer>
+class consuming_buffers<Seq>
+{
+public:
+    using buffer_type = capy::buffer_type<Seq>;
+
+private:
+    buffer_type rest_{};
+
+public:
+    explicit consuming_buffers(Seq const& s) noexcept
+        : rest_(s)
+    {
+    }
+
+    consuming_buffers(Seq const&& s) = delete;
+
+    buffer_type
+    data() const noexcept
+    {
+        return rest_;
+    }
+
+    void
+    consume(std::size_t n) noexcept
+    {
+        rest_ += n;
+    }
+};
+
 /** Deduce the sequence type from the constructor argument.
 
     @tparam Seq The buffer sequence type.
