@@ -18,15 +18,15 @@
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/concept/write_stream.hpp>
 #include <coroutine>
-#include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 
+#include <cassert>
 #include <cstddef>
 #include <exception>
 #include <new>
-#include <stop_token>
+#include <optional>
 #include <utility>
 
 #ifndef BOOST_CAPY_WRITE_NOW_WORKAROUND
@@ -95,6 +95,9 @@ class write_now
     Stream& stream_;
     void* cached_frame_ = nullptr;
     std::size_t cached_size_ = 0;
+#ifndef NDEBUG
+    bool in_use_ = false;
+#endif
 
     struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         op_type
@@ -109,6 +112,21 @@ class write_now
 
             // The awaiting op_type while a parent awaits this frame.
             op_type* owner_ = nullptr;
+#ifndef NDEBUG
+            bool* in_use_ = nullptr;
+
+            promise_type(write_now& self, auto&) noexcept
+                : in_use_(&self.in_use_)
+            {
+                *in_use_ = true;
+            }
+
+            ~promise_type()
+            {
+                if(in_use_)
+                    *in_use_ = false;
+            }
+#endif
 
             op_type get_return_object()
             {
@@ -141,7 +159,7 @@ class write_now
                     {
                         p_->done_ = true;
                         if(!p_->cont_)
-                            return std::noop_coroutine(); // LCOV_EXCL_LINE cont_ always set on this (suspend_always) path
+                            return std::noop_coroutine(); // LCOV_EXCL_LINE unreachable when BOOST_CAPY_WRITE_NOW_WORKAROUND == 1
                         return p_->cont_;
                     }
 
@@ -156,7 +174,7 @@ class write_now
                 result_ = r;
             }
 
-            void unhandled_exception()
+            void unhandled_exception() noexcept
             {
                 ep_ = std::current_exception();
             }
@@ -219,6 +237,9 @@ class write_now
                 write_now& self,
                 auto&)
             {
+#ifndef NDEBUG
+                assert(!self.in_use_);
+#endif
                 if(self.cached_frame_ &&
                     self.cached_size_ >= size)
                     return self.cached_frame_;
@@ -269,7 +290,7 @@ class write_now
 
         std::coroutine_handle<> await_suspend(
             std::coroutine_handle<> cont,
-            await_context const* env)
+            await_context const* env) noexcept
         {
             auto& p = h_.promise();
             p.cont_ = cont;
@@ -289,7 +310,7 @@ class write_now
 
     private:
         explicit op_type(
-            std::coroutine_handle<promise_type> h)
+            std::coroutine_handle<promise_type> h) noexcept
             : h_(h)
         {
         }
@@ -409,12 +430,15 @@ public:
         // when the buffer slice spans a co_yield, so
         // the GCC path uses a separate simple coroutine.
         detail::consuming_buffers cb(buffers);
+        using inner_t = decltype(stream_.write_some(cb.data()));
+        std::optional<inner_t> pending;
         while(total_written < total_size)
         {
-            auto inner = stream_.write_some(cb.data());
-            if(!inner.await_ready())
+            pending.emplace(stream_.write_some(cb.data()));
+            if(!pending->await_ready())
                 break;
-            auto [ec, n] = inner.await_resume();
+            auto [ec, n] = pending->await_resume();
+            pending.reset();
             cb.consume(n);
             total_written += n;
             if(ec && total_written < total_size)
@@ -427,6 +451,40 @@ public:
                 std::error_code(), total_written};
 
         co_yield 0;
+
+        {
+            // await_ready() already returned false above; resume directly
+            // into await_suspend without polling await_ready() again.
+            struct resume_pending
+            {
+                inner_t& inner_;
+
+                bool await_ready() const noexcept
+                {
+                    return false;
+                }
+
+                auto await_suspend(
+                    std::coroutine_handle<> h,
+                    await_context const* env)
+                {
+                    return inner_.await_suspend(h, env);
+                }
+
+                decltype(auto) await_resume()
+                {
+                    return inner_.await_resume();
+                }
+            };
+
+            auto [ec, n] = co_await resume_pending{*pending};
+            pending.reset();
+            cb.consume(n);
+            total_written += n;
+            if(ec && total_written < total_size)
+                co_return results<std::size_t>{
+                    ec, total_written};
+        }
 
         while(total_written < total_size)
         {
