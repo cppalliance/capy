@@ -14,6 +14,7 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/frame_memory_resource.hpp>
 #include <boost/capy/detail/type_id.hpp>
+#include <atomic>
 #include <concepts>
 #include <memory>
 #include <memory_resource>
@@ -463,7 +464,7 @@ public:
     */
     bool is_shutdown() const noexcept
     {
-        return shutdown_;
+        return shutdown_.load(std::memory_order_acquire);
     }
 
 protected:
@@ -555,15 +556,15 @@ private:
     service& use_service_impl(factory& f);
     service& make_service_impl(factory& f);
 
-// warning C4251: std::mutex, std::shared_ptr need dll-interface
+// warning C4251: std::mutex, std::shared_ptr, std::atomic need dll-interface
     BOOST_CAPY_MSVC_WARNING_PUSH
     BOOST_CAPY_MSVC_WARNING_DISABLE(4251)
     mutable std::mutex mutex_;
     std::shared_ptr<void> owned_;
-    BOOST_CAPY_MSVC_WARNING_POP
     std::pmr::memory_resource* frame_alloc_ = nullptr;
     service* head_ = nullptr;
-    bool shutdown_ = false;
+    std::atomic<bool> shutdown_{false};
+    BOOST_CAPY_MSVC_WARNING_POP
     bool destroyed_ = false;
 };
 

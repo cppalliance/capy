@@ -35,9 +35,8 @@ void
 execution_context::
 shutdown() noexcept
 {
-    if(shutdown_)
+    if(shutdown_.exchange(true, std::memory_order_acq_rel))
         return;
-    shutdown_ = true;
 
     service* p = head_;
     while(p)
@@ -102,7 +101,7 @@ use_service_impl(factory& f)
     sp->next_ = head_;
     head_ = sp;
 
-    if(shutdown_)
+    if(shutdown_.load(std::memory_order_acquire))
     {
         // Created after the context shut down: it starts shut down,
         // like the services that already were.
@@ -152,7 +151,7 @@ make_service_impl(factory& f)
     p->next_ = head_;
     head_ = p;
 
-    if(shutdown_)
+    if(shutdown_.load(std::memory_order_acquire))
     {
         // Created after the context shut down: it starts shut down,
         // like the services that already were.
