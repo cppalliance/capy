@@ -715,9 +715,16 @@ struct callback_work final : capy::work_node
     static void do_resume(capy::frame_cb* p)
     {
         auto* self = static_cast<callback_work*>(p);
-        auto* mr   = self->mr_;
+        struct guard
+        {
+            callback_work* ptr;
+            ~guard()
+            {
+                std::pmr::polymorphic_allocator<callback_work>(
+                    ptr->mr_).delete_object(ptr);
+            }
+        } g{self};
         F local(std::move(self->fn_));
-        std::pmr::polymorphic_allocator<callback_work>(mr).delete_object(self);
         local();
     }
 
@@ -731,9 +738,8 @@ struct callback_work final : capy::work_node
 ```
 
 - Pushing `work_item{node}` into `work_queue` queues the callback right alongside `coro_chain`s and `scheduler_op`s in FIFO order.
-- If the queue executes it (`item.resume()`), `do_resume` moves the callable onto the stack, frees the `callback_work` node back to `mr_`, and invokes `local()`.
+- If the queue executes it (`item.resume()`), `do_resume` moves the callable onto the stack, invokes `local()`, and frees the `callback_work` node back to `mr_` even if moving or invoking `fn_` throws.
 - If the context shuts down without running it (`~work_queue()` or `item.reset()`), `do_destroy` runs `~F()` and frees the node back to `mr_` without invoking the callback.
-- Even on a pure `chain_queue` (or any `capy::Executor::post(coro_chain&&)`), a callback node that derives from `chain_state` and calls `bind_root(this->handle())` is a valid 1-frame `coro_chain`!
 
 #### Direction B: Non-Coroutine Callback Code Awaiting Any `ContextAwaitable` (Zero Coroutine Trampoline)
 
@@ -770,9 +776,19 @@ struct async_callback_op final
         }
         auto* mr = mr_;
         Callback cb(std::move(cb_));
-        auto result = aw_->await_resume();
-        std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
-        cb(std::move(result));
+        using R = decltype(aw_->await_resume());
+        if constexpr (std::is_void_v<R>)
+        {
+            aw_->await_resume();
+            std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
+            cb();
+        }
+        else
+        {
+            auto result = aw_->await_resume();
+            std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
+            cb(std::move(result));
+        }
     }
 
     void on_abandon() noexcept

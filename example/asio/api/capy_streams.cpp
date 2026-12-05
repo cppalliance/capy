@@ -257,7 +257,17 @@ public:
 
     void post(capy::coro_chain&& c) const
     {
-        net::post(ioc_->get_executor(), std::move(c));
+        try
+        {
+            net::post(ioc_->get_executor(), std::move(c));
+        }
+        catch(...)
+        {
+            // A handler Asio took and then destroyed has given `c` up,
+            // so the post must not also report it as still held.
+            if(c)
+                throw;
+        }
     }
 };
 

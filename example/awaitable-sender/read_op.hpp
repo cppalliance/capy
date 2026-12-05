@@ -97,7 +97,16 @@ public:
     {
         if(stop_task_)
             return stop_task_->await_suspend(h, env);
-        env->executor.post(env->park(h));
+        auto c = env->park(h);
+        try
+        {
+            env->executor.post(std::move(c));
+        }
+        catch(...)
+        {
+            std::ignore = c.release_handle();
+            throw;
+        }
         return std::noop_coroutine();
     }
 
@@ -154,7 +163,16 @@ public:
         std::coroutine_handle<> h,
         await_context const* env)
     {
-        env->executor.post(env->park(h));
+        auto c = env->park(h);
+        try
+        {
+            env->executor.post(std::move(c));
+        }
+        catch(...)
+        {
+            std::ignore = c.release_handle();
+            throw;
+        }
         return std::noop_coroutine();
     }
 

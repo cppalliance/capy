@@ -34,6 +34,16 @@ class run_loop : public capy::execution_context
     std::queue<capy::coro_chain> queue_;
     std::thread::id owner_;
 
+    void drain() noexcept
+    {
+        while (!queue_.empty())
+        {
+            auto c = std::move(queue_.front());
+            queue_.pop();
+            c.reset();
+        }
+    }
+
 public:
     class executor_type;
 
@@ -49,9 +59,9 @@ public:
         // Once torn down, the loop runs nothing, not even inline.
         owner_ = {};
         shutdown();
-        queue_ = {};
+        drain();
         destroy();
-        queue_ = {};
+        drain();
     }
 
     run_loop(run_loop const&) = delete;

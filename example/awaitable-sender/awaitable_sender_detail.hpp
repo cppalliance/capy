@@ -267,14 +267,14 @@ class scheduler_executor
             ex::schedule(std::declval<Sched>()),
             std::declval<resume_receiver>()));
 
-        coro_chain c_;
         op_t op_;
+        coro_chain c_;
 
         holder(Sched s, coro_chain&& c)
-            : c_(std::move(c))
-            , op_(ex::connect(
+            : op_(ex::connect(
                 ex::schedule(std::move(s)),
                 resume_receiver{this}))
+            , c_(std::move(c))
         {
         }
     };
