@@ -34,6 +34,8 @@
 namespace boost {
 namespace capy {
 
+class any_stream;
+
 /** Dispatches `read_some` through a type-erased vtable, using preallocated awaitable storage.
 
     This class provides type erasure for any type satisfying the
@@ -69,9 +71,11 @@ namespace capy {
 */
 class any_read_stream
 {
+    friend class any_stream;
+
     struct vtable;
 
-    template<ReadStream S, bool Owning = false>
+    template<ReadStream S, int Mode = 0>
     struct vtable_for_impl;
 
     // ordered for cache line coherence
@@ -273,9 +277,20 @@ protected:
     void
     rebind(S& new_stream) noexcept
     {
-        if(vt_ != &vtable_for_impl<S, false>::value)
+        if(vt_ != &vtable_for_impl<S, 0>::value &&
+            vt_ != &vtable_for_impl<S, 2>::value)
             std::terminate();
         stream_ = &new_stream;
+    }
+
+    any_read_stream(
+        void* stream,
+        vtable const* vt,
+        void* cached_awaitable) noexcept
+        : stream_(stream)
+        , vt_(vt)
+        , cached_awaitable_(cached_awaitable)
+    {
     }
 };
 
@@ -295,14 +310,14 @@ struct any_read_stream::vtable
     void (*release)(void* stream, void* cached_awaitable) noexcept;
 };
 
-template<ReadStream S, bool Owning>
+template<ReadStream S, int Mode>
 struct any_read_stream::vtable_for_impl
 {
     using Awaitable = decltype(std::declval<S&>().read_some(
         std::span<mutable_buffer const>{}));
 
     static constexpr std::size_t block_align =
-        Owning
+        (Mode == 1)
             ? detail::max_align(alignof(Awaitable), alignof(S))
             : alignof(Awaitable);
 
@@ -310,16 +325,19 @@ struct any_read_stream::vtable_for_impl
         detail::align_up(sizeof(Awaitable), alignof(S));
 
     static constexpr std::size_t block_size =
-        Owning
+        (Mode == 1)
             ? stream_offset + sizeof(S)
             : sizeof(Awaitable);
 
     static void
     do_release_impl(void* stream, void* cached_awaitable) noexcept
     {
-        if constexpr (Owning)
+        if constexpr (Mode == 1)
             static_cast<S*>(stream)->~S();
-        detail::aligned_deallocate(cached_awaitable, block_align);
+        if constexpr (Mode != 2)
+            detail::aligned_deallocate(cached_awaitable, block_align);
+        else
+            (void)cached_awaitable;
     }
 
     static void
@@ -391,9 +409,9 @@ any_read_stream::operator=(any_read_stream&& other) noexcept
 template<ReadStream S>
     requires (!std::same_as<std::decay_t<S>, any_read_stream>)
 any_read_stream::any_read_stream(S s)
-    : vt_(&vtable_for_impl<S, true>::value)
+    : vt_(&vtable_for_impl<S, 1>::value)
 {
-    using impl = vtable_for_impl<S, true>;
+    using impl = vtable_for_impl<S, 1>;
     void* block = detail::aligned_allocate(
         impl::block_size, impl::block_align);
     struct guard {
@@ -413,9 +431,9 @@ any_read_stream::any_read_stream(S s)
 template<ReadStream S>
 any_read_stream::any_read_stream(S* s)
     : stream_(s)
-    , vt_(&vtable_for_impl<S, false>::value)
+    , vt_(&vtable_for_impl<S, 0>::value)
 {
-    using impl = vtable_for_impl<S, false>;
+    using impl = vtable_for_impl<S, 0>;
     cached_awaitable_ = detail::aligned_allocate(
         impl::block_size, impl::block_align);
 }
