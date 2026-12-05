@@ -34,6 +34,8 @@
 namespace boost {
 namespace capy {
 
+class any_stream;
+
 /** Dispatches `write_some` through a type-erased vtable, using preallocated awaitable storage.
 
     This class provides type erasure for any type satisfying the
@@ -69,9 +71,11 @@ namespace capy {
 */
 class any_write_stream
 {
+    friend class any_stream;
+
     struct vtable;
 
-    template<WriteStream S, bool Owning = false>
+    template<WriteStream S, int Mode = 0>
     struct vtable_for_impl;
 
     // ordered for cache line coherence
@@ -275,9 +279,20 @@ protected:
     void
     rebind(S& new_stream) noexcept
     {
-        if(vt_ != &vtable_for_impl<S, false>::value)
+        if(vt_ != &vtable_for_impl<S, 0>::value &&
+            vt_ != &vtable_for_impl<S, 2>::value)
             std::terminate();
         stream_ = &new_stream;
+    }
+
+    any_write_stream(
+        void* stream,
+        vtable const* vt,
+        void* cached_awaitable) noexcept
+        : stream_(stream)
+        , vt_(vt)
+        , cached_awaitable_(cached_awaitable)
+    {
     }
 };
 
@@ -297,14 +312,14 @@ struct any_write_stream::vtable
     void (*release)(void* stream, void* cached_awaitable) noexcept;
 };
 
-template<WriteStream S, bool Owning>
+template<WriteStream S, int Mode>
 struct any_write_stream::vtable_for_impl
 {
     using Awaitable = decltype(std::declval<S&>().write_some(
         std::span<const_buffer const>{}));
 
     static constexpr std::size_t block_align =
-        Owning
+        (Mode == 1)
             ? detail::max_align(alignof(Awaitable), alignof(S))
             : alignof(Awaitable);
 
@@ -312,16 +327,19 @@ struct any_write_stream::vtable_for_impl
         detail::align_up(sizeof(Awaitable), alignof(S));
 
     static constexpr std::size_t block_size =
-        Owning
+        (Mode == 1)
             ? stream_offset + sizeof(S)
             : sizeof(Awaitable);
 
     static void
     do_release_impl(void* stream, void* cached_awaitable) noexcept
     {
-        if constexpr (Owning)
+        if constexpr (Mode == 1)
             static_cast<S*>(stream)->~S();
-        detail::aligned_deallocate(cached_awaitable, block_align);
+        if constexpr (Mode != 2)
+            detail::aligned_deallocate(cached_awaitable, block_align);
+        else
+            (void)cached_awaitable;
     }
 
     static void
@@ -393,9 +411,9 @@ any_write_stream::operator=(any_write_stream&& other) noexcept
 template<WriteStream S>
     requires (!std::same_as<std::decay_t<S>, any_write_stream>)
 any_write_stream::any_write_stream(S s)
-    : vt_(&vtable_for_impl<S, true>::value)
+    : vt_(&vtable_for_impl<S, 1>::value)
 {
-    using impl = vtable_for_impl<S, true>;
+    using impl = vtable_for_impl<S, 1>;
     void* block = detail::aligned_allocate(
         impl::block_size, impl::block_align);
     struct guard {
@@ -415,9 +433,9 @@ any_write_stream::any_write_stream(S s)
 template<WriteStream S>
 any_write_stream::any_write_stream(S* s)
     : stream_(s)
-    , vt_(&vtable_for_impl<S, false>::value)
+    , vt_(&vtable_for_impl<S, 0>::value)
 {
-    using impl = vtable_for_impl<S, false>;
+    using impl = vtable_for_impl<S, 0>;
     cached_awaitable_ = detail::aligned_allocate(
         impl::block_size, impl::block_align);
 }

@@ -60,26 +60,69 @@ class any_stream
     : public any_read_stream
     , public any_write_stream
 {
-    void* storage_ = nullptr;
-    void* stream_ptr_ = nullptr;
-    void (*destroy_)(void*) noexcept = nullptr;
+    template<class S, bool Owning>
+    struct combined_layout
+    {
+        using ReadAwaitable =
+            typename any_read_stream::vtable_for_impl<S, 0>::Awaitable;
+        using WriteAwaitable =
+            typename any_write_stream::vtable_for_impl<S, 0>::Awaitable;
+
+        static constexpr std::size_t rw_align =
+            detail::max_align(
+                alignof(ReadAwaitable),
+                alignof(WriteAwaitable));
+
+        static constexpr std::size_t block_align =
+            Owning
+                ? detail::max_align(rw_align, alignof(S))
+                : rw_align;
+
+        static constexpr std::size_t write_offset =
+            detail::align_up(
+                sizeof(ReadAwaitable),
+                alignof(WriteAwaitable));
+
+        static constexpr std::size_t stream_offset =
+            detail::align_up(
+                write_offset + sizeof(WriteAwaitable),
+                alignof(S));
+
+        static constexpr std::size_t block_size =
+            Owning
+                ? stream_offset + sizeof(S)
+                : write_offset + sizeof(WriteAwaitable);
+
+        static void
+        do_release_impl(void* stream, void* cached_awaitable) noexcept
+        {
+            if constexpr (Owning)
+                static_cast<S*>(stream)->~S();
+            detail::aligned_deallocate(cached_awaitable, block_align);
+        }
+
+        static constexpr any_read_stream::vtable read_vtable = {
+            &any_read_stream::vtable_for_impl<S, 0>::construct_awaitable_impl,
+            any_read_stream::vtable_for_impl<S, 0>::value.await_ready,
+            any_read_stream::vtable_for_impl<S, 0>::value.await_suspend,
+            any_read_stream::vtable_for_impl<S, 0>::value.await_resume,
+            any_read_stream::vtable_for_impl<S, 0>::value.destroy_awaitable,
+            sizeof(ReadAwaitable),
+            alignof(ReadAwaitable),
+            &do_release_impl
+        };
+    };
 
 public:
     /** Destroy the wrapper.
 
         Ends any operation in flight, then destroys the owned stream
-        (if any). Base class destructors release their cached awaitable
-        storage.
+        (if any) and releases the cached awaitable storage.
     */
     ~any_stream()
     {
         any_read_stream::end_operation();
         any_write_stream::end_operation();
-        if(storage_)
-        {
-            destroy_(stream_ptr_);
-            ::operator delete(storage_);
-        }
     }
 
     /** Construct a default instance.
@@ -117,9 +160,6 @@ public:
     any_stream(any_stream&& other) noexcept
         : any_read_stream(std::move(static_cast<any_read_stream&>(other)))
         , any_write_stream(std::move(static_cast<any_write_stream&>(other)))
-        , storage_(std::exchange(other.storage_, nullptr))
-        , stream_ptr_(std::exchange(other.stream_ptr_, nullptr))
-        , destroy_(std::exchange(other.destroy_, nullptr))
     {
     }
 
@@ -138,18 +178,10 @@ public:
         {
             any_read_stream::end_operation();
             any_write_stream::end_operation();
-            if(storage_)
-            {
-                destroy_(stream_ptr_);
-                ::operator delete(storage_);
-            }
-            static_cast<any_read_stream&>(*this) =
-                std::move(static_cast<any_read_stream&>(other));
             static_cast<any_write_stream&>(*this) =
                 std::move(static_cast<any_write_stream&>(other));
-            storage_ = std::exchange(other.storage_, nullptr);
-            stream_ptr_ = std::exchange(other.stream_ptr_, nullptr);
-            destroy_ = std::exchange(other.destroy_, nullptr);
+            static_cast<any_read_stream&>(*this) =
+                std::move(static_cast<any_read_stream&>(other));
         }
         return *this;
     }
@@ -160,8 +192,8 @@ public:
         The wrapper owns the stream and destroys it.
 
         @par Exception Safety
-        Strong guarantee if `S` is nothrow move constructible; otherwise
-        the storage may leak.
+        Strong guarantee. If allocation or move construction throws,
+        nothing is leaked.
 
         @throws std::bad_alloc If allocation fails.
         @throws Any exception thrown by moving `s`.
@@ -174,30 +206,27 @@ public:
             (!std::same_as<std::decay_t<S>, any_stream>)
     any_stream(S s)
     {
+        using layout = combined_layout<S, true>;
+        void* block = detail::aligned_allocate(
+            layout::block_size, layout::block_align);
         struct guard {
-            any_stream* self;
-            void* ptr = nullptr;
-            bool committed = false;
+            void* p;
             ~guard() {
-                if(!committed && ptr) {
-                    static_cast<S*>(ptr)->~S(); // LCOV_EXCL_LINE OOM rollback: only when the cached-awaitable allocation throws
-                    ::operator delete(self->storage_); // LCOV_EXCL_LINE OOM rollback: only when the cached-awaitable allocation throws
-                    self->storage_ = nullptr; // LCOV_EXCL_LINE OOM rollback: only when the cached-awaitable allocation throws
-                }
+                if(p)
+                    detail::aligned_deallocate(p, layout::block_align);
             }
-        } g{this};
+        } g{block};
 
-        storage_ = ::operator new(sizeof(S));
-        S* ptr = ::new(storage_) S(std::move(s));
-        g.ptr = ptr;
-        stream_ptr_ = ptr;
-        destroy_ = +[](void* p) noexcept { static_cast<S*>(p)->~S(); };
+        auto* base = static_cast<char*>(block);
+        S* ptr = ::new(base + layout::stream_offset) S(std::move(s));
+        g.p = nullptr;
 
-        // Initialize bases with pointer (reference semantics)
-        static_cast<any_read_stream&>(*this) = any_read_stream(ptr);
-        static_cast<any_write_stream&>(*this) = any_write_stream(ptr);
-
-        g.committed = true;
+        static_cast<any_read_stream&>(*this) = any_read_stream(
+            ptr, &layout::read_vtable, base);
+        static_cast<any_write_stream&>(*this) = any_write_stream(
+            ptr,
+            &any_write_stream::vtable_for_impl<S, 2>::value,
+            base + layout::write_offset);
     }
 
     /** Construct by wrapping a bidirectional stream without ownership.
@@ -213,10 +242,16 @@ public:
     template<class S>
         requires ReadStream<S> && WriteStream<S>
     any_stream(S* s)
-        : any_read_stream(s)
-        , any_write_stream(s)
     {
-        // storage_ remains nullptr - no ownership
+        using layout = combined_layout<S, false>;
+        auto* base = static_cast<char*>(detail::aligned_allocate(
+            layout::block_size, layout::block_align));
+        static_cast<any_read_stream&>(*this) = any_read_stream(
+            s, &layout::read_vtable, base);
+        static_cast<any_write_stream&>(*this) = any_write_stream(
+            s,
+            &any_write_stream::vtable_for_impl<S, 2>::value,
+            base + layout::write_offset);
     }
 
     /** Check if the wrapper contains a valid stream.
