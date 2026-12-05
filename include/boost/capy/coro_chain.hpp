@@ -141,8 +141,9 @@ public:
     {
         if(this != &other)
         {
+            auto* s = std::exchange(other.state_, nullptr);
             reset();
-            state_ = std::exchange(other.state_, nullptr);
+            state_ = s;
         }
         return *this;
     }
@@ -282,9 +283,11 @@ public:
     {
         if(this != &other)
         {
+            auto* h = std::exchange(other.head_, nullptr);
+            auto* t = std::exchange(other.tail_, nullptr);
             clear();
-            head_ = std::exchange(other.head_, nullptr);
-            tail_ = std::exchange(other.tail_, nullptr);
+            head_ = h;
+            tail_ = t;
         }
         return *this;
     }
@@ -332,12 +335,8 @@ public:
     */
     void splice(chain_queue&& other) noexcept;
 
-    /// Pop and unwind every queued chain until the queue is empty.
-    void clear() noexcept
-    {
-        while(auto c = pop())
-            c.reset();
-    }
+    /// Pop and unwind every queued chain in the current batch.
+    void clear() noexcept;
 };
 
 /** Own any `work_node` through an 8-byte move-only RAII handle.
@@ -372,6 +371,7 @@ public:
     explicit work_item(work_node* node) noexcept
         : node_(node)
     {
+        BOOST_CAPY_ASSERT(!node || (node->resume && node->destroy));
     }
 
     /** Construct by converting an owning `coro_chain`.
@@ -400,8 +400,9 @@ public:
     {
         if(this != &other)
         {
+            auto* n = std::exchange(other.node_, nullptr);
             reset();
-            node_ = std::exchange(other.node_, nullptr);
+            node_ = n;
         }
         return *this;
     }
@@ -492,6 +493,7 @@ class work_queue
     {
         if(!n)
             return;
+        BOOST_CAPY_ASSERT(n->resume && n->destroy);
         n->next = nullptr;
         if(tail_)
             tail_->next = n;
@@ -525,9 +527,11 @@ public:
     {
         if(this != &other)
         {
+            auto* h = std::exchange(other.head_, nullptr);
+            auto* t = std::exchange(other.tail_, nullptr);
             clear();
-            head_ = std::exchange(other.head_, nullptr);
-            tail_ = std::exchange(other.tail_, nullptr);
+            head_ = h;
+            tail_ = t;
         }
         return *this;
     }
@@ -617,7 +621,7 @@ public:
     */
     void splice(work_queue& other) noexcept
     {
-        if(!other.head_)
+        if(this == &other || !other.head_)
             return;
         if(tail_)
             tail_->next = other.head_;
@@ -628,11 +632,18 @@ public:
         other.tail_ = nullptr;
     }
 
-    /// Pop and reset every queued item until the queue is empty.
+    /// Pop and reset every queued item in the current batch.
     void clear() noexcept
     {
-        while(auto w = pop())
-            w.reset();
+        auto* h = std::exchange(head_, nullptr);
+        tail_ = nullptr;
+        while(h)
+        {
+            auto* n = h;
+            h = n->next;
+            n->next = nullptr;
+            work_item{n}.reset();
+        }
     }
 };
 
@@ -909,7 +920,7 @@ chain_queue::pop() noexcept
 inline void
 chain_queue::splice(chain_queue&& other) noexcept
 {
-    if(!other.head_)
+    if(this == &other || !other.head_)
         return;
     if(tail_)
         tail_->next = other.head_;
@@ -918,6 +929,20 @@ chain_queue::splice(chain_queue&& other) noexcept
     tail_ = other.tail_;
     other.head_ = nullptr;
     other.tail_ = nullptr;
+}
+
+inline void
+chain_queue::clear() noexcept
+{
+    auto* h = std::exchange(head_, nullptr);
+    tail_ = nullptr;
+    while(h)
+    {
+        auto* s = h;
+        h = static_cast<chain_state*>(s->next);
+        s->next = nullptr;
+        coro_chain{s}.reset();
+    }
 }
 
 inline
