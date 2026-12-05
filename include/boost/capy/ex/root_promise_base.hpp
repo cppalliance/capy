@@ -52,14 +52,22 @@ struct root_awaiter
         if constexpr (std::is_void_v<R>)
         {
             if(unwinding)
+            {
+                set_current_frame_allocator(
+                    p_->environment()->frame_allocator);
                 return false;
+            }
             inner_.await_resume();
             return true;
         }
         else
         {
             if(unwinding)
+            {
+                set_current_frame_allocator(
+                    p_->environment()->frame_allocator);
                 return std::optional<R>();
+            }
             return std::optional<R>(inner_.await_resume());
         }
     }

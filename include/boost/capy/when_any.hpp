@@ -516,7 +516,7 @@ private:
         rp.env_ = await_context{caller_ex, token,
             state_->core_.caller_env_->frame_allocator,
             &rp.chain_};
-        rp.chain_.bind_root(h);
+        rp.chain_.bind_root(h, rp.env_.frame_allocator);
         rp.chain_.arm_root();
 
         caller_ex.post(coro_chain::from_address(&rp.chain_));
@@ -688,7 +688,7 @@ public:
             rp.index_ = index;
             rp.env_ = await_context{caller_env->executor, token,
                 caller_env->frame_allocator, &rp.chain_};
-            rp.chain_.bind_root(h);
+            rp.chain_.bind_root(h, rp.env_.frame_allocator);
             rp.chain_.arm_root();
 
             pending.push(coro_chain::from_address(&rp.chain_));

@@ -706,12 +706,16 @@ public:
     /** Bind the state to a standalone single-frame root coroutine.
 
         @param self The coroutine handle, which is both leaf and root.
+        @param alloc Optional initial frame allocator for the root.
     */
-    void bind_root(std::coroutine_handle<> self) noexcept
+    void bind_root(
+        std::coroutine_handle<> self,
+        std::pmr::memory_resource* alloc = nullptr) noexcept
     {
         root_ = self;
         leaf_ = self;
         ex_ = {};
+        alloc_ = alloc;
     }
 
     /** Record the leaf handle currently suspended on this chain.
@@ -774,10 +778,16 @@ public:
     void resume()
     {
         parked_ = false;
-        auto* saved = get_current_frame_allocator();
+        struct guard
+        {
+            std::pmr::memory_resource* saved;
+            ~guard()
+            {
+                set_current_frame_allocator(saved);
+            }
+        } g{get_current_frame_allocator()};
         set_current_frame_allocator(alloc_);
         leaf_.resume();
-        set_current_frame_allocator(saved);
     }
 
     /// Post `c` through the bound executor.
@@ -804,6 +814,7 @@ public:
             ex_ && !ex_.context().is_shutdown())
         {
             leaf_ = root_;
+            alloc_ = nullptr;
             auto ex = ex_;
             ex.post(coro_chain{this});
         }
