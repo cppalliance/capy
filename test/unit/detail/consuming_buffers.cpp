@@ -53,6 +53,30 @@ struct consuming_buffers_test
         static_assert(MutableBufferSequence<decltype(
             std::declval<C const&>().data())>,
             "consuming_buffers::data() must be a buffer sequence");
+
+        static_assert(sizeof(consuming_buffers<mutable_buffer>) == sizeof(mutable_buffer));
+        static_assert(sizeof(consuming_buffers<const_buffer>) == sizeof(const_buffer));
+        static_assert(std::is_same_v<
+            decltype(std::declval<consuming_buffers<mutable_buffer> const&>().data()),
+            mutable_buffer>);
+        static_assert(std::is_same_v<
+            decltype(std::declval<consuming_buffers<const_buffer> const&>().data()),
+            const_buffer>);
+    }
+
+    void
+    testSingleBufferSpecialization()
+    {
+        char a[10];
+        std::memset(a, 'A', sizeof(a));
+        mutable_buffer mb(a, sizeof(a));
+        consuming_buffers consuming(mb);
+        BOOST_TEST_EQ(consuming.data().size(), 10u);
+        consuming.consume(4);
+        BOOST_TEST_EQ(consuming.data().size(), 6u);
+        BOOST_TEST_EQ(static_cast<char const*>(consuming.data().data()), a + 4);
+        consuming.consume(100);
+        BOOST_TEST_EQ(consuming.data().size(), 0u);
     }
 
     void
@@ -136,6 +160,7 @@ struct consuming_buffers_test
     run()
     {
         testNotABufferSequence();
+        testSingleBufferSpecialization();
         testInitialDataIsWhole();
         testConsumeWithinBuffer();
         testConsumeAcrossBuffers();

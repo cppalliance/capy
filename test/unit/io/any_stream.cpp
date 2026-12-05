@@ -31,8 +31,50 @@ namespace capy {
 
 static_assert(ReadStream<any_stream>);
 static_assert(WriteStream<any_stream>);
+static_assert(sizeof(any_stream) == 8 * sizeof(void*));
 
 namespace {
+
+struct alignas(64) overaligned_bi_awaitable
+{
+    std::uintptr_t* addr_ = nullptr;
+    bool await_ready() noexcept
+    {
+        if(addr_)
+            *addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return true;
+    }
+    std::coroutine_handle<> await_suspend(
+        std::coroutine_handle<>, await_context const*) noexcept
+    {
+        return std::noop_coroutine();
+    }
+    results<std::size_t> await_resume() noexcept
+    {
+        return {std::error_code(), 4};
+    }
+};
+
+struct alignas(64) overaligned_bi_stream
+{
+    std::uintptr_t* stream_addr_ = nullptr;
+    std::uintptr_t* read_aw_addr_ = nullptr;
+    std::uintptr_t* write_aw_addr_ = nullptr;
+
+    overaligned_bi_awaitable read_some(MutableBufferSequence auto)
+    {
+        if(stream_addr_)
+            *stream_addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return overaligned_bi_awaitable{read_aw_addr_};
+    }
+
+    overaligned_bi_awaitable write_some(ConstBufferSequence auto)
+    {
+        if(stream_addr_)
+            *stream_addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return overaligned_bi_awaitable{write_aw_addr_};
+    }
+};
 
 // Simple bidirectional mock stream for testing any_stream
 class mock_stream
@@ -329,12 +371,39 @@ public:
     }
 
     void
+    testOveralignedStreamAndAwaitables()
+    {
+        std::uintptr_t stream_addr = 0;
+        std::uintptr_t r_addr = 0;
+        std::uintptr_t w_addr = 0;
+        any_stream as(overaligned_bi_stream{&stream_addr, &r_addr, &w_addr});
+
+        char rbuf[4] = {};
+        auto raw = as.read_some(mutable_buffer(rbuf, sizeof(rbuf)));
+        BOOST_TEST(raw.await_ready());
+        std::ignore = raw.await_resume();
+
+        char const wbuf[4] = {'a', 'b', 'c', 'd'};
+        auto waw = as.write_some(const_buffer(wbuf, sizeof(wbuf)));
+        BOOST_TEST(waw.await_ready());
+        std::ignore = waw.await_resume();
+
+        BOOST_TEST_NE(stream_addr, 0u);
+        BOOST_TEST_NE(r_addr, 0u);
+        BOOST_TEST_NE(w_addr, 0u);
+        BOOST_TEST_EQ(stream_addr % 64u, 0u);
+        BOOST_TEST_EQ(r_addr % 64u, 0u);
+        BOOST_TEST_EQ(w_addr % 64u, 0u);
+    }
+
+    void
     run()
     {
         testOwningStreamEndsWithOpParked(false, false);
         testOwningStreamEndsWithOpParked(false, true);
         testOwningStreamEndsWithOpParked(true, false);
         testOwningStreamEndsWithOpParked(true, true);
+        testOveralignedStreamAndAwaitables();
         testConstruct();
         testMove();
         testMoveAssignOwning();
