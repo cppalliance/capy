@@ -19,12 +19,7 @@
 
 #include <boost/capy.hpp>
 
-#include <cassert>
-#include <chrono>
-#include <iostream>
-#include <string>
-#include <thread>
-#include <vector>
+#include <utility>
 
 namespace capy = boost::capy;
 
@@ -32,19 +27,17 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// c must stay at a stable address until the executor dequeues it, so
-// the caller owns it -- typically as part of the awaitable or
-// operation state that posts it, never as a callee-local temporary.
-void dispatch_via_context(capy::thread_pool& ctx, capy::continuation& c)
+void dispatch_via_context(capy::thread_pool& ctx, capy::coro_chain c)
 {
     capy::any_executor exec = ctx.get_executor();
     if(exec)
     {
         auto& context = exec.context();
-        // dispatch() may hand the continuation straight back for
+        (void)context;
+        // dispatch() may hand the leaf handle straight back for
         // symmetric transfer instead of enqueuing it, so the returned
-        // handle must be resumed or the continuation is dropped.
-        exec.dispatch(c).resume();
+        // handle must be resumed.
+        exec.dispatch(std::move(c)).resume();
     }
 }
 // end::example[]

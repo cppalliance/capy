@@ -75,7 +75,7 @@ public:
             That happens during this destructor when the executor is
             this pool, and later when it belongs to another execution
             context.
-            See @ref chain_owner.
+            See @ref coro_chain.
 
         To let queued work finish first, call @ref join before the
         pool is destroyed.

@@ -7,9 +7,9 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-// Reference examples for boost::capy::continuation, injected into its documentation by
+// Reference examples for boost::capy::chain_queue, injected into its documentation by
 // doc/addons/extensions/reference-snippets.lua. Declared in:
-//   include/boost/capy/continuation.hpp
+//   include/boost/capy/coro_chain.hpp
 //
 // The tagged regions are what the reference renders; the includes,
 // suppressions and namespaces around them are scaffolding. Each region gets
@@ -19,7 +19,7 @@
 
 #include <boost/capy.hpp>
 
-#include <coroutine>
+#include <utility>
 
 namespace capy = boost::capy;
 
@@ -27,26 +27,12 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// The awaitable embeds the continuation so its address stays stable
-struct yield_awaitable
+void drain_queue( capy::chain_queue& q )
 {
-    capy::continuation c;
-
-    bool await_ready() const noexcept { return false; }
-
-    void await_suspend(
-        std::coroutine_handle<> h, capy::await_context const* env )
-    {
-        c.h = h;
-        c.owner = env->owner; // lets a teardown abandon the whole segment
-        env->executor.post( c );
-    }
-
-    void await_resume() const noexcept {}
-};
+    while( auto c = q.pop() )
+        c.resume();
+}
 // end::example[]
-
-static_assert( capy::ContextAwaitable<yield_awaitable> );
 } // namespace ex_1
 
 } // namespace

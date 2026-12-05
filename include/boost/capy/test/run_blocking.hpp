@@ -125,7 +125,7 @@ private:
     Users do not interact with it directly.
 
     Coroutines still queued when the context is destroyed are
-    passed to @ref abandon rather than resumed.
+    unwound via @ref coro_chain::reset rather than resumed.
 
     @par Thread Safety
     The event loop runs on the thread that calls `run()`.
@@ -202,12 +202,12 @@ public:
     void
     run();
 
-    /** Enqueue a continuation for processing.
+    /** Enqueue a chain for processing.
 
-        A copy is queued, so the owner it carries reaches @ref abandon
-        if the context is destroyed first.
+        The moved-in @ref coro_chain unwinds the chain if the context is
+        destroyed first.
 
-        @param c The continuation to enqueue.
+        @param c The chain to enqueue.
     */
     void
     enqueue(coro_chain&& c);

@@ -84,8 +84,9 @@
 //
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // An optional CLI arg overrides which pages tree gets walked, so a self-test
 // can point this at a throwaway fixture tree instead of the real corpus.
 // A6/D2's nav.adoc is unaffected — those checks are orthogonal to what a

@@ -125,17 +125,15 @@ class execution_context;
     Once `ctx.shutdown()` has begun, the context runs no more work.
     `dispatch` and `post` remain valid until the context is destroyed,
     but never run the coroutine they are given. Instead the executor
-    passes the continuation to @ref abandon, either at once or no later
+    resets or destroys the @ref coro_chain, either at once or no later
     than the context's destruction. A context does the same with the
-    coroutines it holds. An executor takes a continuation off its queue
-    before it resumes or abandons it. A queued copy keeps the
-    continuation's `owner`, which @ref abandon needs. An abandon made
-    inside `post` may unwind the chain before `post` returns. That
-    abandon is therefore the executor's last touch of the continuation.
-    It is also the last touch of the executor object, which may live in
-    a frame the unwind destroys. A `post` that throws has
-    neither queued nor abandoned the continuation; the caller still
-    holds it. Copy, comparison, `context()`,
+    chains it holds. An executor takes a @ref coro_chain off its queue
+    before it resumes or resets it. Resetting inside `post` may unwind
+    the chain before `post` returns. That reset is therefore the
+    executor's last touch of the @ref coro_chain, and of the executor
+    object, which may live in a frame the unwind destroys. A `post` that
+    throws has neither queued nor unwound the @ref coro_chain; the
+    caller still holds it. Copy, comparison, `context()`,
     `on_work_started`, and `on_work_finished` also remain valid until
     the context is destroyed. Calling any member after the context is
     destroyed is undefined behavior.
@@ -151,7 +149,7 @@ class execution_context;
     @li A @ref task suspending. This includes @ref when_all and
         @ref when_any starting their children, and @ref run moving to
         its executor.
-    @li @ref abandon posting an unwind.
+    @li @ref coro_chain::reset posting an unwind.
     @li A join or a @ref run boundary resuming the coroutine awaiting it.
     @li @ref async_mutex, @ref async_event or @ref async_waker resuming
         a waiter. The trigger may be an unlock, a set, a wake, a stop

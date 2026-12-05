@@ -125,9 +125,8 @@ An awaitable is given an cpp:await_context[] pointer in `await_suspend`. The
 environment belongs to the owner of the awaitable's segment, described in
 <<_who_owns_a_suspended_coroutine,Who Owns a Suspended Coroutine>>. It lives
 until the awaitable's coroutine resumes or is unwound, so the awaitable can keep
-the pointer. The cpp:continuation[] it hands to an executor must keep a stable
-address until the executor runs it. It therefore belongs in the awaitable, not
-on the stack.
+the pointer. The cpp:coro_chain[] returned by `env->park(h)` owns the suspended
+chain until the executor runs it or tears it down.
 
 xref:4.coroutines/4e.context-awaitable.adoc#_implementing_custom_contextawaitables[Implementing a Custom I/O Awaitable]
 lists these rules, and the rules for stop callbacks.
@@ -145,10 +144,10 @@ The coroutine that started the
 segment is its _owner_. It is suspended above the segment until the
 segment's top task finishes.
 
-While the chain is suspended, whatever it waits on holds its xref:glossary.adoc#continuation[continuation]: an
+While the chain is suspended, whatever it waits on holds its cpp:coro_chain[]: an
 executor's queue, a xref:glossary.adoc#strand[strand], a mutex, a pending I/O operation. Normally the
 holder resumes it. A holder that will never resume it, because it is being torn
-down, passes the continuation to cpp:abandon[] instead. The segment's owner
+down, resets or destroys the cpp:coro_chain[] instead. The segment's owner
 then destroys the segment from its top frame down, on its own executor, and
 passes the unwind to the segment above. Nothing in an abandoned chain is
 resumed: no code after a suspension point runs, no result is delivered, and
@@ -231,7 +230,7 @@ include::example$snippets/4j_lifetimes.cpp[tag=shutdown_order,indent=0]
 | The storage outlives the operation; await it, do not store it.
 
 | Awaitable
-| Keep the `await_context` pointer; keep the `continuation` in the awaitable.
+| Keep the `await_context` pointer; keep the `coro_chain` in the awaitable.
 
 | Suspended coroutine
 | Its holder resumes it or abandons it; never `destroy()` an awaited handle.

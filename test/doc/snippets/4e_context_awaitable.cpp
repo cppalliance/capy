@@ -13,7 +13,7 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
@@ -119,7 +119,7 @@ void store_result() {}
 struct my_awaitable
 {
     capy::await_context const* env_ = nullptr;
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     result_type result_;
 
     bool await_ready() const noexcept
@@ -132,12 +132,9 @@ struct my_awaitable
     {
         // Store pointer to environment, never copy
         env_ = env;
-        // Wrap the caller's handle in a continuation we own, so it stays
-        // at a stable address until the executor resumes it.
-        cont_.h = h;
-        // Lets whoever holds the continuation at teardown abandon the
-        // whole chain, not just this frame.
-        cont_.owner = env->owner;
+        // Park the caller's handle in the chain's root state and hold
+        // the returned coro_chain until the operation completes.
+        chain_ = env->park(h);
 
         // Start async operation...
         start_operation();
@@ -154,10 +151,9 @@ struct my_awaitable
 private:
     void on_completion()
     {
-        // Resume the caller on its executor. post() takes the
-        // continuation by reference and queues it; never resume inline
+        // Resume the caller on its executor. Never resume inline
         // from a completion callback (it may run on the wrong thread).
-        env_->executor.post(cont_);
+        env_->executor.post(std::move(chain_));
     }
 };
 // end::my_awaitable[]
@@ -165,15 +161,14 @@ private:
 // tag::runnable_awaitable[]
 // A complete ContextAwaitable following the pattern above. It produces a
 // value, then resumes the caller on the caller's own executor by posting
-// its continuation. A real one would do this from an async completion
+// its coro_chain. A real one would do this from an async completion
 // callback; here the "operation" finishes immediately.
 struct add_awaitable
 {
     int a_;
     int b_;
     capy::await_context const* env_ = nullptr;
-    // Defaulted, so the call site supplies only a_ and b_.
-    capy::continuation cont_{};
+    capy::coro_chain chain_{};
     result_type result_{};
 
     bool await_ready() const noexcept { return false; }
@@ -182,10 +177,9 @@ struct add_awaitable
         std::coroutine_handle<> h, capy::await_context const* env)
     {
         env_ = env;
-        cont_.h = h;
-        cont_.owner = env->owner;      // the executor holds it once posted
+        chain_ = env->park(h);         // the executor holds it once posted
         result_ = a_ + b_;             // the operation produced a value
-        env_->executor.post(cont_);    // resume the caller on its executor
+        env_->executor.post(std::move(chain_)); // resume the caller on its executor
         return std::noop_coroutine();
     }
 
@@ -247,7 +241,7 @@ void start_foreign_op(std::function<void()> on_complete)
 struct foreign_bridge
 {
     capy::await_context const* env_ = nullptr;
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     result_type result_;
 
     bool await_ready() const noexcept { return false; }
@@ -256,16 +250,15 @@ struct foreign_bridge
         std::coroutine_handle<> h, capy::await_context const* env)
     {
         env_ = env;
-        cont_.h = h;   // stable address; the executor links continuations intrusively
-        cont_.owner = env->owner;  // so a holder can abandon the whole chain
+        chain_ = env->park(h);
 
         // Start the foreign operation. Its completion callback may run on
         // ANY thread, so it must not resume h directly. Instead it posts
-        // the continuation back through the caller's executor, restoring
+        // the chain back through the caller's executor, restoring
         // the same-executor invariant.
         start_foreign_op([this]() noexcept {
             store_result();
-            env_->executor.post(cont_);
+            env_->executor.post(std::move(chain_));
         });
 
         return std::noop_coroutine();

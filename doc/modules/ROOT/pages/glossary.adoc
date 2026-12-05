@@ -16,9 +16,10 @@ This glossary defines terms used throughout the Capy documentation.
 
 [[abandon]]Abandon::
 To give up a suspended coroutine that its holder cannot resume, for example
-when the execution context or strand holding it is destroyed. The coroutine's
-segment is unwound from its owner without any frame delivering a result. See
-cpp:abandon[] and xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
+when the execution context or strand holding it is destroyed. Destroying or
+resetting the coroutine's cpp:coro_chain[] unwinds its segment from its owner
+without any frame delivering a result. See cpp:coro_chain[] and
+xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
 
 [[affinity]]Affinity::
 The binding of a coroutine to a specific executor. A coroutine with affinity
@@ -87,8 +88,8 @@ xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
 
 [[continuation]]Continuation::
 The code that runs after an asynchronous operation completes. In Capy it is
-always a suspended coroutine, whose handle is wrapped in a cpp:continuation[]
-that executors can queue without allocating.
+always a suspended coroutine chain owned by a move-only cpp:coro_chain[]
+handle that executors can queue without allocating.
 
 [[coroutine]]Coroutine::
 A function that can suspend and resume execution. Uses the `co_await`,
@@ -197,7 +198,7 @@ others instead of blocking their threads. See cpp:async_mutex[] and xref:4.corou
 [[owner]]Owner::
 The coroutine that started a segment. It stays suspended above the segment
 until the segment's top task finishes, and it unwinds the segment if the
-segment is abandoned. See cpp:chain_owner[].
+segment is abandoned. See cpp:root_promise_base[].
 
 == P
 

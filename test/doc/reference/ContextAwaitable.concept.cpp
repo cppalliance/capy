@@ -25,6 +25,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace capy = boost::capy;
@@ -43,7 +44,7 @@ void start_my_io_op(std::stop_token, Completion&&) {}
 class my_awaitable
 {
     capy::await_context const* env_ = nullptr;
-    capy::continuation  cont_;
+    capy::coro_chain    chain_;
     std::error_code     ec_ {};
 
 public:
@@ -52,13 +53,13 @@ public:
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, capy::await_context const* env) noexcept
     {
-        env_  = env;                      // store the pointer, never a copy
-        cont_ = capy::continuation{h};
+        env_   = env;               // store the pointer, never a copy
+        chain_ = env->park(h);
 
         auto completion = [this](std::error_code ec) noexcept
         {
-            ec_ = ec;                     // publish result; touch *this
-            env_->executor.post(cont_);   // only before post, never after
+            ec_ = ec;                              // publish result; touch *this
+            env_->executor.post(std::move(chain_)); // only before post, never after
         };
 
         start_my_io_op(env_->stop_token, completion);

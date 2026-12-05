@@ -82,10 +82,10 @@ namespace capy {
     The object that awaits a coroutine, such as the parent's `task`,
     owns its frame. A chain is therefore destroyed from its top down,
     each frame freeing the one it awaits. The suspended coroutine at the
-    bottom is held by whoever will resume it: an operation, queue or
-    primitive. A holder that will never resume it calls @ref abandon,
-    which unwinds the chain's segment from its owner (see
-    @ref chain_owner) rather than destroying the bottom frame.
+    bottom is held as a @ref coro_chain by whoever will resume it: an
+    operation, queue or primitive. A holder that will never resume it
+    resets or destroys its @ref coro_chain, which unwinds the chain's
+    segment from its root rather than destroying the bottom frame.
     Destroying a frame that is still awaited, other than in that
     unwind, calls `std::terminate`.
 

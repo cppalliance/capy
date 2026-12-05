@@ -49,7 +49,7 @@ This signature receives:
 ** cpp:await_context::executor[env->executor]: The caller's executor for dispatching completions
 ** cpp:await_context::stop_token[env->stop_token]: A stop token for cooperative cancellation
 ** cpp:await_context::frame_allocator[env->frame_allocator]: An optional xref:glossary.adoc#frame-allocator[frame allocator]
-** cpp:await_context::owner[env->owner]: The xref:glossary.adoc#owner[owner] of the chain, which teardown uses to xref:glossary.adoc#abandon[abandon] it
+** cpp:await_context::park[env->park(h)]: Parks `h` in the chain's root state and returns an owning cpp:coro_chain[]
 
 Following the convention of awaiters in {cpp}, the function returns `void`, `bool`, or a coroutine handle.
 cpp:ContextAwaitable[] gives the exact requirements.
@@ -125,9 +125,8 @@ include::example$snippets/4e_context_awaitable.cpp[tag=my_awaitable]
 The key points:
 
 1. Store the `await_context` as a pointer (`await_context const*`), never a copy. The functions that start a task guarantee the `await_context` outlives the awaitable's operation.
-2. To resume the caller, wrap its handle in a cpp:continuation[] and pass that to the executor's `post` (or `dispatch`). These take a `continuation&`, not a raw `coroutine_handle`. Store the `continuation` in the awaitable so it keeps a stable address until the executor dequeues and resumes it. The executor links continuations intrusively, so a temporary would dangle.
-3. Set the continuation's `owner` to `env->owner` before anything else can hold it. An executor that shuts down passes the continuations it holds to cpp:abandon[]. The owner lets cpp:abandon[] unwind the whole chain. Without it, only the awaiting frame is destroyed, and the frames above it hold a destroyed frame.
-4. Respect the stop token for cancellation
+2. To resume the caller, call `env->park(h)` to obtain an owning cpp:coro_chain[] and pass it to the executor's `post` (or `dispatch`). Store the `coro_chain` in the awaitable until completion. If the awaitable or executor is torn down before resuming, `~coro_chain()` unwinds the whole chain from its root automatically.
+3. Respect the stop token for cancellation
 
 [#stop-callbacks-must-post-not-resume]
 === Stop Callbacks Must Post, Not Resume
@@ -156,7 +155,7 @@ For a production implementation of the claim, read the source of cpp:async_waker
 
 == Running a Custom I/O Awaitable
 
-This awaitable produces a value and resumes the caller by posting its cpp:continuation[] through the caller's executor:
+This awaitable produces a value and resumes the caller by posting its cpp:coro_chain[] through the caller's executor:
 
 [source,cpp]
 ----

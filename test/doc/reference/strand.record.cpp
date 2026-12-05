@@ -19,12 +19,7 @@
 
 #include <boost/capy.hpp>
 
-#include <cassert>
-#include <chrono>
-#include <iostream>
-#include <string>
-#include <thread>
-#include <vector>
+#include <utility>
 
 namespace capy = boost::capy;
 
@@ -32,18 +27,14 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// Continuations are linked intrusively into the strand's queue, so
-// each must outlive its time there. The caller owns c1/c2/c3 --
-// typically as members of the awaitable or operation state that
-// posts them, never as locals that go out of scope while enqueued.
 void post_three(capy::thread_pool& pool,
-    capy::continuation& c1, capy::continuation& c2, capy::continuation& c3)
+    capy::coro_chain c1, capy::coro_chain c2, capy::coro_chain c3)
 {
     capy::strand sd(pool.get_executor());  // CTAD deduces the executor type
 
-    sd.post(c1);
-    sd.post(c2);
-    sd.post(c3);
+    sd.post(std::move(c1));
+    sd.post(std::move(c2));
+    sd.post(std::move(c3));
 }
 // end::example[]
 } // namespace ex_1

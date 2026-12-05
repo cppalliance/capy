@@ -27,22 +27,16 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// An awaitable keeps the pointer, not a copy, and queues the
-// coroutine for resumption through env->executor.
+// An awaitable parks the coroutine through env->park(h) and posts the
+// returned coro_chain through env->executor.
 struct my_awaitable
 {
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_;
-
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(
         std::coroutine_handle<> h, capy::await_context const* env)
     {
-        env_ = env;
-        cont_.h = h;
-        cont_.owner = env->owner;
-        env->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 

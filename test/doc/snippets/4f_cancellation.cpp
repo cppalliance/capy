@@ -20,7 +20,7 @@
 #endif
 
 #include <boost/capy/cond.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -195,11 +195,11 @@ struct racy_read
         void operator()() const noexcept
         {
             self->canceled_ = true;
-            self->ex_.post(self->cont_);  // even if the read completed
+            self->ex_.post(std::move(self->chain_));  // even if the read completed
         }
     };
 
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     capy::executor_ref ex_;
     bool canceled_ = false;
     std::optional<std::stop_callback<cancel_fn>> stop_cb_;
@@ -209,8 +209,7 @@ struct racy_read
     std::coroutine_handle<> await_suspend(
         std::coroutine_handle<> h, capy::await_context const* env)
     {
-        cont_.h = h;
-        cont_.owner = env->owner;
+        chain_ = env->park(h);
         ex_ = env->executor;
         stop_cb_.emplace(env->stop_token, cancel_fn{this});
         start_read(this);  // the backend calls on_complete() later
@@ -220,7 +219,7 @@ struct racy_read
     // Called by the I/O backend, on any thread, when the read finishes.
     void on_complete() noexcept
     {
-        ex_.post(cont_);  // even if the stop callback posted already
+        ex_.post(std::move(chain_));  // even if the stop callback posted already
     }
 
     void await_resume() noexcept { stop_cb_.reset(); }
@@ -277,7 +276,7 @@ struct read_op::awaiter
     };
 
     read_op* op_;
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     capy::executor_ref ex_;
     std::size_t bytes_ = 0;
     bool canceled_ = false;
@@ -298,7 +297,7 @@ struct read_op::awaiter
     void arrive() noexcept
     {
         if (arrivals_.fetch_add(1, std::memory_order_acq_rel) == 1)
-            ex_.post(cont_);  // last action: *this can be destroyed now
+            ex_.post(std::move(chain_));  // last action: *this can be destroyed now
     }
 
     bool await_ready() const noexcept { return false; }
@@ -313,9 +312,7 @@ struct read_op::awaiter
         }
 
         // 1. Write everything the winner reads, before anyone can win.
-        //    The owner lets a holder abandon the chain while it waits.
-        cont_.h = h;
-        cont_.owner = env->owner;
+        chain_ = env->park(h);
         ex_ = env->executor;
         op_->waiter_ = this;
 
@@ -329,6 +326,7 @@ struct read_op::awaiter
         // 4. Claim a stop request that arrived during step 2.
         if (env->stop_token.stop_requested() && op_->claim())
         {
+            std::ignore = chain_.release_handle();
             canceled_ = true;
             return h;
         }
@@ -336,7 +334,7 @@ struct read_op::awaiter
         // 5. Arrive. If the winner came first, resume now, on this
         //    thread. Otherwise the winner posts the coroutine later.
         if (arrivals_.fetch_add(1, std::memory_order_acq_rel) == 1)
-            return h;
+            return chain_.release_handle();
         return std::noop_coroutine();
     }
 

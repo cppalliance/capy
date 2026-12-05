@@ -289,7 +289,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     /** Destroy the task and its coroutine frame if owned.
 
         @pre The frame is not lent: no parent is suspended awaiting
-        it, unless its chain is being unwound after an @ref abandon.
+        it, unless its chain is being unwound after @ref coro_chain::reset.
         Destroying a lent frame otherwise calls `std::terminate`; end
         a running chain by requesting stop, or by destroying its
         execution context.
@@ -384,7 +384,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         task is being awaited. The awaiting frame still holds the
         handle and destroys it again, which has undefined behavior.
         The operation, queue or primitive holding a suspended coroutine
-        gives it up by passing its continuation to @ref abandon.
+        gives it up by resetting or destroying its @ref coro_chain.
         The task's lifetime is normally managed by `run_async`, `run`,
         or the awaiting parent. For cooperative cancellation, use
         `std::stop_token`.
@@ -453,7 +453,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
 
         @pre The frame being replaced is not lent: no parent is
         suspended awaiting it, unless its chain is being unwound after
-        an @ref abandon. Replacing a lent frame otherwise calls
+        @ref coro_chain::reset. Replacing a lent frame otherwise calls
         `std::terminate`.
 
         @pre `other` is not being awaited. Moving from a task whose

@@ -115,12 +115,10 @@ concept AwaitSuspendResult =
         type signature.
 
     _Teardown_: An awaitable that holds the coroutine for later, rather than
-    resuming it before returning, keeps it as a @ref continuation whose `owner`
-    is `env->owner`. The awaitable, or whatever holds the coroutine for it,
-    may be torn down first. It then passes that continuation to @ref abandon.
-    That call unwinds the chain from its owner. A continuation without an
-    owner is destroyed alone, leaving the frames above it holding a
-    destroyed frame.
+    resuming it before returning, parks it via `env->park(h)` and keeps the
+    returned @ref coro_chain. If the awaitable, or whatever holds the
+    coroutine for it, is torn down before resuming, destroying or resetting
+    that @ref coro_chain unwinds the chain from its root.
 
     _Lifetime_: The object of type @ref await_context pointed to by `env`
     remains valid for the duration of the async operation represented by

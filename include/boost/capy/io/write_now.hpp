@@ -57,8 +57,8 @@ namespace capy {
     completed (i.e., the returned awaitable is fully consumed).
 
     Destroying the returned operation object while it is being awaited
-    calls `std::terminate`, except while its chain is unwound after an
-    @ref abandon.
+    calls `std::terminate`, except while its chain is unwound after
+    @ref coro_chain::reset.
 
     @par Thread Safety
     Distinct objects: Safe.

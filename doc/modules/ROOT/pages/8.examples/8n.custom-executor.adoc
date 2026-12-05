@@ -37,11 +37,10 @@ The destructor tears the loop down in five steps:
 
 . Reset `owner_`, so `dispatch` no longer resumes anything inline.
 . Call `shutdown()`, so each service gives up its work.
-. Drain the queue, giving up each queued cpp:continuation[] with cpp:abandon[]. The drain also takes work posted while it runs.
+. Clear `queue_`, so each queued cpp:coro_chain[] is destroyed and unwinds its chain in place.
 . Call `destroy()`. No service may be created after this call.
-. Drain once more, for any work a service destructor posts anyway.
+. Clear `queue_` once more, for any work a service destructor posts anyway.
 
-The queue holds copies of each continuation, and each copy carries the owner that cpp:abandon[] needs.
 xref:4.coroutines/4j.lifetimes.adoc#_shutdown_ordering[Shutdown Ordering] describes what abandoning a chain does.
 
 === The Executor Concept
@@ -50,8 +49,8 @@ The nested `executor_type` must provide:
 
 * cpp:Executor::context[context()] -- returns a reference to the owning cpp:execution_context[]
 * cpp:Executor::on_work_started[on_work_started()] / cpp:Executor::on_work_finished[on_work_finished()] -- work-tracking hooks
-* `dispatch(c)` -- resume immediately if already on this context, otherwise enqueue. Takes a cpp:continuation[]`&` and returns `std::coroutine_handle<>`.
-* `post(c)` -- always enqueue for later execution. Takes a `continuation&`.
+* `dispatch(c)` -- resume immediately if already on this context, otherwise enqueue. Takes a cpp:coro_chain[]`&&` and returns `std::coroutine_handle<>`.
+* `post(c)` -- always enqueue for later execution. Takes a `coro_chain&&`.
 * cpp:Executor::operator==[+operator==+] -- compare two executors for identity
 
 [source,cpp]
@@ -66,7 +65,7 @@ include::example$custom-executor/custom_executor.cpp[tag=concept_check]
 include::example$custom-executor/custom_executor.cpp[tag=dispatch,indent=0]
 ----
 
-`dispatch` takes a `continuation&` and checks whether the caller is already running on the loop's thread. If so, it returns `c.h` directly for inline resumption via xref:glossary.adoc#symmetric-transfer[symmetric transfer]. Otherwise it enqueues a copy of `c` and returns `noop_coroutine` so the caller continues without blocking.
+`dispatch` takes a `coro_chain&&` and checks whether the caller is already running on the loop's thread. If so, it returns `c.release_handle()` directly for inline resumption via xref:glossary.adoc#symmetric-transfer[symmetric transfer]. Otherwise it enqueues `std::move(c)` and returns `noop_coroutine` so the caller continues without blocking.
 
 `post` always enqueues, even if already on the right thread.
 

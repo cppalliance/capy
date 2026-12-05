@@ -221,9 +221,7 @@ In the diagram, you write the `run_async` participant and the transfers between 
 * A function that starts tasks creates the environment: an executor, a stop token, a frame allocator, and an owner.
   It must set the frame allocator before the task's frame is allocated.
   xref:4.coroutines/4h.allocators.adoc#two-call-rationale[Frame Allocators] explains why cpp:run_async[] uses two calls for this.
-* The function must also own the xref:glossary.adoc#segment[segment] that it starts, by binding a cpp:chain_owner[], so that a holder can abandon the segment.
-  It waits for the segment by awaiting cpp:abandonable[], which tells it whether the segment completed or was unwound.
-  The alternative is to make sure that nothing awaits a coroutine that could be abandoned.
+* The function must also own the xref:glossary.adoc#segment[segment] that it starts, by deriving its promise from cpp:root_promise_base[] and calling `bind_chain`, so that a holder can abandon the segment.
   cpp:run_async[], cpp:run[] on another executor, and each branch of cpp:when_all[] and cpp:when_any[] own their segments already.
 * To store an executor without its type, use cpp:executor_ref[].
 
@@ -244,8 +242,8 @@ In the diagram, you write the I/O awaitable, and sometimes the I/O backend and t
   Its `await_suspend` receives the xref:glossary.adoc#coroutine-handle[coroutine handle] and the cpp:await_context[].
 * Keep the executor from the environment.
   When the operation completes, resume the coroutine through that executor.
-  Wrap the handle in a cpp:continuation[] that lives in the awaitable, and pass it to cpp:Executor::post[post] or cpp:Executor::dispatch[dispatch].
-  Copy the `owner` of the environment into cpp:continuation::owner[owner], so that the chain can be abandoned while the coroutine waits.
+  Park the handle via `env->park(h)` to obtain a cpp:coro_chain[], and pass it to cpp:Executor::post[post] or cpp:Executor::dispatch[dispatch].
+  If the awaitable is torn down without resuming, destroying or resetting the cpp:coro_chain[] unwinds the chain automatically.
   Never call `resume()` on the handle directly.
 * Register a `std::stop_callback` on the stop token of the environment.
   The callback runs on the thread that requests the stop.
@@ -254,8 +252,8 @@ In the diagram, you write the I/O awaitable, and sometimes the I/O backend and t
   Only one of them may resume the coroutine, so each one must first win an atomic claim.
 * An executor implements the cpp:Executor[] concept.
   Its `context()` returns the cpp:execution_context[] that created it.
-  An event loop that runs coroutines resumes them with cpp:safe_resume[], so that each coroutine keeps its own frame allocator.
-* An execution context that is destroyed with work still queued passes each queued xref:glossary.adoc#continuation[continuation] to cpp:abandon[] instead of resuming it.
+  An event loop that runs coroutines resumes each queued cpp:coro_chain[] with `c.resume()`, which restores the coroutine's frame allocator automatically.
+* An execution context that is destroyed with work still queued destroys or resets each queued cpp:coro_chain[] instead of resuming it.
 * To start Capy tasks from another event loop, use cpp:run_async[] with an executor for that loop.
 
 Read next:

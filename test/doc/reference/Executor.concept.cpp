@@ -24,6 +24,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace capy = boost::capy;
@@ -50,15 +51,15 @@ public:
     }
 
     std::coroutine_handle<> dispatch(
-        capy::continuation& c ) const
+        capy::coro_chain&& c ) const
     {
         if( std::this_thread::get_id() == home_ )
-            return c.h;            // symmetric transfer
-        post( c );
+            return c.release_handle(); // symmetric transfer
+        post( std::move(c) );
         return std::noop_coroutine();
     }
 
-    void post( capy::continuation& ) const
+    void post( capy::coro_chain&& ) const
     {
         // enqueue for later execution on this executor's context
     }
@@ -79,8 +80,8 @@ public:
     void on_work_finished() const noexcept;
 
     std::coroutine_handle<> dispatch(
-        capy::continuation& c ) const;
-    void post( capy::continuation& c ) const;
+        capy::coro_chain&& c ) const;
+    void post( capy::coro_chain&& c ) const;
 
     bool operator==( E const& ) const noexcept;
 };

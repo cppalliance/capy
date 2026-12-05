@@ -19,12 +19,7 @@
 
 #include <boost/capy.hpp>
 
-#include <cassert>
-#include <chrono>
-#include <iostream>
-#include <string>
-#include <thread>
-#include <vector>
+#include <utility>
 
 namespace capy = boost::capy;
 
@@ -32,17 +27,15 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// my_continuation must stay at a stable address until the executor
-// dequeues it, so it is owned by the caller, not by store_executor().
-void store_executor(capy::executor_ref ex, capy::continuation& my_continuation)
+void store_executor(capy::executor_ref ex, capy::coro_chain my_chain)
 {
     if(ex)
-        ex.post(my_continuation);
+        ex.post(std::move(my_chain));
 }
 
-void use_thread_pool(capy::thread_pool& ctx, capy::continuation& my_continuation)
+void use_thread_pool(capy::thread_pool& ctx, capy::coro_chain my_chain)
 {
-    store_executor(ctx.get_executor(), my_continuation);
+    store_executor(ctx.get_executor(), std::move(my_chain));
 }
 // end::example[]
 } // namespace ex_1

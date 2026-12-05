@@ -86,7 +86,7 @@ See xref:4.coroutines/4c.launching.adoc[Starting Coroutines] and xref:4.coroutin
 An executor dispatches or posts continuations to its execution context.
 An execution context, such as cpp:thread_pool[], provides executors bound to its own resources.
 cpp:strand[] serializes the coroutines dispatched through it.
-Authors of custom executors queue cpp:continuation[] objects and resume their handles with cpp:safe_resume[].
+Authors of custom executors queue cpp:coro_chain[] objects (for example in cpp:chain_queue[] or cpp:work_queue[]) and resume them with `c.resume()`.
 An execution context that owns worker threads can label them for debuggers with cpp:set_current_thread_name[].
 See xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts] and xref:8.examples/8n.custom-executor.adoc[Custom Executor].
 
@@ -98,7 +98,7 @@ See xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts] and xr
 | cpp:Executor[], cpp:ExecutionContext[]
 
 | Types
-| cpp:execution_context[], cpp:thread_pool[], cpp:strand[], cpp:executor_ref[], cpp:any_executor[], cpp:work_guard[], cpp:continuation[]
+| cpp:execution_context[], cpp:thread_pool[], cpp:strand[], cpp:executor_ref[], cpp:any_executor[], cpp:work_guard[], cpp:coro_chain[], cpp:chain_queue[], cpp:work_item[], cpp:work_queue[]
 
 | Functions
 | cpp:get_system_context[], cpp:make_work_guard[], cpp:set_current_thread_name[]
@@ -189,10 +189,9 @@ See xref:4.coroutines/4h.allocators.adoc[Frame Allocators].
 [#chain-ownership-and-abandonment]
 == Chain Ownership and Abandonment
 
-Each xref:glossary.adoc#segment[segment] of a coroutine chain has a cpp:chain_owner[].
-A holder that can never resume a suspended coroutine gives it up with cpp:abandon[].
-Execution contexts call cpp:abandon[] on queued coroutines when they shut down, and so do strands when their execution context shuts down.
-An owner waits for its segment by awaiting cpp:abandonable[], which tells it whether the segment completed or was unwound.
+Each xref:glossary.adoc#segment[segment] of a coroutine chain is owned at its root (see cpp:root_promise_base[]) and held while suspended by a move-only cpp:coro_chain[].
+A holder that can never resume a suspended coroutine resets or destroys its cpp:coro_chain[].
+Execution contexts and strands unwind queued cpp:coro_chain[] items automatically when they shut down.
 Abandonment also travels up a chain: when a coroutine started by cpp:when_all[], cpp:when_any[] or cpp:run[] is abandoned, its caller is abandoned too.
 A destroyed cpp:async_mutex[] or other primitive instead resumes its waiters with a canceled error.
 See xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
@@ -202,10 +201,7 @@ See xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
 | Kind | Names
 
 | Types
-| cpp:chain_owner[], cpp:abandonable[]
-
-| Functions
-| cpp:abandon[]
+| cpp:coro_chain[], cpp:chain_queue[], cpp:chain_state[], cpp:frame_cb[], cpp:work_node[], cpp:work_item[], cpp:work_queue[], cpp:root_promise_base[], cpp:root_work_base[]
 |===
 
 [#buffers]

@@ -13,8 +13,7 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/continuation.hpp>
-#include <boost/capy/ex/abandon.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
@@ -25,6 +24,7 @@
 #include <coroutine>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include "test_suite.hpp"
 
@@ -46,15 +46,15 @@ class dispatching_executor
         bool running_in_this_thread() const noexcept { return true; }
     } ctx_;
 
-    void post(capy::continuation&) const {}
+    void post(capy::coro_chain&&) const {}
 
 public:
     // tag::dispatch_impl[]
-    std::coroutine_handle<> dispatch(capy::continuation& c) const
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
     {
         if(ctx_.running_in_this_thread())
-            return c.h;            // symmetric transfer
-        post(c);
+            return c.release_handle(); // symmetric transfer
+        post(std::move(c));
         return std::noop_coroutine();
     }
     // end::dispatch_impl[]
@@ -63,18 +63,16 @@ public:
 namespace continuation_def {
 
 // tag::continuation_struct[]
-struct continuation
+class coro_chain
 {
-    std::coroutine_handle<> h;
-    void* reserved = nullptr;
-    capy::chain_owner* owner = nullptr;
+    capy::chain_state* state_ = nullptr;
 };
 // end::continuation_struct[]
 
 } // namespace continuation_def
 
-static_assert(sizeof(continuation_def::continuation)
-    == sizeof(capy::continuation));
+static_assert(sizeof(continuation_def::coro_chain)
+    == sizeof(capy::coro_chain));
 
 // Corosio's contexts implement work tracking over an atomic count;
 // this scaffolding reproduces just enough of that shape.
@@ -131,11 +129,11 @@ class executor_ref
 static_assert(sizeof(layout_sketch::executor_ref)
     == sizeof(capy::executor_ref));
 
-// I/O awaitable shape: embeds a continuation for the caller's handle
+// I/O awaitable shape: embeds a coro_chain for the caller's chain
 // and an executor_ref for completion dispatch.
 struct context_awaitable_sketch
 {
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     capy::executor_ref ex_;
 
     // tag::capture_at_initiation[]
@@ -144,7 +142,7 @@ struct context_awaitable_sketch
         std::coroutine_handle<> h,
         capy::await_context const* env) noexcept
     {
-        cont_.h = h;
+        chain_ = env->park(h);
         ex_ = env->executor;
         // ... initiate I/O operation ...
         return std::noop_coroutine();
@@ -155,7 +153,7 @@ struct context_awaitable_sketch
     {
         // tag::dispatch_at_completion[]
         // Timer fires or I/O completes:
-        ex_.post(cont_);
+        ex_.post(std::move(chain_));
         // end::dispatch_at_completion[]
     }
 };
@@ -171,8 +169,8 @@ public:
     void on_work_started() const noexcept;
     void on_work_finished() const noexcept;
 
-    std::coroutine_handle<> dispatch(capy::continuation& c) const;
-    void post(capy::continuation& c) const;
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const;
+    void post(capy::coro_chain&& c) const;
 
     bool operator==(my_executor const&) const noexcept;
 };
@@ -185,8 +183,8 @@ struct executor_design_test
     void testDispatchReturnsHandle()
     {
         dispatching_executor ex;
-        capy::continuation c;
-        BOOST_TEST(ex.dispatch(c) == std::coroutine_handle<>());
+        capy::coro_chain c;
+        BOOST_TEST(ex.dispatch(std::move(c)) == std::coroutine_handle<>());
     }
 
     void testWorkCountReachesZero()

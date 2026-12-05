@@ -31,6 +31,7 @@
 #include <iostream>
 #include <queue>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace capy = boost::capy;
@@ -48,7 +49,7 @@ std::queue<std::function<void()>> backend;
 
 class trace_loop : public capy::execution_context
 {
-    std::queue<capy::continuation> queue_;
+    std::queue<capy::coro_chain> queue_;
 
 public:
     class executor_type;
@@ -58,36 +59,17 @@ public:
     {
     }
 
-    // Nothing will run what is still queued: give it up, so its chain is
-    // unwound. Destroying a service, or unwinding a chain, can queue more
-    // work, so repeat until a drain finds nothing.
     ~trace_loop()
     {
-        auto drain = [this]
-        {
-            bool any = false;
-            while (!queue_.empty())
-            {
-                auto c = queue_.front();
-                queue_.pop();
-                any = true;
-                capy::abandon(c);
-            }
-            return any;
-        };
         shutdown();
-        drain();
-        do
-        {
-            destroy();
-        }
-        while (drain());
+        queue_ = {};
+        destroy();
+        queue_ = {};
     }
 
-    // A copy keeps the owner, which abandon needs.
-    void enqueue(capy::continuation const& c)
+    void enqueue(capy::coro_chain&& c)
     {
-        queue_.push(c);
+        queue_.push(std::move(c));
     }
 
     // Run queued coroutines. Poll the backend only when the queue is empty.
@@ -102,10 +84,10 @@ public:
                 complete();
                 continue;
             }
-            auto c = queue_.front();
+            auto c = std::move(queue_.front());
             queue_.pop();
             step("executor: resume");
-            capy::safe_resume(c.h);
+            c.resume();
         }
     }
 
@@ -132,17 +114,17 @@ public:
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(capy::continuation& c) const
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
     {
         step("executor: dispatch");
-        loop_->enqueue(c);
+        loop_->enqueue(std::move(c));
         return std::noop_coroutine();
     }
 
-    void post(capy::continuation& c) const
+    void post(capy::coro_chain&& c) const
     {
         step("executor: post");
-        loop_->enqueue(c);
+        loop_->enqueue(std::move(c));
     }
 
     bool operator==(executor_type const& other) const noexcept
@@ -160,7 +142,7 @@ trace_loop::get_executor() noexcept
 // An I/O awaitable for a read that the fake backend completes with 5 bytes.
 struct read_awaitable
 {
-    capy::continuation cont_;
+    capy::coro_chain chain_;
     capy::executor_ref ex_;
     std::size_t bytes_ = 0;
 
@@ -172,14 +154,13 @@ struct read_awaitable
     std::coroutine_handle<> await_suspend(
         std::coroutine_handle<> h, capy::await_context const* env)
     {
-        cont_.h = h;
-        cont_.owner = env->owner;
+        chain_ = env->park(h);
         ex_ = env->executor;
         step("I/O awaitable: start the operation");
         backend.push([this] {
             step("I/O backend: the operation completes");
             bytes_ = 5;
-            ex_.post(cont_);  // never cont_.h.resume()
+            ex_.post(std::move(chain_));
         });
         step("I/O awaitable: suspend");
         return std::noop_coroutine();

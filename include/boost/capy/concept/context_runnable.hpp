@@ -85,8 +85,9 @@ namespace capy {
 
     @li The object owns the frame, and destroying the object destroys
         it; a destroyed frame never destroys its continuation. A chain
-        given up with @ref abandon is unwound from its owner downward,
-        each object destroying the frame it owns.
+        whose @ref coro_chain is reset or destroyed without resuming is
+        unwound from its root downward, each object destroying the frame
+        it owns.
     @li Destroying or assigning over the object while an awaiting chain
         holds the frame calls `std::terminate`. The exception is a chain
         whose owner, from the environment passed to `set_environment`,

@@ -41,9 +41,9 @@ namespace capy {
         resources owned by the context.
     @li Executors referencing the context may be used only while the
         context exists.
-    @li Destroying the context abandons work submitted via associated
-        executors that has not started running, as @ref abandon
-        describes.
+    @li Destroying the context unwinds work submitted via associated
+        executors that has not started running, through @ref coro_chain
+        destruction.
 
     @par Conforming Signatures
 
@@ -52,7 +52,7 @@ namespace capy {
 
     @par Example
 
-    `post` takes a `continuation&`, which no closure converts to; ordinary
+    `post` takes a `coro_chain&&`, which no closure converts to; ordinary
     callers reach it indirectly through `run_async` or similar combinators:
 
     @par !example example_2

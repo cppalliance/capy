@@ -10,7 +10,7 @@
 
 // Full program shown in pages/4.coroutines/4d.executors.adoc.
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/run_async.hpp>
@@ -19,24 +19,25 @@
 
 #include <coroutine>
 #include <semaphore>
+#include <utility>
 
 namespace capy = boost::capy;
 
 namespace {
 
-capy::continuation parked;
+capy::coro_chain parked;
 std::binary_semaphore parked_ready{0};
 
-// Suspends its coroutine and publishes the continuation so another
+// Suspends its coroutine and publishes the chain so another
 // thread can schedule the resumption.
 struct park
 {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(
-        std::coroutine_handle<> h, capy::await_context const*)
+        std::coroutine_handle<> h, capy::await_context const* env)
     {
-        parked.h = h;
+        parked = env->park(h);
         parked_ready.release();
         return std::noop_coroutine();
     }
@@ -50,20 +51,20 @@ capy::task<void> parked_task()
 }
 
 // Launch a coroutine on the pool and block until it has parked,
-// leaving its continuation ready to be scheduled.
-capy::continuation& make_suspended_work(capy::thread_pool& pool)
+// leaving its coro_chain ready to be scheduled.
+capy::coro_chain make_suspended_work(capy::thread_pool& pool)
 {
     capy::run_async(pool.get_executor())(parked_task());
     parked_ready.acquire();
-    return parked;
+    return std::move(parked);
 }
 
 } // namespace
 
 // tag::full[]
-void schedule_work(capy::executor_ref ex, capy::continuation& c)
+void schedule_work(capy::executor_ref ex, capy::coro_chain c)
 {
-    ex.post(c);  // Works with any executor
+    ex.post(std::move(c));  // Works with any executor
 }
 
 int main()
@@ -72,8 +73,8 @@ int main()
     auto pool_ex = pool.get_executor();
     capy::executor_ref ex = pool_ex;  // Type erasure; pool_ex must outlive ex
 
-    capy::continuation& c = make_suspended_work(pool);  // a coroutine parked on the pool
-    schedule_work(ex, c);
+    capy::coro_chain c = make_suspended_work(pool);  // a coroutine parked on the pool
+    schedule_work(ex, std::move(c));
     pool.join();
 }
 // end::full[]
