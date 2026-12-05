@@ -35,6 +35,8 @@ static_assert(sizeof(any_stream) == 8 * sizeof(void*));
 
 namespace {
 
+BOOST_CAPY_MSVC_WARNING_PUSH
+BOOST_CAPY_MSVC_WARNING_DISABLE(4324) // padded due to alignas
 struct alignas(64) overaligned_bi_awaitable
 {
     std::uintptr_t* addr_ = nullptr;
@@ -75,6 +77,7 @@ struct alignas(64) overaligned_bi_stream
         return overaligned_bi_awaitable{write_aw_addr_};
     }
 };
+BOOST_CAPY_MSVC_WARNING_POP
 
 // Simple bidirectional mock stream for testing any_stream
 class mock_stream
