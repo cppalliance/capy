@@ -725,6 +725,21 @@ class chain_state : public work_node
         static_cast<chain_state*>(p)->abandon();
     }
 
+    BOOST_CAPY_NOINLINE void
+    resume_with_alloc(std::pmr::memory_resource* saved)
+    {
+        struct guard
+        {
+            std::pmr::memory_resource* saved;
+            ~guard()
+            {
+                set_current_frame_allocator(saved);
+            }
+        } g{saved};
+        set_current_frame_allocator(alloc_);
+        leaf_.resume();
+    }
+
 public:
     /// Construct an unbound chain state with `work_node` dispatch hooks installed.
     chain_state() noexcept
@@ -750,6 +765,34 @@ public:
         leaf_ = root;
         ex_ = ex;
         alloc_ = alloc;
+    }
+
+    /** Bind the state to its root and immediately park a leaf handle.
+
+        Avoids writing `leaf_` twice when launching a root with an initial
+        child coroutine.
+
+        @param root The root coroutine handle that owns the segment.
+        @param leaf The initial leaf coroutine handle to park.
+        @param ex The executor the segment runs on; must outlive the chain.
+        @param alloc The initial frame allocator for the segment.
+        @return An owning `coro_chain` for the parked leaf.
+    */
+    [[nodiscard]] coro_chain bind_and_park(
+        std::coroutine_handle<> root,
+        std::coroutine_handle<> leaf,
+        executor_ref ex,
+        std::pmr::memory_resource* alloc = nullptr) noexcept
+    {
+#ifndef NDEBUG
+        BOOST_CAPY_ASSERT(!parked_);
+#endif
+        parked_ = true;
+        root_ = root;
+        leaf_ = leaf;
+        ex_ = ex;
+        alloc_ = alloc;
+        return coro_chain{this};
     }
 
     /** Bind the state to a standalone single-frame root coroutine.
@@ -827,16 +870,13 @@ public:
     void resume()
     {
         parked_ = false;
-        struct guard
+        auto* saved = get_current_frame_allocator();
+        if(saved == alloc_)
         {
-            std::pmr::memory_resource* saved;
-            ~guard()
-            {
-                set_current_frame_allocator(saved);
-            }
-        } g{get_current_frame_allocator()};
-        set_current_frame_allocator(alloc_);
-        leaf_.resume();
+            leaf_.resume();
+            return;
+        }
+        resume_with_alloc(saved);
     }
 
     /** Post `c` through the bound executor.
@@ -871,7 +911,7 @@ public:
     }
 
     /// Unwind the segment on its executor, or in place if already shut down.
-    void abandon() noexcept
+    BOOST_CAPY_NOINLINE void abandon() noexcept
     {
         parked_ = false;
         if(!unwinding_.exchange(true, std::memory_order_acq_rel) &&
@@ -892,8 +932,8 @@ public:
 inline void
 coro_chain::reset() noexcept
 {
-    if(auto* s = std::exchange(state_, nullptr))
-        s->abandon();
+    if(state_)
+        std::exchange(state_, nullptr)->abandon();
 }
 
 inline void

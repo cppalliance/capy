@@ -118,9 +118,30 @@ class context_awaitable_promise_base
 {
     await_context const* env_ = nullptr;
     mutable std::coroutine_handle<> cont_{std::noop_coroutine()};
+#if !BOOST_CAPY_TASK_TAGGED_LENT
     bool lent_ = false;
+#endif
 
 public:
+#if !BOOST_CAPY_TASK_TAGGED_LENT
+    void set_lent(bool v) noexcept
+    {
+        lent_ = v;
+    }
+
+    static void destroy_coro(
+        std::coroutine_handle<Derived> h) noexcept
+    {
+        if(!h)
+            return;
+        context_awaitable_promise_base& p = h.promise();
+        if(p.lent_) [[unlikely]]
+            destroy_coro_lent(h);
+        else
+            h.destroy();
+    }
+#endif
+
     /** Destroy a coroutine frame owned by a task, enforcing lent-frame safety.
 
         Calls `std::terminate()` if `h` is currently lent to an awaiting
@@ -128,27 +149,35 @@ public:
         after abandonment.
 
         @param h The coroutine handle to destroy (no-op if null).
+        @param lent `true` if the frame is currently lent to an awaiting parent.
     */
-    static void destroy_coro(std::coroutine_handle<Derived> h) noexcept
+    static void destroy_coro(
+        std::coroutine_handle<Derived> h,
+        bool lent) noexcept
     {
         if(!h)
             return;
-        context_awaitable_promise_base& p = h.promise();
-        if(p.lent_ && !h.done())
+        if(lent) [[unlikely]]
+            destroy_coro_lent(h);
+        else
+            h.destroy();
+    }
+
+    /** Destroy a lent coroutine frame, terminating unless its chain is unwinding.
+
+        @pre `static_cast<bool>(h)` is `true`.
+        @param h The lent coroutine handle to destroy.
+    */
+    static BOOST_CAPY_NOINLINE void destroy_coro_lent(
+        std::coroutine_handle<Derived> h) noexcept
+    {
+        if(!h.done())
         {
+            context_awaitable_promise_base& p = h.promise();
             if(!p.env_ || !p.env_->is_unwinding())
                 std::terminate(); // LCOV_EXCL_LINE reached only in a death test's child process
         }
         h.destroy();
-    }
-
-    /** Mark this coroutine frame as lent or unlent to an awaiting caller.
-
-        @param v `true` when `await_suspend` lends the frame; `false` in `await_resume`.
-    */
-    void set_lent(bool v) noexcept
-    {
-        lent_ = v;
     }
 
     /** Store the continuation to resume on completion.

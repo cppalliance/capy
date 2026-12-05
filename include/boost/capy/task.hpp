@@ -20,6 +20,7 @@
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/results.hpp>
 
+#include <cstdint>
 #include <exception>
 #include <optional>
 #include <type_traits>
@@ -278,14 +279,6 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         }
     };
 
-    /** Handle to the owned coroutine frame.
-
-        Null when the task is empty (for example after a move or after
-        @ref release). Prefer @ref handle to read this; the member is
-        public for use by the coroutine machinery.
-    */
-    std::coroutine_handle<promise_type> h_;
-
     /** Destroy the task and its coroutine frame if owned.
 
         @pre The frame is not lent: no parent is suspended awaiting
@@ -327,10 +320,11 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     [[nodiscard]] auto await_resume()
         requires detail::is_results_v<T>
     {
-        h_.promise().set_lent(false);
-        if(h_.promise().has_ep_)
-            std::rethrow_exception(h_.promise().ep_);
-        return std::move(*h_.promise().result_);
+        clear_lent();
+        auto h = handle();
+        if(h.promise().has_ep_)
+            std::rethrow_exception(h.promise().ep_);
+        return std::move(*h.promise().result_);
     }
 
     /** Return the task's result, rethrowing any captured exception.
@@ -346,11 +340,12 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     auto await_resume()
         requires (! detail::is_results_v<T>)
     {
-        h_.promise().set_lent(false);
-        if(h_.promise().has_ep_)
-            std::rethrow_exception(h_.promise().ep_);
+        clear_lent();
+        auto h = handle();
+        if(h.promise().has_ep_)
+            std::rethrow_exception(h.promise().ep_);
         if constexpr (! std::is_void_v<T>)
-            return std::move(*h_.promise().result_);
+            return std::move(*h.promise().result_);
         else
             return;
     }
@@ -372,10 +367,11 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     */
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> cont, await_context const* env)
     {
-        h_.promise().set_continuation(cont);
-        h_.promise().set_environment(env);
-        h_.promise().set_lent(true);
-        return h_;
+        auto h = handle();
+        h.promise().set_continuation(cont);
+        h.promise().set_environment(env);
+        mark_lent(h);
+        return h;
     }
 
     /** Return the coroutine handle.
@@ -393,7 +389,12 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     */
     std::coroutine_handle<promise_type> handle() const noexcept
     {
+#if BOOST_CAPY_TASK_TAGGED_LENT
+        return std::coroutine_handle<promise_type>::from_address(
+            reinterpret_cast<void*>(h_ & ~std::uintptr_t(1)));
+#else
         return h_;
+#endif
     }
 
     /** Release ownership of the coroutine frame.
@@ -414,7 +415,11 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     */
     void release() noexcept
     {
+#if BOOST_CAPY_TASK_TAGGED_LENT
+        h_ = 0;
+#else
         h_ = nullptr;
+#endif
     }
 
     /** Copy construction is disabled; a task uniquely owns its frame.
@@ -442,7 +447,11 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         @param other The task to move from.
     */
     task(task&& other) noexcept
+#if BOOST_CAPY_TASK_TAGGED_LENT
+        : h_(std::exchange(other.h_, 0))
+#else
         : h_(std::exchange(other.h_, nullptr))
+#endif
     {
     }
 
@@ -471,21 +480,70 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         if(this != &other)
         {
             destroy_frame();
+#if BOOST_CAPY_TASK_TAGGED_LENT
+            h_ = std::exchange(other.h_, 0);
+#else
             h_ = std::exchange(other.h_, nullptr);
+#endif
         }
         return *this;
     }
 
 private:
-    explicit task(std::coroutine_handle<promise_type> h)
+#if BOOST_CAPY_TASK_TAGGED_LENT
+    // Bit 0 encodes whether this frame is currently lent to an awaiting caller.
+    std::uintptr_t h_ = 0;
+
+    explicit task(std::coroutine_handle<promise_type> h) noexcept
+        : h_(reinterpret_cast<std::uintptr_t>(h.address()))
+    {
+    }
+
+    void mark_lent(std::coroutine_handle<promise_type>) noexcept
+    {
+        h_ |= std::uintptr_t(1);
+    }
+
+    void clear_lent() noexcept
+    {
+        h_ &= ~std::uintptr_t(1);
+    }
+
+    void destroy_frame() noexcept
+    {
+        auto const raw = std::exchange(h_, 0);
+        if(!raw)
+            return;
+        auto const h = std::coroutine_handle<promise_type>::from_address(
+            reinterpret_cast<void*>(raw & ~std::uintptr_t(1)));
+        if(raw & std::uintptr_t(1)) [[unlikely]]
+            promise_type::destroy_coro_lent(h);
+        else
+            h.destroy();
+    }
+#else
+    std::coroutine_handle<promise_type> h_;
+
+    explicit task(std::coroutine_handle<promise_type> h) noexcept
         : h_(h)
     {
+    }
+
+    void mark_lent(std::coroutine_handle<promise_type> h) noexcept
+    {
+        h.promise().set_lent(true);
+    }
+
+    void clear_lent() noexcept
+    {
+        h_.promise().set_lent(false);
     }
 
     void destroy_frame() noexcept
     {
         promise_type::destroy_coro(std::exchange(h_, nullptr));
     }
+#endif
 };
 
 } // namespace capy

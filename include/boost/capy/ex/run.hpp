@@ -325,9 +325,9 @@ struct [[nodiscard]] run_awaitable_ex
         else
             env_.frame_allocator = caller_env->frame_allocator;
 
-        tp.chain_.bind(tr_.h_, ex_, env_.frame_allocator);
         p.set_environment(&env_);
-        auto task_chain = env_.park(h);
+        auto task_chain = tp.chain_.bind_and_park(
+            tr_.h_, h, ex_, env_.frame_allocator);
         try
         {
             ex_.post(std::move(task_chain));

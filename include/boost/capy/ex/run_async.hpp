@@ -541,7 +541,6 @@ public:
 
         // Setup task's continuation to return to run_async_trampoline
         task_promise.set_continuation(tr_.h_);
-        p.chain_.bind(tr_.h_, p.wg_.executor(), p.get_resource());
         p.env_ = {p.wg_.executor(), st_, p.get_resource(), &p.chain_};
         task_promise.set_environment(&p.env_);
 
@@ -550,7 +549,8 @@ public:
         // constructor (saved_tls_) and restored in the destructor.
         // If dispatch throws, the destructor destroys the trampoline
         // and the unstarted task with it.
-        auto task_chain = p.env_.park(task_h);
+        auto task_chain = p.chain_.bind_and_park(
+            tr_.h_, task_h, p.wg_.executor(), p.get_resource());
         std::coroutine_handle<> next;
         try
         {

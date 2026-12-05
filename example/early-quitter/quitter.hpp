@@ -496,7 +496,7 @@ public:
     */
     auto await_resume()
     {
-        h_.promise().set_lent(false);
+        lent_ = false;
         auto& p = h_.promise();
         if(p.ep_)
             std::rethrow_exception(p.ep_);
@@ -508,13 +508,18 @@ public:
     std::coroutine_handle<promise_type> handle() const noexcept { return h_; }
 
     /// Give up the frame without destroying it.
-    void release() noexcept { h_ = nullptr; }
+    void release() noexcept
+    {
+        h_ = nullptr;
+        lent_ = false;
+    }
 
 private:
     template<class>
     friend class quitter;
 
     std::coroutine_handle<promise_type> h_;
+    bool lent_ = false;
 
     explicit quitter(std::coroutine_handle<promise_type> h) noexcept
         : h_(h)
@@ -530,7 +535,7 @@ private:
         p.parent_ = parent;
         p.promise_type::base::set_continuation(cont);
         p.set_environment(env);
-        p.set_lent(true);
+        lent_ = true;
         return h_;
     }
 
@@ -538,6 +543,7 @@ private:
     // unwind of an abandoned chain.
     void destroy_frame() noexcept
     {
+        auto const lent = std::exchange(lent_, false);
         if(!h_)
             return;
         auto& p = h_.promise();
@@ -546,7 +552,7 @@ private:
             std::exchange(h_, nullptr).destroy();
             return;
         }
-        promise_type::destroy_coro(std::exchange(h_, nullptr));
+        promise_type::destroy_coro(std::exchange(h_, nullptr), lent);
     }
 };
 

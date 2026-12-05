@@ -120,6 +120,23 @@
 # endif
 #endif
 
+// Prevent inlining of cold slow paths so fast paths stay small and tail-callable
+#if defined(_MSC_VER) && !defined(__clang__)
+# define BOOST_CAPY_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+# define BOOST_CAPY_NOINLINE __attribute__((noinline))
+#else
+# define BOOST_CAPY_NOINLINE
+#endif
+
+// GCC 13 loses alias tracking for __builtin_coro_done when a coroutine handle
+// is round-tripped through uintptr_t bit-tagging (fixed in GCC 14).
+#if !defined(__clang__) && BOOST_CAPY_WORKAROUND(__GNUC__, < 14)
+# define BOOST_CAPY_TASK_TAGGED_LENT 0
+#else
+# define BOOST_CAPY_TASK_TAGGED_LENT 1
+#endif
+
 // Symbol export/import for shared libraries
 #if defined(_WIN32) || defined(__CYGWIN__)
 # define BOOST_CAPY_SYMBOL_EXPORT __declspec(dllexport)
