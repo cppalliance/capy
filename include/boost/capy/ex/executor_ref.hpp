@@ -203,19 +203,19 @@ public:
         vt_->on_work_finished(ex_);
     }
 
-    /** Dispatch a continuation through the wrapped executor.
+    /** Dispatch a coroutine chain through the wrapped executor.
 
         Forwards to the wrapped executor's `dispatch`. That executor
-        returns `c.h` to resume inline, or posts `c` and returns
-        `std::noop_coroutine()`.
+        consumes `c` via `c.release_handle()` to resume inline, or posts
+        `std::move(c)` and returns `std::noop_coroutine()`.
 
         @pre This instance was constructed with a valid executor.
 
         @par Exception Safety
-        Propagates any exception from the wrapped executor.
+        Propagates any exception from the wrapped executor; if an
+        exception is thrown, `c` remains held by the caller.
 
-        @param c The continuation to dispatch for resumption.
-                 Must remain at a stable address until dequeued.
+        @param c The coroutine chain to dispatch; ownership is transferred on success.
 
         @return A handle for symmetric transfer or `std::noop_coroutine()`.
     */
@@ -224,18 +224,19 @@ public:
         return vt_->dispatch(ex_, std::move(c));
     }
 
-    /** Post a continuation to the wrapped executor.
+    /** Post a coroutine chain to the wrapped executor.
 
-        Posts the continuation to the executor for later execution
+        Posts the chain to the executor for later execution
         and returns. The caller should transfer to `std::noop_coroutine()`
         after calling this.
 
         @pre This instance was constructed with a valid executor.
 
         @par Exception Safety
-        Propagates any exception from the wrapped executor.
+        Propagates any exception from the wrapped executor; if an
+        exception is thrown, `c` remains held by the caller.
 
-        @param c The continuation to post for resumption.
+        @param c The coroutine chain to post; ownership is transferred on success.
     */
     void post(coro_chain&& c) const
     {

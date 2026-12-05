@@ -25,11 +25,12 @@
 /*
     Thread pool implementation using a shared work queue.
 
-    Work items are continuations linked via their intrusive next pointer,
-    stored in a single queue protected by a mutex. No per-post heap
-    allocation: the continuation is owned by the caller and linked
-    directly. Worker threads wait on a condition_variable until work
-    is available or stop is requested.
+    Work items are owning coro_chain handles stored in a single
+    chain_queue protected by a mutex. No per-post heap allocation:
+    chains are linked intrusively through the chain_state embedded in
+    each segment's root promise and consumed via resume() or reset().
+    Worker threads wait on a condition_variable until work is available
+    or stop is requested.
 
     Threads are started lazily on first post(), under mutex_, to avoid
     spawning threads for pools that are constructed but never used. A

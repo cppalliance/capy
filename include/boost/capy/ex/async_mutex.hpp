@@ -214,6 +214,16 @@ public:
         }
 
     public:
+        /** Destroy the awaiter, unlinking from the wait list or handing off the lock.
+
+            If destroyed while suspended on the mutex wait list (during
+            coroutine chain unwinding), unlinks from `waiters_` and
+            disarms `chain_`; if the lock was already granted before the
+            awaiter resumed, passes the lock to the next waiter.
+
+            @pre If the awaiter is currently queued or granted, destruction
+                must run serialized with the mutex's operations.
+        */
         ~lock_awaiter()
         {
             if(active_)

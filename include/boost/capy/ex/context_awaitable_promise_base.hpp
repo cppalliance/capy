@@ -184,7 +184,10 @@ public:
         `await_suspend` overload when it receives the environment from
         the awaiting coroutine. Call it from the promise's constructor
         when the promise holds its own. The pointed-to `await_context`
-        must outlive this coroutine.
+        must outlive this coroutine and must have a non-null `chain`
+        pointer (or derive the root promise from @ref root_promise_base
+        and call `bind_chain`) before any child suspends via
+        `await_context::park`.
 
         @param env The environment to store.
     */

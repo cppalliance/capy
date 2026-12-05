@@ -258,26 +258,24 @@ public:
     void
     on_work_finished() const noexcept;
 
-    /** Dispatch a continuation for execution.
+    /** Dispatch a coroutine chain for execution.
 
-        If the calling thread is a worker of this pool, returns
-        `c.h` for symmetric transfer so the caller can resume the
-        continuation inline. Otherwise, posts the continuation as
+        If the calling thread is a worker of this pool, consumes `c`
+        via `c.release_handle()` for symmetric transfer so the caller
+        can resume the leaf coroutine inline. Otherwise, posts `c` as
         @ref post does and returns `std::noop_coroutine()`. On that
-        path, the continuation is not run if the pool stops first,
+        path, the chain is not run if the pool stops first,
         and a call that races with @ref thread_pool::stop can go
         either way. See @ref post.
 
-        @param c The continuation to execute. On the post path,
-                 must remain at a stable address until resumed or
-                 abandoned.
+        @param c The coroutine chain to execute; ownership is transferred on success.
 
-        @return `c.h` when the calling thread is a pool worker;
+        @return The leaf handle when the calling thread is a pool worker;
                 `std::noop_coroutine()` otherwise.
 
         @throws std::system_error If this call posts and must start
             the pool's worker threads, and a thread cannot be started.
-            `c` is not queued.
+            `c` is not queued and remains held by the caller.
             Threads that did start keep running, and a later call
             starts only the missing ones.
     */
@@ -285,25 +283,25 @@ public:
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const;
 
-    /** Post a continuation to the thread pool.
+    /** Post a coroutine chain to the thread pool.
 
-        The continuation is resumed on one of the pool's worker
+        The chain is resumed on one of the pool's worker
         threads, unless the pool stops first. The pool stops when
         @ref thread_pool::stop is called, or when
         @ref thread_pool::join has finished waiting for outstanding
-        work. A continuation still queued when the pool stops, or
+        work. A chain still queued when the pool stops, or
         posted after it stops, is not run. It stays queued until
-        the pool is destroyed, which abandons it.
+        the pool is destroyed, which unwinds it.
 
         A call that races with @ref thread_pool::stop on another
         thread can therefore go either way, and nothing in the call
         tells the caller which.
 
-        @param c The continuation to execute.
+        @param c The coroutine chain to execute; ownership is transferred on success.
 
         @throws std::system_error If this call must start the pool's
             worker threads, and a thread cannot be started. `c` is not
-            queued.
+            queued and remains held by the caller.
             Threads that did start keep running, and a later call
             starts only the missing ones.
     */

@@ -36,6 +36,24 @@
 #include <utility>
 #include <vector>
 
+/*
+    when_all runner ownership and completion protocol.
+
+    Each branch runs in its own when_all_runner coroutine, which embeds
+    a chain_state in its promise. Before posting to the caller's executor,
+    the launcher initializes the runner's chain_state with bind_root(h, alloc)
+    (leaving ex_ empty) so an unstarted runner that is discarded before it
+    ever begins awaiting its child is destroyed in place by ~promise_type(),
+    which calls lose_branch().
+
+    Once the runner starts and reaches transform_awaiter::await_ready(),
+    chain_.bind(self, ex, alloc) binds the executor for any subsequent
+    child suspensions. Each finishing or unwinding branch decrements
+    remaining_count_ in final_suspend(); only the final branch (when
+    fetch_sub returns 1) either resets parent_ (if any branch was lost)
+    or dispatches parent_ on caller_env->executor.
+*/
+
 namespace boost {
 namespace capy {
 

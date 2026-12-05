@@ -24,6 +24,22 @@
 #include <type_traits>
 #include <utility>
 
+/*
+    Root promise and non-coroutine root base classes for chain segments.
+
+    root_promise_base embeds chain_state and await_context in a coroutine
+    promise and wraps awaited ContextAwaitables in detail::root_awaiter so
+    an abandoned segment skips the child's await_resume() and returns
+    std::nullopt (or false for void awaitables) when resumed at root_.
+
+    root_work_base provides a synthetic frame_cb root handle, chain_state,
+    and await_context for non-coroutine roots (such as sender operation
+    states and callback bridges). Its do_resume hook checks
+    chain_.abandoned() and dispatches to Derived::on_abandon() on unwind or
+    Derived::on_resume() on completion; the derived object must keep the
+    awaited child alive until on_abandon() or on_resume() destroys it.
+*/
+
 namespace boost {
 namespace capy {
 
@@ -158,6 +174,10 @@ public:
         child awaitable never completed, so `await_resume()` returns
         `std::nullopt` (or `false` for `void` awaitables) without calling
         the child's `await_resume()`.
+
+        The child is stored by value (`std::decay_t<A>`) inside the
+        returned awaiter: lvalues are copied and move-only awaitables
+        (such as @ref task) must be passed as rvalues (`co_await std::move(child)`).
 
         @param a The child awaitable.
         @return An awaiter yielding `std::optional<R>` or `bool`.

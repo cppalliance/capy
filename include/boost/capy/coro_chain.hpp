@@ -18,6 +18,26 @@
 #include <memory_resource>
 #include <utility>
 
+/*
+    Unified work-node and coroutine-chain execution hierarchy.
+
+    frame_cb lays out two function pointers (resume and destroy) matching
+    the C++20 coroutine frame prefix so synthetic callback roots can be
+    passed as std::coroutine_handle<> without allocating a coroutine
+    trampoline. work_node adds an intrusive next pointer so custom
+    operations and coroutine chains share a single work_queue.
+
+    chain_state lives in the root promise (or root_work_base) of a
+    coroutine segment and tracks both leaf_ (for normal resumption) and
+    root_ (for innermost-first teardown). When a coro_chain is reset or
+    destroyed without resuming:
+    - If its executor context is still running, abandon() redirects leaf_
+      to root_ and posts coro_chain{this} back to the bound executor so
+      unwinding runs on the executor's serialized context.
+    - If the context has already entered shutdown() or an already-posted
+      unwind chain is discarded again, abandon() destroys root_ in place.
+*/
+
 namespace boost {
 namespace capy {
 
@@ -74,6 +94,12 @@ struct frame_cb
     Derive custom operations, sentinels, or callback nodes from
     `work_node` to enqueue them alongside @ref coro_chain instances
     in a @ref work_queue.
+
+    When owned by a @ref work_item or @ref work_queue, both `resume`
+    and `destroy` must be non-null (unless the node is only popped raw),
+    `destroy` must not throw, and the node must have no other owner or
+    active queue link when enqueued. Sentinels needing no cleanup may
+    install a no-op `destroy` hook.
 
     @see @ref frame_cb, @ref work_item, @ref work_queue, @ref chain_state
 */
@@ -190,13 +216,19 @@ public:
 
     /** Post this chain to its bound executor, consuming ownership on success.
 
-        @pre `static_cast<bool>(*this)` is `true` and bound to a `chain_state`.
+        If the executor's `post` throws, `*this` retains ownership of the
+        chain.
+
+        @pre `static_cast<bool>(*this)` is `true` and its `chain_state` has a bound executor.
     */
     void post();
 
     /** Dispatch this chain through its bound executor for symmetric transfer.
 
-        @pre `static_cast<bool>(*this)` is `true` and bound to a `chain_state`.
+        If the executor's `dispatch` throws, `*this` retains ownership of the
+        chain.
+
+        @pre `static_cast<bool>(*this)` is `true` and its `chain_state` has a bound executor.
         @return The coroutine handle to transfer to, or `std::noop_coroutine()`.
     */
     std::coroutine_handle<> dispatch();
@@ -366,6 +398,7 @@ public:
 
     /** Construct taking ownership of `node`.
 
+        @pre `!node || (node->resume && node->destroy)` and `node->destroy` does not throw.
         @param node The work node to own, or `nullptr`.
     */
     explicit work_item(work_node* node) noexcept
@@ -433,6 +466,10 @@ public:
     }
 
     /** Consume ownership and invoke the work node's `resume` function.
+
+        Ownership is released before `node->resume(node)` is called; the
+        `resume` hook is responsible for disposing of the node even if it
+        throws.
 
         @pre `static_cast<bool>(*this)` is `true`.
     */
@@ -568,6 +605,7 @@ public:
 
     /** Enqueue a `work_node` at the back of the queue.
 
+        @pre `!node || (node->resume && node->destroy)` and `node->destroy` does not throw.
         @param node The work node to enqueue; ownership is transferred into the queue.
     */
     void push(work_node* node) noexcept
@@ -801,7 +839,14 @@ public:
         leaf_.resume();
     }
 
-    /// Post `c` through the bound executor.
+    /** Post `c` through the bound executor.
+
+        Transfers ownership of `c` on success; if the executor's `post`
+        throws, `c` remains held by the caller.
+
+        @pre `static_cast<bool>(ex_)` is `true`.
+        @param c The coroutine chain to post.
+    */
     void post(coro_chain&& c)
     {
         BOOST_CAPY_ASSERT(static_cast<bool>(ex_));
@@ -809,7 +854,15 @@ public:
         ex.post(std::move(c));
     }
 
-    /// Dispatch `c` through the bound executor.
+    /** Dispatch `c` through the bound executor.
+
+        Transfers ownership of `c` on success; if the executor's `dispatch`
+        throws, `c` remains held by the caller.
+
+        @pre `static_cast<bool>(ex_)` is `true`.
+        @param c The coroutine chain to dispatch.
+        @return The coroutine handle to transfer to, or `std::noop_coroutine()`.
+    */
     std::coroutine_handle<> dispatch(coro_chain&& c)
     {
         BOOST_CAPY_ASSERT(static_cast<bool>(ex_));

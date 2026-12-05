@@ -41,8 +41,8 @@ namespace capy {
     This class satisfies the `Executor` concept, providing:
     - `context()` returns the underlying execution context.
     - `on_work_started()` and `on_work_finished()` track work.
-    - `dispatch(continuation&)` may resume inline when already in this strand.
-    - `post(continuation&)` always queues for later execution.
+    - `dispatch(coro_chain&&)` may resume inline when already in this strand.
+    - `post(coro_chain&&)` always queues for later execution.
 
     @pre A strand holds only a non-owning reference to its inner executor's
     execution context (for example a `thread_pool`). That context must
@@ -242,9 +242,9 @@ public:
         @throws std::bad_alloc If allocation fails.
         @throws Any exception thrown by the inner executor's `post`.
 
-        @param c The continuation to post. The caller retains
-            ownership; the continuation must remain valid until
-            it is dequeued and resumed.
+        @param c The coroutine chain to post; ownership is transferred
+            into the strand on success, and retained by the caller if
+            submission throws.
     */
     void
     post(coro_chain&& c) const

@@ -76,9 +76,10 @@ class execution_context;
     resumed coroutine.
 
     @li If the executor determines it is safe to resume inline,
-        returns `c.h` for the caller to use in symmetric transfer.
-        One such case is an executor already on the correct thread.
-    @li Otherwise, posts the continuation for later execution and
+        returns `c.release_handle()` for the caller to use in symmetric
+        transfer. One such case is an executor already on the correct
+        thread.
+    @li Otherwise, posts `std::move(c)` for later execution and
         returns `std::noop_coroutine()`.
     @li The caller must use the returned handle appropriately.
         Return it from `await_suspend` for symmetric transfer, or
@@ -94,29 +95,24 @@ class execution_context;
     @li Never blocks the caller.
     @li The coroutine executes on the executor's associated context.
 
-    @par Continuation Lifetime
+    @par Chain Ownership
 
-    Both `dispatch` and `post` operate on the caller's
-    continuation object by reference. The continuation must
-    remain at a stable address and must not be moved or
-    destroyed until the executor has dequeued and resumed it.
-    Destroying or moving a continuation while it is linked
-    into an executor's queue is undefined behavior.
+    Both `dispatch` and `post` accept an rvalue @ref coro_chain and
+    take unique ownership of the chain when submission succeeds. If
+    `dispatch` or `post` throws an exception, it must leave the
+    caller's `coro_chain` intact so the caller retains ownership.
 
-    When `dispatch` returns `c.h` (the inline case), the
-    continuation is not enqueued and may be reused or
-    destroyed immediately. When `dispatch` falls through to
-    `post`, the continuation is enqueued and the lifetime
-    requirement applies.
+    When `dispatch` resumes inline, it consumes ownership via
+    `c.release_handle()` and returns the raw leaf handle for symmetric
+    transfer. When `dispatch` falls through to `post`, ownership is
+    transferred into the executor's queue.
 
     @par Frame Allocator TLS
 
     The library propagates a frame allocator via thread-local
-    storage. When a custom executor's event loop calls
-    `.resume()` to drain its work queue, it must use
-    @ref safe_resume from `<boost/capy/ex/frame_allocator.hpp>`
-    instead of calling `h.resume()` directly. This saves and
-    restores the thread-local frame allocator around the call,
+    storage. When an executor dequeues a @ref coro_chain and calls
+    `c.resume()` (or `c()`), `coro_chain::resume()` automatically saves
+    and restores the thread-local frame allocator around the call,
     preventing a resumed coroutine from permanently overwriting
     the caller's value.
 
