@@ -82,6 +82,56 @@ struct parking_stream
 };
 static_assert(WriteStream<parking_stream>);
 
+// A stream whose write_some returns a plain aggregate (no std::get).
+struct agg_write_result
+{
+    std::error_code ec;
+    std::size_t n;
+};
+
+struct aggregate_write_stream
+{
+    bool ready;
+    std::string written;
+
+    struct write_awaitable
+    {
+        bool ready;
+        std::size_t n;
+
+        bool await_ready() const noexcept { return ready; }
+
+        std::coroutine_handle<>
+        await_suspend(
+            std::coroutine_handle<> h,
+            await_context const*) const noexcept
+        {
+            return h;
+        }
+
+        agg_write_result await_resume() const noexcept
+        {
+            return {std::error_code(), n};
+        }
+    };
+
+    template<ConstBufferSequence CB>
+    write_awaitable write_some(CB const& buffers)
+    {
+        std::size_t total = 0;
+        for(auto it = buffer_sequence_begin(buffers);
+            it != buffer_sequence_end(buffers); ++it)
+        {
+            const_buffer b(*it);
+            written.append(
+                static_cast<char const*>(b.data()), b.size());
+            total += b.size();
+        }
+        return {ready, total};
+    }
+};
+static_assert(WriteStream<aggregate_write_stream>);
+
 // A stream whose write fails inside await_suspend.
 struct throwing_stream
 {
@@ -478,8 +528,32 @@ public:
     }
 
     void
+    testAggregateResult()
+    {
+        for(bool ready : {true, false})
+        {
+            aggregate_write_stream ws{ready, {}};
+            write_now wn(ws);
+
+            auto coro = [&]() -> task<std::size_t> {
+                std::string_view sv("hello");
+                auto [ec, n] = co_await wn(make_buffer(sv));
+                BOOST_TEST(!ec);
+                co_return n;
+            };
+
+            std::size_t result{};
+            test::run_blocking([&](std::size_t v) { result = v; })(coro());
+            BOOST_TEST_EQ(result, 5u);
+            if(ready)
+                BOOST_TEST_EQ(ws.written, "hello");
+        }
+    }
+
+    void
     run()
     {
+        testAggregateResult();
         testAwaitSuspendThrows();
         testTeardownOfParkedWriteDestroysChainOnce();
 #if !defined(_WIN32)
