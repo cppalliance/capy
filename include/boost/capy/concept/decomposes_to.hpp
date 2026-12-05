@@ -8,12 +8,11 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-#ifndef BOOST_CAPY_DECOMPOSES_TO_HPP
-#define BOOST_CAPY_DECOMPOSES_TO_HPP
+#ifndef BOOST_CAPY_CONCEPT_DECOMPOSES_TO_HPP
+#define BOOST_CAPY_CONCEPT_DECOMPOSES_TO_HPP
 
 #include <boost/capy/detail/config.hpp>
 
-#include <system_error>
 #include <concepts>
 #include <cstddef>
 #include <tuple>
@@ -69,39 +68,49 @@ concept is_decomposable_4 =
 template <is_decomposable_1 T>
 auto decomposed_types(T&& t)
 {
-    auto [v0] = t;
-    return std::make_tuple(v0);
+    auto&& [v0] = std::forward<T>(t);
+    return std::type_identity<std::tuple<
+        std::decay_t<decltype(v0)>>>{};
 }
 
 template <is_decomposable_2 T>
 auto decomposed_types(T&& t)
 {
-    auto [v0, v1] = t;
-    return std::make_tuple(v0, v1);
+    auto&& [v0, v1] = std::forward<T>(t);
+    return std::type_identity<std::tuple<
+        std::decay_t<decltype(v0)>,
+        std::decay_t<decltype(v1)>>>{};
 }
 
 template <is_decomposable_3 T>
 auto decomposed_types(T&& t)
 {
-    auto [v0, v1, v2] = t;
-    return std::make_tuple(v0, v1, v2);
+    auto&& [v0, v1, v2] = std::forward<T>(t);
+    return std::type_identity<std::tuple<
+        std::decay_t<decltype(v0)>,
+        std::decay_t<decltype(v1)>,
+        std::decay_t<decltype(v2)>>>{};
 }
 
 template <is_decomposable_4 T>
 auto decomposed_types(T&& t)
 {
-    auto [v0, v1, v2, v3] = t;
-    return std::make_tuple(v0, v1, v2, v3);
+    auto&& [v0, v1, v2, v3] = std::forward<T>(t);
+    return std::type_identity<std::tuple<
+        std::decay_t<decltype(v0)>,
+        std::decay_t<decltype(v1)>,
+        std::decay_t<decltype(v2)>,
+        std::decay_t<decltype(v3)>>>{};
 }
 
 template <class T>
-std::tuple<> decomposed_types(T&&)
+std::type_identity<std::tuple<>> decomposed_types(T&&)
 {
     return {};
 }
 
 template<typename T>
-auto get_awaiter(T&& t)
+decltype(auto) get_awaiter(T&& t)
 {
     if constexpr (requires { std::forward<T>(t).operator co_await(); })
     {
@@ -119,7 +128,7 @@ auto get_awaiter(T&& t)
 
 template<typename A>
 using awaitable_return_t = decltype(
-    get_awaiter(std::declval<A>()).await_resume()
+    get_awaiter(std::declval<std::remove_reference_t<A>&>()).await_resume()
 );
 
 } // namespace detail
@@ -132,9 +141,8 @@ using awaitable_return_t = decltype(
     with matching element types.
 
     Only types with one to four elements are recognized. Element types
-    are compared after decay, as `std::make_tuple` produces them. A type
-    that does not decompose satisfies `DecomposesTo<T>` with an empty
-    `Types`.
+    are compared after `std::decay_t`. A type that does not decompose
+    satisfies `DecomposesTo<T>` with an empty `Types`.
 
     @par Example
     @par !example example
@@ -144,7 +152,8 @@ using awaitable_return_t = decltype(
 */
 template <typename T, typename... Types>
 concept DecomposesTo = requires(T&& t) {
-    { detail::decomposed_types(std::forward<T>(t)) } -> std::same_as<std::tuple<Types...>>;
+    { detail::decomposed_types(std::forward<T>(t)) } ->
+        std::same_as<std::type_identity<std::tuple<Types...>>>;
 };
 
 /** Requires an awaitable's result to destructure into the given types.
