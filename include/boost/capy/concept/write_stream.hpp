@@ -17,7 +17,6 @@
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <system_error>
 
-#include <concepts>
 #include <cstddef>
 
 namespace boost {
@@ -115,8 +114,15 @@ namespace capy {
 // tag::write_stream_concept[]
 template<typename T>
 concept WriteStream =
-    requires(T& stream, const_buffer_archetype buffers)
+    requires(
+        T& stream,
+        const_buffer_archetype buffer,
+        const_buffer_sequence_archetype buffers)
     {
+        { stream.write_some(buffer) } -> ContextAwaitable;
+        requires AwaitableDecomposesTo<
+            decltype(stream.write_some(buffer)),
+            std::error_code, std::size_t>;
         { stream.write_some(buffers) } -> ContextAwaitable;
         requires AwaitableDecomposesTo<
             decltype(stream.write_some(buffers)),

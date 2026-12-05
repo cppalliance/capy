@@ -7,7 +7,7 @@ cpp:ReadStream[] is the fundamental partial-read primitive among Capy's stream c
 
 == Definition
 
-The formal definition lives in the reference at cpp:ReadStream[]. Its `requires` clause checks `read_some` against a single representative buffer, cpp:mutable_buffer_archetype[], because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:ReadStream[] must accept *any* cpp:MutableBufferSequence[] (a single buffer or a range of them), and the archetype stands in for that universally-quantified requirement.
+The formal definition lives in the reference at cpp:ReadStream[]. Its `requires` clause checks `read_some` against two representative archetypes, cpp:mutable_buffer_archetype[] (single buffer) and cpp:mutable_buffer_sequence_archetype[] (range of buffers), because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:ReadStream[] must accept *any* cpp:MutableBufferSequence[] (a single buffer or a range of them), and the archetypes stand in for that universally-quantified requirement.
 
 A cpp:ReadStream[] provides a single operation:
 

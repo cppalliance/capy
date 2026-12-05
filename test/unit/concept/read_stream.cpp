@@ -131,8 +131,8 @@ struct valid_read_stream_tuple
     }
 };
 
-// Valid: accepts mutable_buffer (workaround allows non-templated)
-struct valid_read_stream_not_templated
+// Invalid: accepts only mutable_buffer, not arbitrary MutableBufferSequence
+struct invalid_read_stream_not_templated
 {
     mock_read_awaitable_pair
     read_some(mutable_buffer const&)
@@ -196,8 +196,8 @@ struct invalid_read_stream_returns_int
 static_assert(ReadStream<valid_read_stream_pair>);
 static_assert(ReadStream<valid_read_stream_tuple>);
 
-// Non-templated read_some satisfies ReadStream (workaround)
-static_assert(ReadStream<valid_read_stream_not_templated>);
+// Non-templated read_some does not satisfy ReadStream
+static_assert(!ReadStream<invalid_read_stream_not_templated>);
 
 // Wrong return type does not satisfy ReadStream
 static_assert(!ReadStream<invalid_read_stream_wrong_type>);

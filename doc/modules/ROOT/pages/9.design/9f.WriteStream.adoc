@@ -7,7 +7,7 @@ cpp:WriteStream[] is the fundamental partial-write primitive among Capy's stream
 
 == Definition
 
-The formal definition lives in the reference at cpp:WriteStream[]. Its `requires` clause checks `write_some` against a single representative buffer, cpp:const_buffer_archetype[], because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:WriteStream[] must accept *any* cpp:ConstBufferSequence[] (a single buffer or a range of them), and the archetype stands in for that universally-quantified requirement.
+The formal definition lives in the reference at cpp:WriteStream[]. Its `requires` clause checks `write_some` against two representative archetypes, cpp:const_buffer_archetype[] (single buffer) and cpp:const_buffer_sequence_archetype[] (range of buffers), because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:WriteStream[] must accept *any* cpp:ConstBufferSequence[] (a single buffer or a range of them), and the archetypes stand in for that universally-quantified requirement.
 
 A cpp:WriteStream[] provides a single operation:
 

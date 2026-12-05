@@ -223,7 +223,7 @@ See xref:5.buffers/5.intro.adoc[Buffer Sequences].
 | cpp:ConstBuffer[], cpp:MutableBuffer[], cpp:ConstBufferSequence[], cpp:MutableBufferSequence[]
 
 | Types
-| cpp:const_buffer[], cpp:mutable_buffer[], cpp:buffers_iterator[], cpp:const_buffer_archetype[], cpp:mutable_buffer_archetype[]
+| cpp:const_buffer[], cpp:mutable_buffer[], cpp:buffers_iterator[], cpp:const_buffer_archetype[], cpp:mutable_buffer_archetype[], cpp:const_buffer_sequence_archetype[], cpp:mutable_buffer_sequence_archetype[]
 
 | Type Aliases
 | cpp:buffer_type[]
