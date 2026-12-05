@@ -131,8 +131,8 @@ struct valid_write_stream_tuple
     }
 };
 
-// Valid: accepts const_buffer (workaround allows non-templated)
-struct valid_write_stream_not_templated
+// Invalid: accepts only const_buffer, not arbitrary ConstBufferSequence
+struct invalid_write_stream_not_templated
 {
     mock_write_awaitable_pair
     write_some(const_buffer const&)
@@ -196,8 +196,8 @@ struct invalid_write_stream_returns_int
 static_assert(WriteStream<valid_write_stream_pair>);
 static_assert(WriteStream<valid_write_stream_tuple>);
 
-// Non-templated write_some satisfies WriteStream (workaround)
-static_assert(WriteStream<valid_write_stream_not_templated>);
+// Non-templated write_some does not satisfy WriteStream
+static_assert(!WriteStream<invalid_write_stream_not_templated>);
 
 // Wrong return type does not satisfy WriteStream
 static_assert(!WriteStream<invalid_write_stream_wrong_type>);
