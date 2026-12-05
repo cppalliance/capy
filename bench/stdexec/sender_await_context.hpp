@@ -19,7 +19,7 @@
 
 #include "awaitable_sender.hpp"
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 
 #include <stdexec/execution.hpp>
@@ -65,14 +65,14 @@ struct sender_as_capy_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    void post(boost::capy::continuation& cont) const;
+    void post(boost::capy::coro_chain&& cont) const;
 
     // Return the handle for symmetric transfer so the
     // caller resumes the coroutine inline.
     std::coroutine_handle<>
-    dispatch(boost::capy::continuation& c) const
+    dispatch(boost::capy::coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
 
     bool operator==(
@@ -82,14 +82,15 @@ struct sender_as_capy_executor
 // Heap-allocated trampoline; not zero-alloc by design.
 // Honest reflection of what exec::static_thread_pool costs.
 inline void sender_as_capy_executor::post(
-    boost::capy::continuation& cont) const
+    boost::capy::coro_chain&& cont) const
 {
     // upon_error eats the set_error_t(exception_ptr) channel
     // that stdexec::then advertises so start_detached's
     // no-error precondition is satisfied at the type level.
+    auto h = cont.release_handle();
     exec::start_detached(
         stdexec::schedule(pool_->get_scheduler())
-        | stdexec::then([&cont]() noexcept { cont.h.resume(); })
+        | stdexec::then([h]() noexcept { h.resume(); })
         | stdexec::upon_error([](auto&&) noexcept {}));
 }
 

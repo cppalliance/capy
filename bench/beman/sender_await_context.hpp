@@ -21,7 +21,7 @@
 #include "sender_thread_pool.hpp"
 #include "awaitable_sender.hpp"
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 
 #include <beman/execution/execution.hpp>
@@ -53,16 +53,16 @@ struct sender_as_capy_executor
         pool_->on_work_finished();
     }
 
-    void post(boost::capy::continuation& c) const;
+    void post(boost::capy::coro_chain&& c) const;
 
     // Return the handle for symmetric transfer so the
     // caller resumes the coroutine inline. Posting would
     // cause a lifetime issue since run_async expects to
     // hand off ownership via symmetric transfer.
     std::coroutine_handle<>
-    dispatch(boost::capy::continuation& c) const
+    dispatch(boost::capy::coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
 
     bool operator==(
@@ -201,10 +201,10 @@ struct scheduled_resume
 };
 
 inline void sender_as_capy_executor::post(
-    boost::capy::continuation& c) const
+    boost::capy::coro_chain&& c) const
 {
     auto* p = new scheduled_resume(
-        pool_scheduler{pool_}, c.h);
+        pool_scheduler{pool_}, c.release_handle());
     ex::start(p->op_);
 }
 

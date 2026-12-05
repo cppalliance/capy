@@ -10,7 +10,7 @@
 #ifndef BOOST_CAPY_EXAMPLE_SENDER_AWAITABLE_HPP
 #define BOOST_CAPY_EXAMPLE_SENDER_AWAITABLE_HPP
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -114,8 +114,8 @@ struct bridge_receiver
         beman::execution::receiver_t;
 
     result_variant<ValueTuple, HasEc>* result_;
-    continuation                       cont_;
-    await_context const*                      env_;
+    coro_chain                         chain_;
+    await_context const*               env_;
 
     auto get_env() const noexcept -> bridge_env
     {
@@ -129,7 +129,7 @@ struct bridge_receiver
         result_->template emplace<1>(
             std::forward<Args>(args)...);
         // resume on the caller's executor
-        env_->executor.post(cont_);
+        env_->executor.post(std::move(chain_));
     }
     // end::set_value[]
 
@@ -159,7 +159,7 @@ struct bridge_receiver
                 std::make_exception_ptr(
                     std::forward<E>(e)));
         }
-        env_->executor.post(cont_);
+        env_->executor.post(std::move(chain_));
     }
 
     void set_stopped() && noexcept
@@ -167,7 +167,7 @@ struct bridge_receiver
         constexpr auto idx = HasEc ? 4 : 3;
         result_->template emplace<idx>(
             stopped_t{});
-        env_->executor.post(cont_);
+        env_->executor.post(std::move(chain_));
     }
 };
 
@@ -262,7 +262,7 @@ struct [[nodiscard]] sender_awaitable
             beman::execution::connect(
                 std::move(sndr_),
                 receiver_type{
-                    &result_, {h, nullptr, env->owner}, env}));
+                    &result_, env->park(h), env}));
         op_constructed_ = true;
         beman::execution::start(
             *std::launder(

@@ -8,7 +8,6 @@
 //
 
 #include "capy_streams.hpp"
-#include "abandon_guard.hpp"
 
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -20,6 +19,7 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/asio.hpp>
 #include <boost/capy/concept/stream.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -83,7 +83,6 @@ public:
         MB buffers_;
         capy::results<std::size_t> result_;
         std::shared_ptr<cancel_state> cancel_;
-        capy::continuation cont_;
 
     public:
         read_awaitable(
@@ -104,8 +103,6 @@ public:
             std::coroutine_handle<> h,
             capy::await_context const* env)
         {
-            cont_.h = h;
-            cont_.owner = env->owner;
             cancel_ = std::make_shared<cancel_state>(env->stop_token);
 
             try
@@ -114,14 +111,13 @@ public:
                     capy::to_asio(buffers_),
                     net::bind_cancellation_slot(
                         cancel_->signal.slot(),
-                        [this, ex = env->executor, g = abandon_guard(cont_)](
+                        [this, ex = env->executor, c = env->park(h)](
                             boost::system::error_code ec,
                             std::size_t n) mutable
                         {
                             std::get<0>(result_) = ec;
                             std::get<1>(result_) = n;
-                            ex.post(*g.get());
-                            g.release();
+                            ex.post(std::move(c));
                         }));
             }
             catch(...)
@@ -156,7 +152,6 @@ public:
         CB buffers_;
         capy::results<std::size_t> result_;
         std::shared_ptr<cancel_state> cancel_;
-        capy::continuation cont_;
 
     public:
         write_awaitable(
@@ -177,8 +172,6 @@ public:
             std::coroutine_handle<> h,
             capy::await_context const* env)
         {
-            cont_.h = h;
-            cont_.owner = env->owner;
             cancel_ = std::make_shared<cancel_state>(env->stop_token);
 
             try
@@ -187,14 +180,13 @@ public:
                     capy::to_asio(buffers_),
                     net::bind_cancellation_slot(
                         cancel_->signal.slot(),
-                        [this, ex = env->executor, g = abandon_guard(cont_)](
+                        [this, ex = env->executor, c = env->park(h)](
                             boost::system::error_code ec,
                             std::size_t n) mutable
                         {
                             std::get<0>(result_) = ec;
                             std::get<1>(result_) = n;
-                            ex.post(*g.get());
-                            g.release();
+                            ex.post(std::move(c));
                         }));
             }
             catch(...)
@@ -257,26 +249,15 @@ public:
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(capy::continuation& c) const
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
     {
-        post(c);
+        post(std::move(c));
         return std::noop_coroutine();
     }
 
-    void post(capy::continuation& c) const
+    void post(capy::coro_chain&& c) const
     {
-        resume_or_abandon r(c);
-        try
-        {
-            net::post(ioc_->get_executor(), std::move(r));
-        }
-        catch(...)
-        {
-            // A handler Asio took and then destroyed has given `c` up,
-            // so the post must not also report it as still held.
-            if(r.release())
-                throw;
-        }
+        net::post(ioc_->get_executor(), std::move(c));
     }
 };
 

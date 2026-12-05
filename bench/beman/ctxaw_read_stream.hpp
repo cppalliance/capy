@@ -12,7 +12,7 @@
 
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/concept/read_stream.hpp>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 #include <coroutine>
@@ -27,8 +27,6 @@ struct ctxaw_read_stream
 {
     struct read_awaitable
     {
-        boost::capy::continuation cont_{};
-
         bool await_ready() const noexcept { return false; }
 
         std::coroutine_handle<>
@@ -36,8 +34,7 @@ struct ctxaw_read_stream
             std::coroutine_handle<> h,
             boost::capy::await_context const* env)
         {
-            cont_.h = h;
-            env->executor.post(cont_);
+            env->executor.post(env->park(h));
             return std::noop_coroutine();
         }
 

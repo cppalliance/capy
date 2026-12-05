@@ -14,6 +14,7 @@
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/results.hpp>
 
 #include <stdexec/execution.hpp>
@@ -99,13 +100,6 @@ template<class T>
 constexpr bool is_compound_ec_result_v =
     is_compound_ec_result<T>::value;
 
-struct frame_cb
-{
-    void (*resume)(frame_cb*);
-    void (*destroy)(frame_cb*);
-    void* data;
-};
-
 // Return the concrete executor by value, trying get_io_executor
 // on the env first, then falling back to the start scheduler.
 template<class Env>
@@ -174,6 +168,7 @@ struct awaitable_sender
 
     template<class Receiver>
     struct op_state
+        : root_work_base<op_state<Receiver>>
     {
         using operation_state_concept =
             stdexec::operation_state_tag;
@@ -190,14 +185,11 @@ struct awaitable_sender
         CtxAw aw_;
         Receiver rcvr_;
         executor_type ex_;
-        await_context env_;
-        detail::frame_cb cb_;
 
         op_state(CtxAw aw, Receiver rcvr)
             : aw_(std::move(aw))
             , rcvr_(std::move(rcvr))
             , ex_{}
-            , cb_{}
         {
         }
 
@@ -206,15 +198,12 @@ struct awaitable_sender
         op_state& operator=(op_state const&) = delete;
         op_state& operator=(op_state&&) = delete;
 
-        static void
-        on_resume(detail::frame_cb* p) noexcept
+        void on_resume() noexcept
         {
-            auto* self = static_cast<op_state*>(p->data);
-            self->complete();
+            complete();
         }
 
-        static void
-        on_destroy(detail::frame_cb*) noexcept
+        void on_abandon() noexcept
         {
         }
 
@@ -225,7 +214,7 @@ struct awaitable_sender
                 if constexpr (std::is_void_v<result_type>)
                 {
                     aw_.await_resume();
-                    if(env_.stop_token.stop_requested())
+                    if(this->env_.stop_token.stop_requested())
                         stdexec::set_stopped(
                             std::move(rcvr_));
                     else
@@ -236,7 +225,7 @@ struct awaitable_sender
                     detail::is_compound_ec_result_v<result_type>)
                 {
                     auto result = aw_.await_resume();
-                    if(env_.stop_token.stop_requested())
+                    if(this->env_.stop_token.stop_requested())
                     {
                         stdexec::set_stopped(
                             std::move(rcvr_));
@@ -257,7 +246,7 @@ struct awaitable_sender
                     detail::is_ec_outcome_v<result_type>)
                 {
                     auto result = aw_.await_resume();
-                    if(env_.stop_token.stop_requested())
+                    if(this->env_.stop_token.stop_requested())
                     {
                         stdexec::set_stopped(
                             std::move(rcvr_));
@@ -281,7 +270,7 @@ struct awaitable_sender
                 else
                 {
                     auto result = aw_.await_resume();
-                    if(env_.stop_token.stop_requested())
+                    if(this->env_.stop_token.stop_requested())
                         stdexec::set_stopped(
                             std::move(rcvr_));
                     else
@@ -312,7 +301,7 @@ struct awaitable_sender
                     stdexec::get_stop_token_t{});
             }
 
-            env_ = await_context{ex_, st, nullptr};
+            auto h = this->bind_chain(ex_, st);
 
             if(aw_.await_ready())
             {
@@ -320,15 +309,8 @@ struct awaitable_sender
                 return;
             }
 
-            cb_.resume = &on_resume;
-            cb_.destroy = &on_destroy;
-            cb_.data = this;
-
-            auto h = std::coroutine_handle<>::from_address(
-                static_cast<void*>(&cb_));
-
             auto resumed = detail::call_await_suspend(
-                &aw_, h, &env_);
+                &aw_, h, &this->env_);
             if(resumed == h)
                 complete();
         }

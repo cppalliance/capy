@@ -456,7 +456,6 @@ public:
     /// Construct by taking the frame of `other`.
     quitter(quitter&& other) noexcept
         : h_(std::exchange(other.h_, nullptr))
-        , lent_(std::exchange(other.lent_, false))
     {
     }
 
@@ -467,7 +466,6 @@ public:
         {
             destroy_frame();
             h_ = std::exchange(other.h_, nullptr);
-            lent_ = std::exchange(other.lent_, false);
         }
         return *this;
     }
@@ -498,7 +496,7 @@ public:
     */
     auto await_resume()
     {
-        lent_ = false;
+        h_.promise().set_lent(false);
         auto& p = h_.promise();
         if(p.ep_)
             std::rethrow_exception(p.ep_);
@@ -517,7 +515,6 @@ private:
     friend class quitter;
 
     std::coroutine_handle<promise_type> h_;
-    bool lent_ = false;
 
     explicit quitter(std::coroutine_handle<promise_type> h) noexcept
         : h_(h)
@@ -533,7 +530,7 @@ private:
         p.parent_ = parent;
         p.promise_type::base::set_continuation(cont);
         p.set_environment(env);
-        lent_ = true;
+        p.set_lent(true);
         return h_;
     }
 
@@ -543,15 +540,13 @@ private:
     {
         if(!h_)
             return;
-        if(lent_ && !h_.done())
+        auto& p = h_.promise();
+        if(p.stopped_)
         {
-            auto& p = h_.promise();
-            auto* owner = p.environment()->owner;
-            if(!p.stopped_ && !(owner && owner->abandoned()))
-                std::terminate();
+            std::exchange(h_, nullptr).destroy();
+            return;
         }
-        std::exchange(h_, nullptr).destroy();
-        lent_ = false;
+        promise_type::destroy_coro(std::exchange(h_, nullptr));
     }
 };
 

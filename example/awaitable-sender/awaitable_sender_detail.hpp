@@ -11,11 +11,12 @@
 #define BOOST_CAPY_EXAMPLE_AWAITABLE_SENDER_DETAIL_HPP
 
 #include <boost/capy/concept/context_awaitable.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
-#include <boost/capy/ex/abandon.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/results.hpp>
 
 #include <stdexec/execution.hpp>
@@ -130,22 +131,6 @@ template<class T>
 constexpr bool is_compound_ec_result_v =
     is_compound_ec_result<T>::value;
 
-// -------------------------------------------------------
-// frame_cb: synthetic coroutine frame for callback handles
-//
-// The first two members match the coroutine frame layout
-// used by MSVC, GCC, and Clang. from_address produces a
-// coroutine_handle whose .resume() and .destroy() call our
-// function pointers.
-// -------------------------------------------------------
-
-struct frame_cb
-{
-    void (*resume)(frame_cb*);
-    void (*destroy)(frame_cb*);
-    void* data;
-};
-
 // declared only for decltype composition
 template<class... A, class... B>
 auto concat_sigs(
@@ -247,9 +232,9 @@ class scheduler_executor
 
         void set_value() && noexcept
         {
-            auto h = self_->c_.h;
+            auto c = std::move(self_->c_);
             delete self_;
-            h.resume();
+            c.resume();
         }
 
         // The scheduler refused the work (its context has
@@ -268,9 +253,9 @@ class scheduler_executor
 
         void refuse() noexcept
         {
-            auto c = self_->c_;
+            auto c = std::move(self_->c_);
             delete self_;
-            capy::abandon(c);
+            c.reset();
         }
     };
 
@@ -282,12 +267,11 @@ class scheduler_executor
             ex::schedule(std::declval<Sched>()),
             std::declval<resume_receiver>()));
 
-        // A copy keeps the owner, which abandon needs.
-        continuation c_;
+        coro_chain c_;
         op_t op_;
 
-        holder(Sched s, continuation const& c)
-            : c_(c)
+        holder(Sched s, coro_chain&& c)
+            : c_(std::move(c))
             , op_(ex::connect(
                 ex::schedule(std::move(s)),
                 resume_receiver{this}))
@@ -318,24 +302,25 @@ public:
         return sched_ == other.sched_;
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
         // the holder frees itself from the receiver on completion
-        auto* p = new holder(sched_, c);
+        auto* p = new holder(sched_, std::move(c));
         ex::start(p->op_);
     }
 
     // A generic scheduler cannot answer "is the current thread
     // yours", so dispatch degrades to post.
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        post(c);
+        post(std::move(c));
         return std::noop_coroutine();
     }
 };
 
 template<class Aw, class Receiver>
 struct awaitable_op_state
+    : root_work_base<awaitable_op_state<Aw, Receiver>>
 {
     using operation_state_concept = ex::operation_state_t;
     using result_type = awaitable_result_t<Aw>;
@@ -401,10 +386,6 @@ struct awaitable_op_state
     // Reset to destroy the segment when it is abandoned.
     std::optional<Aw> aw_;
     Receiver rcvr_;
-    await_context env_;
-    frame_cb cb_;
-    // The segment's owner, with cb_ as its coroutine.
-    chain_owner owner_;
     // stop_cb_ declared after stop_src_ so it is destroyed first:
     // on_stop holds a reference to stop_src_.
     std::stop_source stop_src_;
@@ -430,7 +411,6 @@ struct awaitable_op_state
     awaitable_op_state(Aw aw, Receiver rcvr)
         : aw_(std::in_place, std::move(aw))
         , rcvr_(std::move(rcvr))
-        , cb_{}
         , stop_src_(make_stop_source())
     {
     }
@@ -440,26 +420,14 @@ struct awaitable_op_state
     awaitable_op_state& operator=(awaitable_op_state const&) = delete;
     awaitable_op_state& operator=(awaitable_op_state&&) = delete;
 
-    static void on_resume(frame_cb* p) noexcept
+    void on_resume() noexcept
     {
-        auto* self = static_cast<awaitable_op_state*>(p->data);
-        if(self->owner_.abandoned())
-            self->unwind();
-        else
-            self->complete();
-    }
-
-    // Only giving the segment up destroys it: a closed executor
-    // destroying the posted unwind, or a holder with no owner to post
-    // to destroying it in place.
-    static void on_destroy(frame_cb* p) noexcept
-    {
-        static_cast<awaitable_op_state*>(p->data)->unwind();
+        complete();
     }
 
     // The segment was given up: destroy its frames, and complete
     // stopped, since it has no result to deliver.
-    void unwind() noexcept
+    void on_abandon() noexcept
     {
         aw_.reset();
         ex::set_stopped(std::move(rcvr_));
@@ -500,7 +468,7 @@ struct awaitable_op_state
             // there is no in-band disposition; token state is the
             // only cancellation signal available for these rows.
             aw_->await_resume();
-            if(env_.stop_token.stop_requested())
+            if(this->env_.stop_token.stop_requested())
                 ex::set_stopped(
                     std::move(rcvr_));
             else
@@ -536,7 +504,7 @@ struct awaitable_op_state
         else
         {
             auto result = aw_->await_resume();
-            if(env_.stop_token.stop_requested())
+            if(this->env_.stop_token.stop_requested())
                 ex::set_stopped(
                     std::move(rcvr_));
             else
@@ -594,8 +562,7 @@ struct awaitable_op_state
                 fa = alloc.resource();
         }
 
-        env_ = await_context{io_ex, st, fa};
-        env_.owner = &owner_;
+        auto h = this->bind_chain(io_ex, st, fa);
 
         if(aw_->await_ready())
         {
@@ -603,20 +570,12 @@ struct awaitable_op_state
             return;
         }
 
-        cb_.resume = &on_resume;
-        cb_.destroy = &on_destroy;
-        cb_.data = this;
-
-        auto h = std::coroutine_handle<>::from_address(
-            static_cast<void*>(&cb_));
-        owner_.bind(h, io_ex);
-
         // Not a real coroutine caller, so symmetric transfer
         // must be driven by hand: any non-noop handle (our own
         // frame on immediate completion, or a wrapped task's
         // handle that still needs to run) has to be resumed
         // explicitly or nothing ever completes.
-        auto resumed = detail::call_await_suspend(&*aw_, h, &env_);
+        auto resumed = detail::call_await_suspend(&*aw_, h, &this->env_);
         if(resumed != std::noop_coroutine())
             resumed.resume();
     }

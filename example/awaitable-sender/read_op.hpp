@@ -12,7 +12,7 @@
 
 #include "awaitable_sender_base.hpp"
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -44,9 +44,6 @@ class read_op : public awaitable_sender_base<read_op>
     // inaccessible members make that binding ill-formed.
     std::error_code ec_{};
     bool immediate_ = false;
-
-    await_context const* env_ = nullptr;
-    continuation cont_{};
 
     // Stop-wait mode: a coroutine owning a waker nobody wakes, so
     // it completes only when the environment's stop token fires
@@ -100,9 +97,7 @@ public:
     {
         if(stop_task_)
             return stop_task_->await_suspend(h, env);
-        env_ = env;
-        cont_ = continuation{h, nullptr, env->owner};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -137,9 +132,6 @@ class counted_read_op
     std::size_t n_ = 0;
     std::size_t* n_out_ = nullptr;
 
-    await_context const* env_ = nullptr;
-    continuation cont_{};
-
 public:
     /// Create an op with a scripted `(ec, n)` completion that
     /// reports `n` through `*n_out`.
@@ -162,9 +154,7 @@ public:
         std::coroutine_handle<> h,
         await_context const* env)
     {
-        env_ = env;
-        cont_ = continuation{h, nullptr, env->owner};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 

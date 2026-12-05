@@ -69,7 +69,7 @@ class gui_app : public capy::execution_context
     std::thread::id const gui_thread_ = std::this_thread::get_id();
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<capy::continuation> queue_;
+    std::deque<capy::coro_chain> queue_;
     bool quit_ = false;
     bool closed_ = false;
 
@@ -85,28 +85,24 @@ public:
     {
         // Once torn down, the app runs nothing, not even inline.
         closed_ = true;
-        // Nothing will run these now: give them up, so their chains
-        // are unwound. An unwind posted here is given up in turn.
         auto drain = [this]
         {
             for(;;)
             {
-                capy::continuation c;
+                capy::coro_chain c;
                 {
                     std::lock_guard<std::mutex> lock(m_);
                     if(queue_.empty())
                         return;
-                    c = queue_.front();
+                    c = std::move(queue_.front());
                     queue_.pop_front();
                 }
-                capy::abandon(c);
+                c.reset();
             }
         };
         shutdown();
         drain();
         destroy();
-        // Services give up their work in shutdown(), but anything a
-        // destructor posts anyway is still given up.
         drain();
     }
 
@@ -115,12 +111,11 @@ public:
 
     // Run a coroutine on the GUI thread.  Callable from any thread and
     // never blocks the caller.
-    // A copy keeps the owner, which abandon needs.
-    void post_to_gui_thread(capy::continuation const& c)
+    void post_to_gui_thread(capy::coro_chain&& c)
     {
         {
             std::lock_guard<std::mutex> lock(m_);
-            queue_.push_back(c);
+            queue_.push_back(std::move(c));
         }
         cv_.notify_one();
     }
@@ -143,17 +138,17 @@ public:
         check(on_gui_thread(), "run() called off the GUI thread");
         for(;;)
         {
-            capy::continuation c;
+            capy::coro_chain c;
             {
                 std::unique_lock<std::mutex> lock(m_);
                 cv_.wait(lock,
                     [this]{ return !queue_.empty() || quit_; });
                 if(queue_.empty())
                     return;  // quit requested, nothing left to run
-                c = queue_.front();
+                c = std::move(queue_.front());
                 queue_.pop_front();
             }
-            capy::safe_resume(c.h);
+            c.resume();
         }
     }
     // end::run[]
@@ -197,17 +192,17 @@ public:
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
 
-    std::coroutine_handle<> dispatch(capy::continuation& c) const
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
     {
         if(app_->runs_inline())
-            return c.h;  // resume inline by symmetric transfer
-        app_->post_to_gui_thread(c);
+            return c.release_handle();  // resume inline by symmetric transfer
+        app_->post_to_gui_thread(std::move(c));
         return std::noop_coroutine();
     }
 
-    void post(capy::continuation& c) const
+    void post(capy::coro_chain&& c) const
     {
-        app_->post_to_gui_thread(c);
+        app_->post_to_gui_thread(std::move(c));
     }
 
     bool operator==(executor_type const& other) const noexcept
@@ -329,7 +324,7 @@ struct show_dialog
 {
     dialog& dialog_;
     capy::await_context const* env_ = nullptr;
-    capy::continuation cont_ = {};
+    capy::coro_chain chain_ = {};
     std::string answer_ = {};
 
     bool await_ready() const noexcept
@@ -341,18 +336,17 @@ struct show_dialog
         std::coroutine_handle<> h, capy::await_context const* env)
     {
         env_ = env;
-        cont_.h = h;
-        cont_.owner = env->owner;
+        chain_ = env->park(h);
         dialog_.show([this](std::string answer)
         {
             answer_ = std::move(answer);
             // The toolkit's thread must not resume the coroutine
-            // itself.  Handing the continuation to the executor is what
+            // itself.  Handing the chain to the executor is what
             // puts the resumption back on the GUI thread.  This is also
             // the last read of *this: the executor may resume the
             // coroutine -- and then destroy this awaitable -- before
             // this call returns.
-            env_->executor.post(cont_);
+            env_->executor.post(std::move(chain_));
         });
         return std::noop_coroutine();
     }

@@ -81,14 +81,14 @@ public:
     {
     }
 
-    std::coroutine_handle<> dispatch(continuation& c) const
+    std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
 
-    void post(continuation& c) const
+    void post(coro_chain&& c) const
     {
-        c.h.resume();
+        c.resume();
     }
 
     void defer(std::coroutine_handle<> h) const

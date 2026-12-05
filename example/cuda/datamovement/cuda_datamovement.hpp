@@ -10,7 +10,7 @@
 #ifndef BOOST_CAPY_EXAMPLE_CUDA_DATAMOVEMENT_HPP
 #define BOOST_CAPY_EXAMPLE_CUDA_DATAMOVEMENT_HPP
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/results.hpp>
@@ -108,13 +108,13 @@ struct cuda_stream_awaiter
 class cuda_stream
 {
     cudaStream_t stream_ = nullptr;
-    continuation cont_;
+    coro_chain chain_;
     std::error_code error_;
 
     struct resume_ctx
     {
         executor_ref ex;
-        continuation* cont = nullptr;
+        coro_chain* chain = nullptr;
     };
 
     resume_ctx ctx_;
@@ -123,7 +123,7 @@ class cuda_stream
     on_complete(void* arg)
     {
         auto* ctx = static_cast<resume_ctx*>(arg);
-        ctx->ex.post(*ctx->cont);
+        ctx->ex.post(std::move(*ctx->chain));
     }
 
     // The paper hardcodes HostToDevice and describes memcpy_d2h as "the
@@ -152,13 +152,13 @@ class cuda_stream
                 self->error_ = make_cuda_error(err);
                 return h;
             }
-            self->cont_.h = h;
-            self->cont_.owner = env->owner;
-            self->ctx_ = resume_ctx{env->executor, &self->cont_};
+            self->chain_ = env->park(h);
+            self->ctx_ = resume_ctx{env->executor, &self->chain_};
             err = cudaLaunchHostFunc(
                 self->stream_, &on_complete, &self->ctx_);
             if(err != cudaSuccess)
             {
+                std::ignore = self->chain_.release_handle();
                 self->error_ = make_cuda_error(err);
                 return h;
             }
@@ -187,13 +187,13 @@ class cuda_stream
         std::coroutine_handle<>
         await_suspend(std::coroutine_handle<> h, await_context const* env)
         {
-            self->cont_.h = h;
-            self->cont_.owner = env->owner;
-            self->ctx_ = resume_ctx{env->executor, &self->cont_};
+            self->chain_ = env->park(h);
+            self->ctx_ = resume_ctx{env->executor, &self->chain_};
             auto err = cudaLaunchHostFunc(
                 self->stream_, &on_complete, &self->ctx_);
             if(err != cudaSuccess)
             {
+                std::ignore = self->chain_.release_handle();
                 self->error_ = make_cuda_error(err);
                 return h;
             }
@@ -286,13 +286,13 @@ class cuda_device_stream
     cudaStream_t stream_;
     std::byte* d_ptr_;
     std::size_t offset_ = 0;
-    continuation cont_;
+    coro_chain chain_;
     std::error_code error_;
 
     struct resume_ctx
     {
         executor_ref ex;
-        continuation* cont = nullptr;
+        coro_chain* chain = nullptr;
     };
 
     resume_ctx ctx_;
@@ -301,7 +301,7 @@ class cuda_device_stream
     on_complete(void* arg)
     {
         auto* ctx = static_cast<resume_ctx*>(arg);
-        ctx->ex.post(*ctx->cont);
+        ctx->ex.post(std::move(*ctx->chain));
     }
 
 public:
@@ -347,13 +347,13 @@ public:
                     }
                     total += b.size();
                 }
-                self->cont_.h = h;
-                self->cont_.owner = env->owner;
-                self->ctx_ = resume_ctx{env->executor, &self->cont_};
+                self->chain_ = env->park(h);
+                self->ctx_ = resume_ctx{env->executor, &self->chain_};
                 auto err = cudaLaunchHostFunc(
                     self->stream_, &on_complete, &self->ctx_);
                 if(err != cudaSuccess)
                 {
+                    std::ignore = self->chain_.release_handle();
                     self->error_ = make_cuda_error(err);
                     return h;
                 }

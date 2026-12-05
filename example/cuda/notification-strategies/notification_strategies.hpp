@@ -10,7 +10,7 @@
 #ifndef BOOST_CAPY_EXAMPLE_CUDA_NOTIFICATION_STRATEGIES_HPP
 #define BOOST_CAPY_EXAMPLE_CUDA_NOTIFICATION_STRATEGIES_HPP
 
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 
@@ -67,7 +67,7 @@ struct poll_entry
 {
     cudaEvent_t event;
     executor_ref ex;
-    continuation* cont;
+    coro_chain* chain;
     std::error_code* ec;
 };
 
@@ -110,7 +110,7 @@ class poll_service
             }
             // Outside the lock: a post may unwind the waiter's chain.
             for(auto& e : ready_)
-                e.ex.post(*e.cont);
+                e.ex.post(std::move(*e.chain));
             ready_.clear();
             std::this_thread::yield();
         }
@@ -318,11 +318,11 @@ struct callback_awaitable
     struct resume_ctx
     {
         executor_ref ex;
-        continuation* cont = nullptr;
+        coro_chain* chain = nullptr;
         std::error_code* ec = nullptr;
     };
 
-    continuation cont_;
+    coro_chain chain_;
     std::error_code ec_;
     resume_ctx ctx_;
 
@@ -331,7 +331,7 @@ struct callback_awaitable
     {
         auto* c = static_cast<resume_ctx*>(arg);
         *c->ec = std::error_code{};
-        c->ex.post(*c->cont);
+        c->ex.post(std::move(*c->chain));
     }
 
     bool await_ready() const noexcept
@@ -342,13 +342,13 @@ struct callback_awaitable
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env)
     {
-        cont_.h = h;
-        cont_.owner = env->owner;
-        ctx_ = resume_ctx{env->executor, &cont_, &ec_};
+        chain_ = env->park(h);
+        ctx_ = resume_ctx{env->executor, &chain_, &ec_};
         auto err = cudaLaunchHostFunc(stream, &on_complete, &ctx_);
         if(err != cudaSuccess)
         {
             // Could not register: resume inline so we never deadlock.
+            std::ignore = chain_.release_handle();
             ec_ = make_cuda_error(err);
             return h;
         }
@@ -386,7 +386,7 @@ class poll_awaitable
 {
     poll_service& svc_;
     cudaEvent_t event_;
-    continuation cont_;
+    coro_chain chain_;
     std::error_code ec_;
 
 public:
@@ -404,9 +404,8 @@ public:
     std::coroutine_handle<>
     await_suspend(std::coroutine_handle<> h, await_context const* env)
     {
-        cont_.h = h;
-        cont_.owner = env->owner;
-        svc_.register_wait(poll_entry{event_, env->executor, &cont_, &ec_});
+        chain_ = env->park(h);
+        svc_.register_wait(poll_entry{event_, env->executor, &chain_, &ec_});
         return std::noop_coroutine();
     }
 
@@ -428,7 +427,7 @@ class deferred_sync_awaitable
 {
     sync_service& svc_;
     cudaStream_t stream_;
-    continuation cont_;
+    coro_chain chain_;
     std::error_code ec_;
 
 public:
@@ -448,15 +447,14 @@ public:
     {
         auto ex = env->executor;
         auto stream = stream_;
-        cont_.h = h;
-        cont_.owner = env->owner;
-        svc_.post([ex, stream, ec = &ec_, cont = &cont_]() mutable
+        chain_ = env->park(h);
+        svc_.post([ex, stream, ec = &ec_, ch = &chain_]() mutable
         {
             auto err = cudaStreamSynchronize(stream);
             *ec = (err == cudaSuccess)
                 ? std::error_code{}
                 : make_cuda_error(err);
-            ex.post(*cont);
+            ex.post(std::move(*ch));
         });
         return std::noop_coroutine();
     }

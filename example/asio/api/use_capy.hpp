@@ -15,10 +15,8 @@
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/deferred.hpp>
 
-#include "abandon_guard.hpp"
-
 #include <coroutine>
-#include <boost/capy/continuation.hpp>
+#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/results.hpp>
@@ -113,7 +111,6 @@ class capy_awaitable
     DeferredOp op_;
     result_type result_;
     std::shared_ptr<cancel_bridge> cancel_;
-    capy::continuation cont_;
 
 public:
     explicit capy_awaitable(DeferredOp op)
@@ -135,19 +132,15 @@ public:
 
         // Resume the caller on its executor when the Asio operation
         // completes. The completion handler may run on any thread, so we
-        // post the continuation through the executor rather than resuming
-        // inline; this restores the same-executor invariant. cont_ is a
-        // member, giving the continuation a stable address until the
-        // executor dequeues and resumes it. The guard gives the
-        // coroutine up if Asio destroys the handler without running it.
-        cont_.h = h;
-        cont_.owner = env->owner;
-        auto handler = [this, ex = env->executor, g = abandon_guard(cont_)](
+        // post the coro_chain through the executor rather than resuming
+        // inline; this restores the same-executor invariant. If Asio
+        // destroys the handler without running it, ~coro_chain() unwinds
+        // the coroutine chain automatically.
+        auto handler = [this, ex = env->executor, c = env->park(h)](
             Args... args) mutable
         {
             store_result(std::move(args)...);
-            ex.post(*g.get());
-            g.release();
+            ex.post(std::move(c));
         };
 
         try

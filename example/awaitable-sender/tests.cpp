@@ -184,18 +184,13 @@ struct ec_op
 {
     std::error_code ec_{};
 
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
         std::coroutine_handle<> h,
         capy::await_context const* env)
     {
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -208,18 +203,13 @@ struct compound_op
     std::error_code ec_{};
     std::size_t n_ = 0;
 
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
         std::coroutine_handle<> h,
         capy::await_context const* env)
     {
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -248,18 +238,13 @@ static_assert(capy::AwaitableSender<capy::counted_read_op>);
 // 1-tuple-ec row exercised by async_waker).
 struct void_op
 {
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
         std::coroutine_handle<> h,
         capy::await_context const* env)
     {
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -270,18 +255,13 @@ struct void_op
 // error_code (the "other T" row of make_sigs).
 struct value_op
 {
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
         std::coroutine_handle<> h,
         capy::await_context const* env)
     {
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -292,18 +272,13 @@ struct value_op
 // awaitable_op_state's conditional try/catch -> set_error(exception_ptr).
 struct throwing_op
 {
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
         std::coroutine_handle<> h,
         capy::await_context const* env)
     {
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -636,9 +611,6 @@ struct alloc_probe_op
 {
     std::pmr::memory_resource** out_;
 
-    capy::await_context const* env_ = nullptr;
-    capy::continuation cont_{};
-
     bool await_ready() const noexcept { return false; }
 
     auto await_suspend(
@@ -646,9 +618,7 @@ struct alloc_probe_op
         capy::await_context const* env)
     {
         *out_ = env->frame_allocator;
-        env_ = env;
-        cont_ = capy::continuation{h};
-        env_->executor.post(cont_);
+        env->executor.post(env->park(h));
         return std::noop_coroutine();
     }
 
@@ -849,11 +819,11 @@ void test_ensure_sender_lifts()
     CHECK(out.ch == channel::value);
 }
 
-// Holds the continuation of what awaits it, as an I/O object does,
+// Holds the chain of what awaits it, as an I/O object does,
 // until the test gives it up.
 struct held_op
 {
-    capy::continuation* slot_;
+    capy::coro_chain* slot_;
     std::latch* parked_;
 
     bool await_ready() const noexcept { return false; }
@@ -862,8 +832,7 @@ struct held_op
         std::coroutine_handle<> h,
         capy::await_context const* env) noexcept
     {
-        slot_->h = h;
-        slot_->owner = env->owner;
+        *slot_ = env->park(h);
         parked_->count_down();
         return std::noop_coroutine();
     }
@@ -871,7 +840,7 @@ struct held_op
     void await_resume() const noexcept {}
 };
 
-capy::task<void> await_held(capy::continuation* slot, std::latch* parked)
+capy::task<void> await_held(capy::coro_chain* slot, std::latch* parked)
 {
     co_await held_op{slot, parked};
 }
@@ -881,7 +850,7 @@ void test_abandoned_task_completes_stopped()
 {
     capy::thread_pool pool(1);
     auto pool_ex = pool.get_executor();
-    capy::continuation held;
+    capy::coro_chain held;
     std::latch parked(1);
     std::latch done(1);
     test_outcome out;
@@ -891,16 +860,17 @@ void test_abandoned_task_completes_stopped()
             {pool_ex, {}}, &out, &done});
     ex::start(op);
     WAIT_OR_DIE(parked);
-    capy::abandon(held);
+    held.reset();
     WAIT_OR_DIE(done);
     CHECK(out.ch == channel::stopped);
 }
 
-// Parks its caller without taking the chain's owner, so giving it up
-// destroys the caller in place.
+// Parks its caller on a standalone chain_state with no bound executor,
+// so giving it up destroys the caller in place.
 struct unowned_held_op
 {
-    capy::continuation* slot_;
+    capy::chain_state* state_;
+    capy::coro_chain* slot_;
     std::latch* parked_;
 
     bool await_ready() const noexcept { return false; }
@@ -909,7 +879,9 @@ struct unowned_held_op
         std::coroutine_handle<> h,
         capy::await_context const*) noexcept
     {
-        slot_->h = h;
+        state_->bind_root(h);
+        state_->set_leaf(h);
+        *slot_ = capy::coro_chain::from_address(state_);
         parked_->count_down();
         return std::noop_coroutine();
     }
@@ -923,17 +895,18 @@ void test_unowned_abandon_completes_stopped()
 {
     capy::thread_pool pool(1);
     auto pool_ex = pool.get_executor();
-    capy::continuation held;
+    capy::chain_state state;
+    capy::coro_chain held;
     std::latch parked(1);
     std::latch done(1);
     test_outcome out;
     auto op = ex::connect(
-        capy::as_sender(unowned_held_op{&held, &parked}),
+        capy::as_sender(unowned_held_op{&state, &held, &parked}),
         test_receiver<std::stop_token>{
             {pool_ex, {}}, &out, &done});
     ex::start(op);
     WAIT_OR_DIE(parked);
-    capy::abandon(held);
+    held.reset();
     WAIT_OR_DIE(done);
     CHECK(out.ch == channel::stopped);
 }
@@ -972,13 +945,13 @@ struct abandoning_executor
     }
     void on_work_started() const noexcept { inner_.on_work_started(); }
     void on_work_finished() const noexcept { inner_.on_work_finished(); }
-    std::coroutine_handle<> dispatch(capy::continuation& c) const
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
     {
-        return c.h;
+        return c.release_handle();
     }
-    void post(capy::continuation& c) const
+    void post(capy::coro_chain&& c) const
     {
-        capy::abandon(c);
+        c.reset();
     }
 };
 
