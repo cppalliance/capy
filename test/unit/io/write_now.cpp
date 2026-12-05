@@ -22,6 +22,7 @@
 #include "test/unit/death_test.hpp"
 #include "test/unit/test_helpers.hpp"
 
+#include <algorithm>
 #include <array>
 #include <coroutine>
 #include <stdexcept>
@@ -81,6 +82,61 @@ struct parking_stream
     }
 };
 static_assert(WriteStream<parking_stream>);
+
+// A stream whose write_some initiates work when called and counts
+// write_some and await_ready invocations.
+struct counting_suspending_stream
+{
+    std::string sink;
+    std::size_t max_chunk = 1024;
+    int write_some_calls = 0;
+    int await_ready_calls = 0;
+
+    struct write_awaitable
+    {
+        int* ready_calls;
+        std::size_t n;
+
+        bool await_ready() noexcept
+        {
+            ++(*ready_calls);
+            return false;
+        }
+
+        std::coroutine_handle<>
+        await_suspend(
+            std::coroutine_handle<> h,
+            await_context const*) const noexcept
+        {
+            return h;
+        }
+
+        results<std::size_t> await_resume() const noexcept
+        {
+            return {std::error_code(), n};
+        }
+    };
+
+    template<ConstBufferSequence CB>
+    write_awaitable write_some(CB const& buffers)
+    {
+        ++write_some_calls;
+        std::size_t rem = max_chunk;
+        std::size_t written = 0;
+        for(auto it = buffer_sequence_begin(buffers);
+            it != buffer_sequence_end(buffers) && rem > 0; ++it)
+        {
+            const_buffer b(*it);
+            std::size_t take = (std::min)(b.size(), rem);
+            sink.append(
+                static_cast<char const*>(b.data()), take);
+            written += take;
+            rem -= take;
+        }
+        return {&await_ready_calls, written};
+    }
+};
+static_assert(WriteStream<counting_suspending_stream>);
 
 // A stream whose synchronous write_some reports a configured result.
 struct immediate_result_stream
@@ -578,8 +634,50 @@ public:
             std::size_t result{};
             test::run_blocking([&](std::size_t v) { result = v; })(coro());
             BOOST_TEST_EQ(result, 5u);
-            if(ready)
-                BOOST_TEST_EQ(ws.written, "hello");
+            BOOST_TEST_EQ(ws.written, "hello");
+        }
+    }
+
+    void
+    testSuspendingWriteCalledOnce()
+    {
+        // Single suspending write must call write_some and await_ready
+        // once and write the data once.
+        {
+            counting_suspending_stream ws;
+            write_now wn(ws);
+
+            results<std::size_t> out{};
+            auto coro = [&]() -> task<> {
+                std::string_view sv("hello");
+                out = co_await wn(make_buffer(sv));
+            };
+            test::run_blocking()(coro());
+            BOOST_TEST(!std::get<0>(out));
+            BOOST_TEST_EQ(std::get<1>(out), 5u);
+            BOOST_TEST_EQ(ws.write_some_calls, 1);
+            BOOST_TEST_EQ(ws.await_ready_calls, 1);
+            BOOST_TEST_EQ(ws.sink, "hello");
+        }
+
+        // Partial suspending write followed by a second suspending write
+        // must await each write_some once.
+        {
+            counting_suspending_stream ws;
+            ws.max_chunk = 3;
+            write_now wn(ws);
+
+            results<std::size_t> out{};
+            auto coro = [&]() -> task<> {
+                std::string_view sv("hello");
+                out = co_await wn(make_buffer(sv));
+            };
+            test::run_blocking()(coro());
+            BOOST_TEST(!std::get<0>(out));
+            BOOST_TEST_EQ(std::get<1>(out), 5u);
+            BOOST_TEST_EQ(ws.write_some_calls, 2);
+            BOOST_TEST_EQ(ws.await_ready_calls, 2);
+            BOOST_TEST_EQ(ws.sink, "hello");
         }
     }
 
@@ -624,6 +722,7 @@ public:
     void
     run()
     {
+        testSuspendingWriteCalledOnce();
         testImmediatePartialError();
         testAggregateResult();
         testAwaitSuspendThrows();
