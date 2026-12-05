@@ -116,14 +116,16 @@ class any_write_stream
         std::size_t awaitable_size;
     };
 
-    template<WriteStream S>
+    template<WriteStream S, int Mode = 0>
     struct vtable_for_impl
     {
+        static constexpr std::size_t block_size = sizeof(S);
+        static constexpr std::size_t block_align = alignof(S);
+        static constexpr std::size_t stream_offset = 0;
         static constexpr vtable value{sizeof(S)};
     };
 
     vtable const* vt_ = nullptr;
-    void* storage_ = nullptr;
     void* stream_ = nullptr;
     void* cached_awaitable_ = nullptr;
 
@@ -150,14 +152,15 @@ any_write_stream::write_some(CB buffers)
 template<WriteStream S>
     requires (!std::same_as<std::decay_t<S>, any_write_stream>)
 any_write_stream::any_write_stream(S s)
-    : vt_(&vtable_for_impl<S>::value)
+    : vt_(&vtable_for_impl<S, 1>::value)
 {
+    using impl = vtable_for_impl<S, 1>;
+    void* block = boost::capy::detail::aligned_allocate(
+        impl::block_size, impl::block_align);
     // ...
-    storage_ = ::operator new(sizeof(S));
-    stream_ = ::new(storage_) S(std::move(s));
-
-    // Preallocate the awaitable storage
-    cached_awaitable_ = ::operator new(vt_->awaitable_size);
+    void* stream_mem = static_cast<char*>(block) + impl::stream_offset;
+    stream_ = ::new(stream_mem) S(std::move(s));
+    cached_awaitable_ = block;
     // ...
 }
 // end::ctor_prealloc[]

@@ -36,8 +36,51 @@ namespace boost {
 namespace capy {
 
 static_assert(ReadStream<any_read_stream>);
+static_assert(sizeof(any_read_stream) == 4 * sizeof(void*));
+static_assert(sizeof(decltype(
+    std::declval<any_read_stream&>().read_some(mutable_buffer{}))) ==
+    4 * sizeof(void*));
 
 namespace {
+
+struct alignas(64) overaligned_read_awaitable
+{
+    std::uintptr_t* addr_ = nullptr;
+    bool await_ready() noexcept
+    {
+        if(addr_)
+            *addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return true;
+    }
+    std::coroutine_handle<> await_suspend(
+        std::coroutine_handle<>, await_context const*) noexcept
+    {
+        return std::noop_coroutine();
+    }
+    results<std::size_t> await_resume() noexcept
+    {
+        return {std::error_code(), 4};
+    }
+};
+
+struct alignas(64) overaligned_read_stream
+{
+    std::uintptr_t* stream_addr_ = nullptr;
+    std::uintptr_t* awaitable_addr_ = nullptr;
+
+    overaligned_read_awaitable read_some(MutableBufferSequence auto)
+    {
+        if(stream_addr_)
+            *stream_addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return overaligned_read_awaitable{awaitable_addr_};
+    }
+};
+
+struct rebindable_read_stream : any_read_stream
+{
+    using any_read_stream::any_read_stream;
+    using any_read_stream::rebind;
+};
 
 struct pending_read_awaitable
 {
@@ -787,10 +830,84 @@ public:
     }
 
     void
+    testOveralignedStreamAndAwaitable()
+    {
+        std::uintptr_t stream_addr = 0;
+        std::uintptr_t aw_addr = 0;
+        {
+            any_read_stream ars(
+                overaligned_read_stream{&stream_addr, &aw_addr});
+            char buf[4] = {};
+            auto aw = ars.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(aw.await_ready());
+            auto [ec, n] = aw.await_resume();
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 4u);
+            BOOST_TEST_NE(stream_addr, 0u);
+            BOOST_TEST_NE(aw_addr, 0u);
+            BOOST_TEST_EQ(stream_addr % 64u, 0u);
+            BOOST_TEST_EQ(aw_addr % 64u, 0u);
+        }
+        stream_addr = 0;
+        aw_addr = 0;
+        {
+            overaligned_read_stream rs{&stream_addr, &aw_addr};
+            any_read_stream ars(&rs);
+            char buf[4] = {};
+            auto aw = ars.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(aw.await_ready());
+            auto [ec, n] = aw.await_resume();
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 4u);
+            BOOST_TEST_EQ(aw_addr % 64u, 0u);
+        }
+    }
+
+    void
+    testConsecutiveAwaitReadyEndsPrevious()
+    {
+        int destroyed = 0;
+        pending_read_stream ps{&destroyed};
+        any_read_stream ars(&ps);
+        char buf[1] = {};
+        auto aw1 = ars.read_some(mutable_buffer(buf, 1));
+        BOOST_TEST(!aw1.await_ready());
+        BOOST_TEST_EQ(destroyed, 0);
+
+        auto aw2 = ars.read_some(mutable_buffer(buf, 1));
+        BOOST_TEST(!aw2.await_ready());
+        BOOST_TEST_EQ(destroyed, 1);
+    }
+
+    void
+    testRebind()
+    {
+        test::fuse f1;
+        test::fuse f2;
+        test::read_stream rs1(f1);
+        test::read_stream rs2(f2);
+        rs1.provide("one");
+        rs2.provide("two");
+
+        rebindable_read_stream s(&rs1);
+        s.rebind(rs2);
+
+        test::run_blocking()([&]() -> task<> {
+            char buf[8] = {};
+            auto [ec, n] = co_await s.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(std::string_view(buf, n), "two");
+        }());
+    }
+
+    void
     run()
     {
         testOwningStreamEndsWithReadParked(false);
         testOwningStreamEndsWithReadParked(true);
+        testOveralignedStreamAndAwaitable();
+        testConsecutiveAwaitReadyEndsPrevious();
+        testRebind();
         testConstruct();
         testMove();
         testReadSome();

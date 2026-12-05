@@ -34,8 +34,51 @@ namespace boost {
 namespace capy {
 
 static_assert(WriteStream<any_write_stream>);
+static_assert(sizeof(any_write_stream) == 4 * sizeof(void*));
+static_assert(sizeof(decltype(
+    std::declval<any_write_stream&>().write_some(const_buffer{}))) ==
+    4 * sizeof(void*));
 
 namespace {
+
+struct alignas(64) overaligned_write_awaitable
+{
+    std::uintptr_t* addr_ = nullptr;
+    bool await_ready() noexcept
+    {
+        if(addr_)
+            *addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return true;
+    }
+    std::coroutine_handle<> await_suspend(
+        std::coroutine_handle<>, await_context const*) noexcept
+    {
+        return std::noop_coroutine();
+    }
+    results<std::size_t> await_resume() noexcept
+    {
+        return {std::error_code(), 4};
+    }
+};
+
+struct alignas(64) overaligned_write_stream
+{
+    std::uintptr_t* stream_addr_ = nullptr;
+    std::uintptr_t* awaitable_addr_ = nullptr;
+
+    overaligned_write_awaitable write_some(ConstBufferSequence auto)
+    {
+        if(stream_addr_)
+            *stream_addr_ = reinterpret_cast<std::uintptr_t>(this);
+        return overaligned_write_awaitable{awaitable_addr_};
+    }
+};
+
+struct rebindable_write_stream : any_write_stream
+{
+    using any_write_stream::any_write_stream;
+    using any_write_stream::rebind;
+};
 
 struct pending_write_awaitable
 {
@@ -655,8 +698,82 @@ public:
     }
 
     void
+    testOveralignedStreamAndAwaitable()
+    {
+        std::uintptr_t stream_addr = 0;
+        std::uintptr_t aw_addr = 0;
+        {
+            any_write_stream aws(
+                overaligned_write_stream{&stream_addr, &aw_addr});
+            char const buf[4] = {'a', 'b', 'c', 'd'};
+            auto aw = aws.write_some(const_buffer(buf, sizeof(buf)));
+            BOOST_TEST(aw.await_ready());
+            auto [ec, n] = aw.await_resume();
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 4u);
+            BOOST_TEST_NE(stream_addr, 0u);
+            BOOST_TEST_NE(aw_addr, 0u);
+            BOOST_TEST_EQ(stream_addr % 64u, 0u);
+            BOOST_TEST_EQ(aw_addr % 64u, 0u);
+        }
+        stream_addr = 0;
+        aw_addr = 0;
+        {
+            overaligned_write_stream ws{&stream_addr, &aw_addr};
+            any_write_stream aws(&ws);
+            char const buf[4] = {'a', 'b', 'c', 'd'};
+            auto aw = aws.write_some(const_buffer(buf, sizeof(buf)));
+            BOOST_TEST(aw.await_ready());
+            auto [ec, n] = aw.await_resume();
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 4u);
+            BOOST_TEST_EQ(aw_addr % 64u, 0u);
+        }
+    }
+
+    void
+    testConsecutiveAwaitReadyEndsPrevious()
+    {
+        int destroyed = 0;
+        pending_write_stream ps{&destroyed};
+        any_write_stream aws(&ps);
+        char const buf[1] = {'x'};
+        auto aw1 = aws.write_some(const_buffer(buf, 1));
+        BOOST_TEST(!aw1.await_ready());
+        BOOST_TEST_EQ(destroyed, 0);
+
+        auto aw2 = aws.write_some(const_buffer(buf, 1));
+        BOOST_TEST(!aw2.await_ready());
+        BOOST_TEST_EQ(destroyed, 1);
+    }
+
+    void
+    testRebind()
+    {
+        test::fuse f1;
+        test::fuse f2;
+        test::write_stream ws1(f1);
+        test::write_stream ws2(f2);
+
+        rebindable_write_stream s(&ws1);
+        s.rebind(ws2);
+
+        test::run_blocking()([&]() -> task<> {
+            char const buf[] = "rebound";
+            auto [ec, n] = co_await s.write_some(const_buffer(buf, 7));
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 7u);
+            BOOST_TEST_EQ(ws1.data(), "");
+            BOOST_TEST_EQ(ws2.data(), "rebound");
+        }());
+    }
+
+    void
     run()
     {
+        testOveralignedStreamAndAwaitable();
+        testConsecutiveAwaitReadyEndsPrevious();
+        testRebind();
         testConstruct();
         testMove();
         testWriteSome();
