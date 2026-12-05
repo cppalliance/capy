@@ -82,6 +82,39 @@ struct parking_stream
 };
 static_assert(WriteStream<parking_stream>);
 
+// A stream whose synchronous write_some reports a configured result.
+struct immediate_result_stream
+{
+    std::error_code ec;
+    std::size_t n;
+
+    struct write_awaitable
+    {
+        std::error_code ec;
+        std::size_t n;
+
+        bool await_ready() const noexcept { return true; }
+
+        void await_suspend(
+            std::coroutine_handle<>,
+            await_context const*) const noexcept
+        {
+        }
+
+        results<std::size_t> await_resume() const noexcept
+        {
+            return {ec, n};
+        }
+    };
+
+    template<ConstBufferSequence CB>
+    write_awaitable write_some(CB const&)
+    {
+        return {ec, n};
+    }
+};
+static_assert(WriteStream<immediate_result_stream>);
+
 // A stream whose write_some returns a plain aggregate (no std::get).
 struct agg_write_result
 {
@@ -551,8 +584,47 @@ public:
     }
 
     void
+    testImmediatePartialError()
+    {
+        // Partial write with error on the ready fast path must count
+        // the bytes reported by the failing call.
+        {
+            immediate_result_stream ws{
+                std::make_error_code(std::errc::broken_pipe), 3};
+            write_now wn(ws);
+
+            results<std::size_t> out{};
+            auto coro = [&]() -> task<> {
+                std::string_view sv("hello");
+                out = co_await wn(make_buffer(sv));
+            };
+            test::run_blocking()(coro());
+            BOOST_TEST(std::get<0>(out) == std::errc::broken_pipe);
+            BOOST_TEST_EQ(std::get<1>(out), 3u);
+        }
+
+        // Contingency accompanying the final bytes is treated as
+        // success, matching capy::write.
+        {
+            immediate_result_stream ws{
+                std::make_error_code(std::errc::broken_pipe), 5};
+            write_now wn(ws);
+
+            results<std::size_t> out{};
+            auto coro = [&]() -> task<> {
+                std::string_view sv("hello");
+                out = co_await wn(make_buffer(sv));
+            };
+            test::run_blocking()(coro());
+            BOOST_TEST(!std::get<0>(out));
+            BOOST_TEST_EQ(std::get<1>(out), 5u);
+        }
+    }
+
+    void
     run()
     {
+        testImmediatePartialError();
         testAggregateResult();
         testAwaitSuspendThrows();
         testTeardownOfParkedWriteDestroysChainOnce();
