@@ -332,7 +332,9 @@ public:
         is cached and reused across calls.
 
         On success, `n` equals `buffer_size(buffers)`. On error, `n`
-        counts the bytes written before the error. Compare error
+        counts the bytes written before the error. A contingency that
+        accompanies the write which transfers the final bytes is not
+        reported: a completed transfer is a success. Compare error
         codes to conditions:
         @li `cond::canceled`: the operation was cancelled.
         @li `std::errc::broken_pipe`: the peer closed the connection.
@@ -344,9 +346,7 @@ public:
         @throws Any exception thrown by the stream's `write_some`.
 
         @note With `BOOST_CAPY_WRITE_NOW_WORKAROUND` (the default on GCC)
-        the caller always suspends. See the class documentation. When the
-        workaround is off and a `write_some` fails without suspending,
-        `n` excludes any bytes that failing call reported.
+        the caller always suspends. See the class documentation.
 
         @par Example
 
@@ -390,7 +390,7 @@ public:
                 co_await stream_.write_some(cb.data());
             cb.consume(n);
             total_written += n;
-            if(ec)
+            if(ec && total_written < total_size)
                 co_return results<std::size_t>{
                     ec, total_written};
         }
@@ -415,11 +415,11 @@ public:
             if(!inner.await_ready())
                 break;
             auto [ec, n] = inner.await_resume();
-            if(ec)
-                co_return results<std::size_t>{
-                    ec, total_written};
             cb.consume(n);
             total_written += n;
+            if(ec && total_written < total_size)
+                co_return results<std::size_t>{
+                    ec, total_written};
         }
 
         if(total_written >= total_size)
@@ -434,7 +434,7 @@ public:
                 co_await stream_.write_some(cb.data());
             cb.consume(n);
             total_written += n;
-            if(ec)
+            if(ec && total_written < total_size)
                 co_return results<std::size_t>{
                     ec, total_written};
         }
