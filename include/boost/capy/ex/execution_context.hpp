@@ -14,7 +14,6 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/frame_memory_resource.hpp>
 #include <boost/capy/detail/type_id.hpp>
-#include <boost/capy/concept/executor.hpp>
 #include <concepts>
 #include <memory>
 #include <memory_resource>
@@ -455,6 +454,18 @@ public:
         return nullptr;
     }
 
+    /** Check whether `shutdown()` has been called on this context.
+
+        Returns `true` once @ref shutdown has been invoked, and `false`
+        before then.
+
+        @return `true` if the context has entered shutdown; otherwise `false`.
+    */
+    bool is_shutdown() const noexcept
+    {
+        return shutdown_;
+    }
+
 protected:
     /** Shut down all services.
 
@@ -566,5 +577,7 @@ execution_context( Derived* ) noexcept
 
 } // namespace capy
 } // namespace boost
+
+#include <boost/capy/concept/executor.hpp>
 
 #endif
