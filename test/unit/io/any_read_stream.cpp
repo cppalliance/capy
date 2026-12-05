@@ -43,6 +43,8 @@ static_assert(sizeof(decltype(
 
 namespace {
 
+BOOST_CAPY_MSVC_WARNING_PUSH
+BOOST_CAPY_MSVC_WARNING_DISABLE(4324) // padded due to alignas
 struct alignas(64) overaligned_read_awaitable
 {
     std::uintptr_t* addr_ = nullptr;
@@ -75,6 +77,7 @@ struct alignas(64) overaligned_read_stream
         return overaligned_read_awaitable{awaitable_addr_};
     }
 };
+BOOST_CAPY_MSVC_WARNING_POP
 
 struct rebindable_read_stream : any_read_stream
 {

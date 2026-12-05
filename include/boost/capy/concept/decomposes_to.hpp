@@ -68,7 +68,7 @@ concept is_decomposable_4 =
 template <is_decomposable_1 T>
 auto decomposed_types(T&& t)
 {
-    auto&& [v0] = std::forward<T>(t);
+    [[maybe_unused]] auto&& [v0] = std::forward<T>(t);
     return std::type_identity<std::tuple<
         std::decay_t<decltype(v0)>>>{};
 }
@@ -76,7 +76,7 @@ auto decomposed_types(T&& t)
 template <is_decomposable_2 T>
 auto decomposed_types(T&& t)
 {
-    auto&& [v0, v1] = std::forward<T>(t);
+    [[maybe_unused]] auto&& [v0, v1] = std::forward<T>(t);
     return std::type_identity<std::tuple<
         std::decay_t<decltype(v0)>,
         std::decay_t<decltype(v1)>>>{};
@@ -85,7 +85,7 @@ auto decomposed_types(T&& t)
 template <is_decomposable_3 T>
 auto decomposed_types(T&& t)
 {
-    auto&& [v0, v1, v2] = std::forward<T>(t);
+    [[maybe_unused]] auto&& [v0, v1, v2] = std::forward<T>(t);
     return std::type_identity<std::tuple<
         std::decay_t<decltype(v0)>,
         std::decay_t<decltype(v1)>,
@@ -95,7 +95,7 @@ auto decomposed_types(T&& t)
 template <is_decomposable_4 T>
 auto decomposed_types(T&& t)
 {
-    auto&& [v0, v1, v2, v3] = std::forward<T>(t);
+    [[maybe_unused]] auto&& [v0, v1, v2, v3] = std::forward<T>(t);
     return std::type_identity<std::tuple<
         std::decay_t<decltype(v0)>,
         std::decay_t<decltype(v1)>,
