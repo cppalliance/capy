@@ -52,7 +52,7 @@ concept AwaitSuspendResult =
 
     A type satisfies `ContextAwaitable` when the following hold:
 
-    @li `A` is move-constructible.
+    @li `A` is a move-constructible object type.
     @li `a.await_ready()` returns exactly `bool`.
     @li `a.await_suspend(h, env)` returns a type satisfying
         @ref AwaitSuspendResult.
@@ -154,7 +154,9 @@ concept AwaitSuspendResult =
     @see @ref AwaitSuspendResult, @ref ContextRunnable, @ref await_context, @ref executor_ref
 */
 template<typename A>
-concept ContextAwaitable = std::move_constructible<A> &&
+concept ContextAwaitable =
+    std::is_object_v<A> &&
+    std::move_constructible<A> &&
     requires(
         A a,
         std::coroutine_handle<> h,
@@ -179,7 +181,8 @@ using awaitable_result_t = decltype(std::declval<std::decay_t<A>&>().await_resum
 /** Requires a sized input range whose value type satisfies `ContextAwaitable`.
 
     A range satisfies `ContextAwaitableRange` if it is a sized input range
-    whose value type satisfies @ref ContextAwaitable.
+    whose value type satisfies @ref ContextAwaitable and can be constructed
+    from the range's rvalue reference type.
 
     @tparam R The range type.
 */
@@ -187,7 +190,10 @@ template<typename R>
 concept ContextAwaitableRange =
     std::ranges::input_range<R> &&
     std::ranges::sized_range<R> &&
-    ContextAwaitable<std::ranges::range_value_t<R>>;
+    ContextAwaitable<std::ranges::range_value_t<R>> &&
+    std::constructible_from<
+        std::ranges::range_value_t<R>,
+        std::ranges::range_rvalue_reference_t<R>>;
 
 } // namespace capy
 } // namespace boost
