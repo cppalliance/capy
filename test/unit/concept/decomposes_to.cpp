@@ -15,6 +15,8 @@
 #include <array>
 #include <coroutine>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -267,6 +269,71 @@ static_assert(!AwaitableDecomposesTo<
 // AwaitableDecomposesTo with operator co_await
 static_assert(AwaitableDecomposesTo<
     mock_with_co_await_op,
+    std::error_code, std::size_t>);
+
+// Move-only types
+struct move_only_agg
+{
+    std::error_code ec;
+    std::unique_ptr<int> p;
+};
+
+static_assert(DecomposesTo<
+    std::tuple<std::error_code, std::unique_ptr<int>>,
+    std::error_code, std::unique_ptr<int>>);
+static_assert(DecomposesTo<
+    move_only_agg,
+    std::error_code, std::unique_ptr<int>>);
+
+// std::reference_wrapper is preserved rather than unwrapped
+static_assert(DecomposesTo<
+    std::tuple<std::reference_wrapper<int>>,
+    std::reference_wrapper<int>>);
+
+// Non-movable awaitable
+struct mock_non_movable_awaitable
+{
+    mock_non_movable_awaitable() = default;
+    mock_non_movable_awaitable(mock_non_movable_awaitable const&) = delete;
+    mock_non_movable_awaitable(mock_non_movable_awaitable&&) = delete;
+
+    bool await_ready() const noexcept { return true; }
+    void await_suspend(std::coroutine_handle<>) const noexcept {}
+    std::pair<std::error_code, std::size_t> await_resume() const noexcept
+    {
+        return {};
+    }
+};
+
+// Awaitable whose operator co_await returns an lvalue ref to a non-copyable awaiter
+struct mock_ref_co_await
+{
+    mock_non_movable_awaitable aw;
+    mock_non_movable_awaitable& operator co_await() noexcept
+    {
+        return aw;
+    }
+};
+
+// Awaitable with lvalue-qualified await_resume
+struct mock_lvalue_resume_awaitable
+{
+    bool await_ready() const noexcept { return true; }
+    void await_suspend(std::coroutine_handle<>) const noexcept {}
+    std::pair<std::error_code, std::size_t> await_resume() & noexcept
+    {
+        return {};
+    }
+};
+
+static_assert(AwaitableDecomposesTo<
+    mock_non_movable_awaitable,
+    std::error_code, std::size_t>);
+static_assert(AwaitableDecomposesTo<
+    mock_ref_co_await,
+    std::error_code, std::size_t>);
+static_assert(AwaitableDecomposesTo<
+    mock_lvalue_resume_awaitable,
     std::error_code, std::size_t>);
 
 // uncomment this to see what diagnostics look like
