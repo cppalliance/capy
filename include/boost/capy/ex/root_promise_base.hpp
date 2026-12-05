@@ -17,6 +17,7 @@
 #include <boost/capy/ex/executor_ref.hpp>
 
 #include <coroutine>
+#include <functional>
 #include <memory_resource>
 #include <optional>
 #include <stop_token>
@@ -59,6 +60,17 @@ struct root_awaiter
             }
             inner_.await_resume();
             return true;
+        }
+        else if constexpr (std::is_reference_v<R>)
+        {
+            using Ref = std::reference_wrapper<std::remove_reference_t<R>>;
+            if(unwinding)
+            {
+                set_current_frame_allocator(
+                    p_->environment()->frame_allocator);
+                return std::optional<Ref>();
+            }
+            return std::optional<Ref>(inner_.await_resume());
         }
         else
         {

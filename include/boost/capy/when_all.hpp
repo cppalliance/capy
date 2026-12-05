@@ -337,6 +337,13 @@ struct when_all_runner
                     a_.await_resume();
                     return true;
                 }
+                else if constexpr (std::is_reference_v<R>)
+                {
+                    using Ref = std::reference_wrapper<std::remove_reference_t<R>>;
+                    if(unwinding)
+                        return std::optional<Ref>();
+                    return std::optional<Ref>(a_.await_resume());
+                }
                 else
                 {
                     if(unwinding)

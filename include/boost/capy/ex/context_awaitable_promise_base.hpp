@@ -133,7 +133,7 @@ public:
     {
         if(!h)
             return;
-        auto& p = h.promise();
+        context_awaitable_promise_base& p = h.promise();
         if(p.lent_ && !h.done())
         {
             if(!p.env_ || !p.env_->is_unwinding())
