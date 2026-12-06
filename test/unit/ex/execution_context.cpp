@@ -584,8 +584,17 @@ struct execution_context_test
     }
 
     void
+    testSetFrameAllocatorNullptr()
+    {
+        test_io_context ctx;
+        ctx.set_frame_allocator(nullptr);
+        BOOST_TEST_EQ(ctx.get_frame_allocator(), nullptr);
+    }
+
+    void
     run()
     {
+        testSetFrameAllocatorNullptr();
         testShutdownRacesUseService();
         testServiceAfterShutdownStartsShutDown();
         testServiceCreatedDuringDestroy();
