@@ -310,8 +310,7 @@ private:
 
     The result holds its own copy of `bs`, moved from it when `bs` is
     an rvalue. The memory `bs` refers to must outlive the result.
-    The sequence type must be copy constructible, or move constructible
-    when `bs` is an rvalue.
+    The sequence type must be copy constructible.
 
     @throws Any exception thrown by copying or moving `bs`.
 
@@ -346,11 +345,9 @@ to_asio(BS&& bs)
 
     The result holds its own copy of `bs`, moved from it when `bs` is
     an rvalue. The memory `bs` refers to must outlive the result.
-    The sequence type must be copy constructible, or move constructible
-    when `bs` is an rvalue.
+    The sequence type must be copy constructible.
 
-    @pre `bs` is an asio buffer or a range of asio buffers. A range of
-    capy buffers is not rejected, but yields asio buffers instead.
+    @pre `bs` is an asio buffer or a range of asio buffers.
 
     @throws Any exception thrown by copying or moving `bs`.
 

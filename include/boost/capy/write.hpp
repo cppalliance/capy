@@ -83,9 +83,9 @@ namespace capy {
     @param stream The stream to write to. If the lifetime of `stream` ends
     before the coroutine finishes, the behavior is undefined.
 
-    @param buffers The buffer sequence to write. If the lifetime of the
-    buffer sequence represented by `buffers` ends before the coroutine
-    finishes, the behavior is undefined.
+    @param buffers The buffer sequence to write. Taken by value; the
+    underlying memory regions referenced by `buffers` must remain valid
+    until the coroutine finishes.
 
     @return A task yielding `results<std::size_t>` whose second element
     is the number of bytes written.

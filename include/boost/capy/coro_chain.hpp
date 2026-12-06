@@ -59,10 +59,10 @@ class executor_ref;
 #define BOOST_CAPY_CORO_ABI
 #endif
 
-/** Synthetic coroutine frame prefix for callback handles and work nodes.
+/** Provides a synthetic coroutine frame prefix for callback handles and work nodes.
 
     The two function pointers match the C++20 coroutine frame layout
-    used by MSVC, GCC, and Clang so @ref handle produces a
+    used by MSVC, GCC, and Clang. Calling @ref handle produces a
     `std::coroutine_handle<>` whose `.resume()` and `.destroy()`
     invoke `resume(this)` and `destroy(this)`.
 
@@ -91,17 +91,16 @@ struct frame_cb
     }
 };
 
-/** Intrusive base node for objects placed into a `work_queue`.
+/** Serves as the intrusive base node for objects placed into a `work_queue`.
 
     Derive custom operations, sentinels, or callback nodes from
     `work_node` to enqueue them alongside @ref coro_chain instances
     in a @ref work_queue.
 
     When owned by a @ref work_item or @ref work_queue, both `resume`
-    and `destroy` must be non-null (unless the node is only popped raw),
-    `destroy` must not throw, and the node must have no other owner or
-    active queue link when enqueued. Sentinels needing no cleanup may
-    install a no-op `destroy` hook.
+    and `destroy` must be non-null. `destroy` must not throw. The node
+    must have no other owner or active queue link when enqueued.
+    Sentinels needing no cleanup may install a no-op `destroy` hook.
 
     @see @ref frame_cb, @ref work_item, @ref work_queue, @ref chain_state
 */
@@ -116,11 +115,10 @@ struct work_node : frame_cb
     A `coro_chain` represents unique ownership of a suspended coroutine
     chain obtained from `await_context::park(h)`. Moving transfers
     ownership; calling @ref resume, `operator()`, @ref post,
-    @ref dispatch, or @ref release_handle consumes ownership. If a
-    non-empty `coro_chain` is destroyed or @ref reset without being
-    resumed, it automatically unwinds the coroutine chain from its root
-    frame so local destructors run innermost-first (`c`, then `b`,
-    then `a`).
+    @ref dispatch, or @ref release_handle consumes ownership. Destroying
+    or resetting a non-empty `coro_chain` unwinds the coroutine chain
+    from its root frame so local destructors run innermost-first (`c`,
+    then `b`, then `a`).
 
     @par Thread Safety
     Distinct objects: Safe.
@@ -783,7 +781,7 @@ public:
 
     /** Bind the state to its root and immediately park a leaf handle.
 
-        Avoids writing `leaf_` twice when launching a root with an initial
+        Avoids writing `leaf_` twice when starting a root with an initial
         child coroutine.
 
         @param root The root coroutine handle that owns the segment.

@@ -78,9 +78,9 @@ namespace capy {
     @param stream The stream to read from. If the lifetime of `stream` ends
     before the coroutine finishes, the behavior is undefined.
 
-    @param buffers The buffer sequence to fill. If the lifetime of the
-    buffer sequence represented by `buffers` ends before the coroutine
-    finishes, the behavior is undefined.
+    @param buffers The buffer sequence to fill. Taken by value; the
+    underlying memory regions referenced by `buffers` must remain valid
+    until the coroutine finishes.
 
     @return A task yielding `results<std::size_t>` whose second element
     is the number of bytes read.

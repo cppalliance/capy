@@ -343,8 +343,8 @@ private:
 
         Phase 1 delivers injected failures as error codes; phase 2 as
         exceptions. Shared by the two coroutine `armed` overloads: each
-        supplies a nullary `do_iter` that runs one iteration — via
-        @ref run_blocking, or via a caller-supplied runner — so the round
+        supplies a nullary `do_iter` that runs one iteration - via
+        @ref run_blocking, or via a caller-supplied runner - so the round
         sequence and failure handling stay identical across them.
     */
     template<class DoIter>

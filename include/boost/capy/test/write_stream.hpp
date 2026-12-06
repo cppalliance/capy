@@ -152,8 +152,7 @@ public:
         Injected I/O conditions are reported via the `error_code`
         component of the result. Throws `std::system_error` when the
         attached @ref fuse is in exception mode and reaches its failure
-        point. Throws `std::bad_alloc` if growing the internal buffer
-        fails.
+        point.
 
         @par Cancellation
         If the environment's stop token is requested, the write
@@ -163,8 +162,6 @@ public:
 
         @throws std::system_error When the attached @ref fuse is in
         exception mode and reaches its failure point.
-
-        @throws std::bad_alloc If growing the internal buffer fails.
 
         @param buffers The const buffer sequence containing data to write.
 
