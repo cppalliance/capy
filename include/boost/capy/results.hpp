@@ -64,7 +64,12 @@ struct is_results<std::tuple<std::error_code, Ts...>>
     : std::true_type {};
 
 template<class T>
-inline constexpr bool is_results_v = is_results<T>::value;
+inline constexpr bool is_results_v =
+    is_results<std::remove_cvref_t<T>>::value;
+
+template<class T>
+inline constexpr bool is_void_results_v =
+    std::is_same_v<std::remove_cvref_t<T>, results<>>;
 
 } // namespace detail
 

@@ -1016,11 +1016,11 @@ template<ContextAwaitable... As>
     if(state.core_.first_exception_)
         std::rethrow_exception(state.core_.first_exception_);
 
-    auto r = detail::build_when_all_results<result_type>(
-        detail::extract_results(state));
+    std::error_code ec;
     if(state.has_error_.load(std::memory_order_relaxed))
-        std::get<0>(r) = state.first_error_;
-    co_return r;
+        ec = state.first_error_;
+    co_return detail::build_when_all_results<result_type>(
+        ec, detail::extract_results(state));
 }
 
 } // namespace capy
