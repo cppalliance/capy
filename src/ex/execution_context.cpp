@@ -100,6 +100,7 @@ use_service_impl(factory& f)
 
     if(auto* p = find_impl(f.t0))
     {
+        lock.unlock(); // LCOV_EXCL_LINE concurrent same-type registration race
         delete sp; // LCOV_EXCL_LINE concurrent same-type registration race
         return *p; // LCOV_EXCL_LINE concurrent same-type registration race
     }
@@ -141,6 +142,7 @@ make_service_impl(factory& f)
     std::unique_lock<std::mutex> lock(mutex_);
     if(find_impl(f.t0))
     {
+        lock.unlock(); // LCOV_EXCL_LINE concurrent same-type registration race
         delete p; // LCOV_EXCL_LINE concurrent same-type registration race
         detail::throw_invalid_argument(); // LCOV_EXCL_LINE concurrent same-type registration race
     }
@@ -150,6 +152,7 @@ make_service_impl(factory& f)
     {
         if(find_impl(f.t1))
         {
+            lock.unlock();
             delete p;
             detail::throw_invalid_argument();
         }
