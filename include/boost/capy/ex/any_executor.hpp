@@ -12,6 +12,7 @@
 #define BOOST_CAPY_ANY_EXECUTOR_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/concept/executor.hpp>
 #include <boost/capy/coro_chain.hpp>
 #include <boost/capy/detail/type_id.hpp>
 #include <concepts>
@@ -211,6 +212,7 @@ public:
         requires (
             !std::same_as<std::decay_t<Ex>, any_executor> &&
             !detail::is_strand_type<std::decay_t<Ex>>::value &&
+            Executor<std::decay_t<Ex>> &&
             std::copy_constructible<std::decay_t<Ex>>)
     any_executor(Ex&& ex)
         : p_(std::make_shared<impl<std::decay_t<Ex>>>(std::forward<Ex>(ex)))
