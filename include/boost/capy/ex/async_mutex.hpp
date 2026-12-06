@@ -13,7 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/intrusive.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>

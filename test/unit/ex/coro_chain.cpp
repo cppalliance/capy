@@ -7,15 +7,25 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-// Test that header file is self-contained.
-#include <boost/capy/coro_chain.hpp>
+// Test that header files are self-contained.
+#include <boost/capy/ex/work.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
 
+#include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/strand.hpp>
+#include <boost/capy/ex/thread_pool.hpp>
 
+#include <atomic>
 #include <coroutine>
+#include <latch>
 #include <memory_resource>
+#include <queue>
+#include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -29,9 +39,10 @@ namespace {
 static_assert(sizeof(frame_cb) == 2 * sizeof(void*));
 static_assert(sizeof(work_node) == 3 * sizeof(void*));
 static_assert(sizeof(coro_chain) == sizeof(void*));
-static_assert(sizeof(chain_queue) == 2 * sizeof(void*));
 static_assert(sizeof(work_item) == sizeof(void*));
 static_assert(sizeof(work_queue) == 2 * sizeof(void*));
+static_assert(std::is_base_of_v<work_item, coro_chain>);
+static_assert(std::is_base_of_v<work_node, chain_state>);
 static_assert(!std::is_copy_constructible_v<coro_chain>);
 static_assert(!std::is_copy_assignable_v<coro_chain>);
 static_assert(std::is_nothrow_move_constructible_v<coro_chain>);
@@ -115,6 +126,62 @@ struct custom_op : work_node
     {
         auto* self = static_cast<custom_op*>(p);
         ++*self->destroyed;
+    }
+};
+
+struct atomic_work_op : work_node
+{
+    std::atomic<int>* ran = nullptr;
+    std::atomic<int>* destroyed = nullptr;
+    std::latch* done = nullptr;
+
+    atomic_work_op(
+        std::atomic<int>& r,
+        std::atomic<int>& d,
+        std::latch* l = nullptr) noexcept
+        : work_node{{&do_resume, &do_destroy}, nullptr}
+        , ran(&r)
+        , destroyed(&d)
+        , done(l)
+    {
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    {
+        auto* self = static_cast<atomic_work_op*>(p);
+        self->ran->fetch_add(1, std::memory_order_relaxed);
+        if(self->done)
+            self->done->count_down();
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    {
+        auto* self = static_cast<atomic_work_op*>(p);
+        self->destroyed->fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+struct blocking_work_op : work_node
+{
+    std::latch* started = nullptr;
+    std::latch* release = nullptr;
+
+    blocking_work_op(std::latch& s, std::latch& r) noexcept
+        : work_node{{&do_resume, &do_destroy}, nullptr}
+        , started(&s)
+        , release(&r)
+    {
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    {
+        auto* self = static_cast<blocking_work_op*>(p);
+        self->started->count_down();
+        self->release->wait();
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb*) noexcept
+    {
     }
 };
 
@@ -217,12 +284,12 @@ struct coro_chain_test
         st3.arm_root();
 
         {
-            chain_queue q1;
+            work_queue q1;
             BOOST_TEST(q1.empty());
             q1.push(coro_chain::from_address(&st1));
             BOOST_TEST(!q1.empty());
 
-            chain_queue q2;
+            work_queue q2;
             q2.push(coro_chain::from_address(&st2));
             q2.push(coro_chain::from_address(&st3));
 
@@ -365,14 +432,11 @@ struct coro_chain_test
     {
         struct reentrant_ctx : execution_context
         {
-            chain_queue cq;
             work_queue wq;
-            bool use_wq = false;
             reentrant_ctx() : execution_context(this) {}
             ~reentrant_ctx()
             {
                 shutdown();
-                cq.clear();
                 wq.clear();
                 destroy();
             }
@@ -390,40 +454,15 @@ struct coro_chain_test
                 post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const
+            void post(work_item&& w) const
             {
-                if(ctx->use_wq)
-                    ctx->wq.push(std::move(c));
-                else
-                    ctx->cq.push(std::move(c));
+                ctx->wq.push(std::move(w));
             }
         };
-
-        // chain_queue::operator=
-        {
-            reentrant_ctx ctx;
-            reentrant_ex ex{&ctx};
-            int r = 0, d = 0;
-            auto sc = make_step(r, d);
-            chain_state st;
-            st.bind(sc.h, ex);
-            st.arm_root();
-            ctx.cq.push(coro_chain::from_address(&st));
-
-            chain_queue empty_q;
-            ctx.cq = std::move(empty_q);
-            // Abandoning st posted the unwind chain back into ctx.cq;
-            // operator= must not overwrite it with empty_q.
-            BOOST_TEST(!ctx.cq.empty());
-            BOOST_TEST_EQ(d, 0);
-            ctx.cq.clear();
-            BOOST_TEST_EQ(d, 1);
-        }
 
         // work_queue::operator=
         {
             reentrant_ctx ctx;
-            ctx.use_wq = true;
             reentrant_ex ex{&ctx};
             int r = 0, d = 0;
             auto sc = make_step(r, d);
@@ -434,10 +473,161 @@ struct coro_chain_test
 
             work_queue empty_q;
             ctx.wq = std::move(empty_q);
+            // Abandoning st posted the unwind chain back into ctx.wq;
+            // operator= must not overwrite it with empty_q.
             BOOST_TEST(!ctx.wq.empty());
             BOOST_TEST_EQ(d, 0);
             ctx.wq.clear();
             BOOST_TEST_EQ(d, 1);
+        }
+    }
+
+    void testPostCustomWorkItemToExecutors()
+    {
+        thread_pool pool(1);
+        auto pool_ex = pool.get_executor();
+        strand<thread_pool::executor_type> st_ex(pool_ex);
+        executor_ref ref_ex(pool_ex);
+        any_executor any_ex(pool_ex);
+
+        std::atomic<int> ran{0};
+        std::atomic<int> destroyed{0};
+        std::latch done(4);
+
+        atomic_work_op op_pool{ran, destroyed, &done};
+        atomic_work_op op_strand{ran, destroyed, &done};
+        atomic_work_op op_ref{ran, destroyed, &done};
+        atomic_work_op op_any{ran, destroyed, &done};
+
+        pool_ex.post(work_item{&op_pool});
+        st_ex.post(work_item{&op_strand});
+        ref_ex.post(work_item{&op_ref});
+        any_ex.post(work_item{&op_any});
+
+        done.wait();
+        pool.join();
+
+        BOOST_TEST_EQ(ran.load(), 4);
+        BOOST_TEST_EQ(destroyed.load(), 0);
+    }
+
+    void testPostThrowingPreservesCoroChain()
+    {
+        struct throwing_ex
+        {
+            bool operator==(throwing_ex const&) const noexcept { return true; }
+            test_io_context& context() const noexcept
+            {
+                return default_test_io_context();
+            }
+            void on_work_started() const noexcept {}
+            void on_work_finished() const noexcept {}
+            std::coroutine_handle<> dispatch(coro_chain&&) const
+            {
+                throw std::runtime_error("dispatch failed");
+            }
+            void post(work_item&&) const
+            {
+                throw std::runtime_error("post failed");
+            }
+        };
+
+        static_assert(Executor<throwing_ex>);
+
+        throwing_ex ex;
+        executor_ref ref_ex(ex);
+        any_executor any_ex(ex);
+
+        int r = 0, d = 0;
+        auto sc = make_step(r, d);
+        chain_state st;
+        st.bind(sc.h, ref_ex);
+        st.arm_root();
+        coro_chain c = coro_chain::from_address(&st);
+
+        BOOST_TEST_THROWS(ex.post(std::move(c)), std::runtime_error);
+        BOOST_TEST(static_cast<bool>(c));
+        BOOST_TEST(!st.abandoned());
+        BOOST_TEST_EQ(d, 0);
+
+        BOOST_TEST_THROWS(ref_ex.post(std::move(c)), std::runtime_error);
+        BOOST_TEST(static_cast<bool>(c));
+        BOOST_TEST(!st.abandoned());
+        BOOST_TEST_EQ(d, 0);
+
+        BOOST_TEST_THROWS(any_ex.post(std::move(c)), std::runtime_error);
+        BOOST_TEST(static_cast<bool>(c));
+        BOOST_TEST(!st.abandoned());
+        BOOST_TEST_EQ(d, 0);
+
+        BOOST_TEST_THROWS(c.post(), std::runtime_error);
+        BOOST_TEST(static_cast<bool>(c));
+        BOOST_TEST(!st.abandoned());
+        BOOST_TEST_EQ(d, 0);
+
+        auto h = c.release_handle();
+        BOOST_TEST(!c);
+        BOOST_TEST(h == sc.h);
+        h.destroy();
+        BOOST_TEST_EQ(d, 1);
+    }
+
+    void testShutdownCleanupForCustomWorkItems()
+    {
+        // 1. thread_pool shutdown destroys queued non-coroutine work_items
+        {
+            std::atomic<int> ran{0};
+            std::atomic<int> destroyed{0};
+            std::latch started(1);
+            std::latch release(1);
+
+            blocking_work_op blocker{started, release};
+            atomic_work_op op1{ran, destroyed};
+            atomic_work_op op2{ran, destroyed};
+
+            {
+                thread_pool pool(1);
+                auto ex = pool.get_executor();
+
+                ex.post(work_item{&blocker});
+                started.wait();
+
+                ex.post(work_item{&op1});
+                ex.post(work_item{&op2});
+
+                pool.stop();
+                release.count_down();
+            }
+
+            BOOST_TEST_EQ(ran.load(), 0);
+            BOOST_TEST_EQ(destroyed.load(), 2);
+        }
+
+        // 2. strand shutdown destroys queued non-coroutine work_items
+        {
+            std::atomic<int> ran{0};
+            std::atomic<int> destroyed{0};
+            atomic_work_op op1{ran, destroyed};
+            atomic_work_op op2{ran, destroyed};
+
+            std::queue<work_item> q;
+            closable_test_context ctx;
+            queuing_executor qe(q);
+            qe.ctx_ = &ctx;
+            strand<queuing_executor> s(qe);
+
+            s.post(work_item{&op1});
+            s.post(work_item{&op2});
+
+            ctx.shutdown();
+            while(!q.empty())
+            {
+                q.front().reset();
+                q.pop();
+            }
+
+            BOOST_TEST_EQ(ran.load(), 0);
+            BOOST_TEST_EQ(destroyed.load(), 2);
         }
     }
 
@@ -451,6 +641,9 @@ struct coro_chain_test
         testQueueMoveAssignPreservesReentrantPosts();
         testWorkQueueMixedFifoAndRaii();
         testExecutionContextIsShutdown();
+        testPostCustomWorkItemToExecutors();
+        testPostThrowingPreservesCoroChain();
+        testShutdownCleanupForCustomWorkItems();
     }
 };
 

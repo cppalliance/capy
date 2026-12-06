@@ -86,7 +86,7 @@ public:
         return c.release_handle();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& c) const
     {
         c.resume();
     }

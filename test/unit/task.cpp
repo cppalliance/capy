@@ -93,9 +93,9 @@ struct tracking_executor
         return c.release_handle();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        c.resume();
+        w.resume();
     }
 };
 
@@ -1367,7 +1367,7 @@ struct task_test
         lease_resource mr;
         int leaf_down = 0, mid_down = 0, owner_down = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         auto leaf = [](parked* s, destroy_count_t)
             -> task<void>
@@ -1404,7 +1404,7 @@ struct task_test
         lease_resource mr;
         int leaf_down = 0, root_down = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         auto leaf = [](parked* s, destroy_count_t)
             -> task<void>
@@ -1477,7 +1477,7 @@ struct task_test
                 note local(log, "root local");
                 co_await mid(note(log, "mid param"));
             };
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             queuing_executor ex(q);
             run_async(ex,
                 [n = note(log, "handler")] { BOOST_TEST(false); },
@@ -1503,7 +1503,7 @@ struct task_test
         int down = 0;
         parked slot;
         {
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             queuing_executor ex(q);
             run_async(ex, counting_allocator<std::byte>(st))(
                 nest_chain(depth, &slot, &down, destroy_count_t(down)));
@@ -1558,7 +1558,7 @@ struct task_test
     void testDestroyAwaitedChildThroughRun()
     {
         int child_down = 0, parent_down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         {
             int dispatch_count = 0;
             test_executor ex(dispatch_count);

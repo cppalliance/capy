@@ -161,7 +161,7 @@ struct counting_executor
     void on_work_started() const noexcept { ++ctx_->work; }
     void on_work_finished() const noexcept { --ctx_->work; }
     std::coroutine_handle<> dispatch(coro_chain&& c) const { return c.release_handle(); }
-    void post(coro_chain&&) const { }
+    void post(work_item&&) const { }
 };
 
 static_assert(Executor<counting_executor>);

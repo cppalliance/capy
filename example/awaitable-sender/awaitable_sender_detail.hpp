@@ -11,7 +11,7 @@
 #define BOOST_CAPY_EXAMPLE_AWAITABLE_SENDER_DETAIL_HPP
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
@@ -268,9 +268,9 @@ class scheduler_executor
             std::declval<resume_receiver>()));
 
         op_t op_;
-        coro_chain c_;
+        work_item c_;
 
-        holder(Sched s, coro_chain&& c)
+        holder(Sched s, work_item&& c)
             : op_(ex::connect(
                 ex::schedule(std::move(s)),
                 resume_receiver{this}))
@@ -302,7 +302,7 @@ public:
         return sched_ == other.sched_;
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& c) const
     {
         // the holder frees itself from the receiver on completion
         auto* p = new holder(sched_, std::move(c));

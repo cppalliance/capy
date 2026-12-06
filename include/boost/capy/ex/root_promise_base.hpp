@@ -11,9 +11,9 @@
 #define BOOST_CAPY_EX_ROOT_PROMISE_BASE_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 
 #include <coroutine>
@@ -263,7 +263,7 @@ public:
         std::pmr::memory_resource* alloc = nullptr) noexcept
     {
         env_ = await_context{ex, std::move(st), alloc, &chain_};
-        auto h = this->handle();
+        auto h = to_coroutine_handle(*this);
         chain_.bind(h, env_.executor, alloc);
         return h;
     }

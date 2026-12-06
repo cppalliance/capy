@@ -13,6 +13,7 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/ex/any_executor.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/frame_alloc_mixin.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/run_async.hpp>

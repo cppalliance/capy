@@ -77,7 +77,7 @@ struct async_event_test
     testSingleWaiter()
     {
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         bool resumed = false;
@@ -115,7 +115,7 @@ struct async_event_test
     testMultipleWaiters()
     {
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         int count = 0;
@@ -197,7 +197,7 @@ struct async_event_test
     testSetClearSetSequence()
     {
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         int count = 0;
@@ -257,7 +257,7 @@ struct async_event_test
     testResumeOrder()
     {
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         std::vector<int> order;
@@ -322,7 +322,7 @@ struct async_event_test
     {
         // Stop token cancels a waiting coroutine
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -368,7 +368,7 @@ struct async_event_test
     {
         // Cancel one waiter, set() wakes the rest
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -440,7 +440,7 @@ struct async_event_test
     {
         // Pre-signaled token on contended event
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -507,7 +507,7 @@ struct async_event_test
         // Destroying a coroutine while suspended properly
         // unlinks the awaiter
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         auto t = [](async_event& ev) -> task<void> {
@@ -538,7 +538,7 @@ struct async_event_test
         // set() claims the waiter first, stop callback
         // loses the race -- no double resume
         async_event event;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -774,7 +774,7 @@ struct async_event_test
             auto [r] = co_await e.wait();
             out = r;
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q))(waiter(*ev, ec, destroy_count_t(down)));
         pump(q);
         ev.reset();
@@ -794,7 +794,7 @@ struct async_event_test
         int inner_down = 0, outer_down = 0, server_down = 0;
         int canceled = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         auto inner = [&](async_event& e, destroy_count_t) -> task<void>
         {
@@ -854,7 +854,7 @@ struct async_event_test
     // destroyed frame owned.
     void testSetWhenPostDestroysOwner()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -879,7 +879,7 @@ struct async_event_test
     // The same, with set() called from a destructor inside a teardown.
     void testSetFromTeardownWhenPostDestroysOwner()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -902,7 +902,7 @@ struct async_event_test
             ~set_on_exit() { (*e)->set(); }
         };
         parked slot;
-        std::queue<coro_chain> q2;
+        std::queue<work_item> q2;
         auto notifier = [](async_event** e,
             parked* sl) -> task<void>
         {
@@ -924,7 +924,7 @@ struct async_event_test
     void testStopClaimedWaiterOutlivesEvent()
     {
         auto p = std::make_unique<async_event>();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         std::stop_source ss;
         int down = 0;
         auto waiter = [](async_event& x, destroy_count_t) -> task<void>

@@ -97,7 +97,7 @@ struct run_priority_test
     void
     testForwardCrossing()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);
@@ -142,7 +142,7 @@ struct run_priority_test
     void
     testReturnTripParentWrongFrame()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);
@@ -189,7 +189,7 @@ struct run_priority_test
     void
     testExitStrandOverPriority()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor qe(q);
         test::priority_executor_state state;
         test::priority_executor pe(state, qe);

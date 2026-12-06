@@ -49,7 +49,7 @@ std::queue<std::function<void()>> backend;
 
 class trace_loop : public capy::execution_context
 {
-    std::queue<capy::coro_chain> queue_;
+    capy::work_queue queue_;
 
 public:
     class executor_type;
@@ -62,17 +62,17 @@ public:
     ~trace_loop()
     {
         shutdown();
-        queue_ = {};
+        queue_.clear();
         destroy();
-        queue_ = {};
+        queue_.clear();
     }
 
-    void enqueue(capy::coro_chain&& c)
+    void enqueue(capy::work_item&& w)
     {
-        queue_.push(std::move(c));
+        queue_.push(std::move(w));
     }
 
-    // Run queued coroutines. Poll the backend only when the queue is empty.
+    // Run queued work. Poll the backend only when the queue is empty.
     void run()
     {
         while (!queue_.empty() || !backend.empty())
@@ -84,10 +84,9 @@ public:
                 complete();
                 continue;
             }
-            auto c = std::move(queue_.front());
-            queue_.pop();
+            auto w = queue_.pop();
             step("executor: resume");
-            c.resume();
+            w.resume();
         }
     }
 
@@ -121,10 +120,10 @@ public:
         return std::noop_coroutine();
     }
 
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& w) const
     {
         step("executor: post");
-        loop_->enqueue(std::move(c));
+        loop_->enqueue(std::move(w));
     }
 
     bool operator==(executor_type const& other) const noexcept

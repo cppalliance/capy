@@ -228,7 +228,7 @@ A child task created in the body therefore allocates from the parent's allocator
 
 Between a coroutine's `await_resume` (which sets TLS to the correct allocator) and the next child coroutine invocation (whose `operator new` reads TLS), arbitrary user code runs. That code can call `.resume()` directly, pump a completion queue, or run nested dispatch. If it resumes a coroutine from a different chain on the same thread, the other coroutine's `await_resume` overwrites TLS with its own allocator. The original coroutine's next child would then allocate from the wrong resource.
 
-To prevent this, any code that calls `.resume()` on a xref:glossary.adoc#coroutine-handle[coroutine handle] must use cpp:safe_resume[] from `<boost/capy/ex/frame_allocator.hpp>`:
+To prevent this, any code that calls `.resume()` on a xref:glossary.adoc#coroutine-handle[coroutine handle] must use cpp:safe_resume[] from `<boost/capy/ex/coro_chain.hpp>`:
 
 [source,cpp]
 ----
@@ -243,7 +243,7 @@ cpp:safe_resume[]'s implementation:
 
 [source,cpp]
 ----
-include::example$include/boost/capy/ex/frame_allocator.hpp[tag=safe_resume]
+include::example$include/boost/capy/ex/coro_chain.hpp[tag=safe_resume]
 ----
 
 The cost is two TLS accesses (one read, one write) per `.resume()` call, negligible compared to the cost of resuming a coroutine.

@@ -109,7 +109,7 @@ struct BOOST_CAPY_DECL blocking_executor
         @param c The chain to enqueue.
     */
     void
-    post(coro_chain&& c) const;
+    post(work_item&& w) const;
 
 private:
     blocking_context* ctx_;
@@ -212,7 +212,7 @@ public:
         @param c The chain to enqueue.
     */
     void
-    enqueue(coro_chain&& c);
+    enqueue(work_item&& w);
 
 private:
     friend struct blocking_executor;

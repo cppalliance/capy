@@ -9,7 +9,7 @@
 //
 
 #include <boost/capy/ex/thread_pool.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/thread_local_ptr.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/thread_name.hpp>
@@ -26,7 +26,7 @@
     Thread pool implementation using a shared work queue.
 
     Work items are owning coro_chain handles stored in a single
-    chain_queue protected by a mutex. No per-post heap allocation:
+    work_queue protected by a mutex. No per-post heap allocation:
     chains are linked intrusively through the chain_state embedded in
     each segment's root promise and consumed via resume() or reset().
     Worker threads wait on a condition_variable until work is available
@@ -64,14 +64,14 @@ class thread_pool::impl
     // resume) and post.
     static inline detail::thread_local_ptr<impl const> current_;
 
-    chain_queue queue_;
+    work_queue queue_;
 
-    void push(coro_chain&& c) noexcept
+    void push(work_item&& w) noexcept
     {
-        queue_.push(std::move(c));
+        queue_.push(std::move(w));
     }
 
-    coro_chain pop() noexcept
+    work_item pop() noexcept
     {
         return queue_.pop();
     }
@@ -109,17 +109,14 @@ public:
     {
         for(;;)
         {
-            coro_chain c;
+            work_item w;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                c = pop();
+                w = pop();
             }
-            if(!c)
+            if(!w)
                 return;
-            if(c.handle() == std::noop_coroutine())
-                std::ignore = c.release_handle();
-            else
-                c.reset();
+            w.reset();
         }
     }
 
@@ -136,7 +133,7 @@ public:
     }
 
     void
-    post(coro_chain&& c)
+    post(work_item&& w)
     {
         if(!started_.load(std::memory_order_acquire))
         {
@@ -146,14 +143,14 @@ public:
                 {
                     // Stopped before any thread started: nothing will
                     // run it, and the destructor's drain abandons it.
-                    push(std::move(c));
+                    push(std::move(w));
                     return;
                 }
             }
             ensure_started();
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        push(std::move(c));
+        push(std::move(w));
         // Under the lock so the pool cannot drain, join, and
         // destroy the condition variable mid-signal.
         work_cv_.notify_one();
@@ -262,7 +259,7 @@ private:
 
         for(;;)
         {
-            coro_chain c;
+            work_item w;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 work_cv_.wait(lock, [this]{
@@ -271,10 +268,10 @@ private:
                 });
                 if(stop_)
                     return;
-                c = pop();
+                w = pop();
             }
-            if(c)
-                c.resume();
+            if(w)
+                w.resume();
         }
     }
 };
@@ -342,9 +339,9 @@ on_work_finished() const noexcept
 
 void
 thread_pool::executor_type::
-post(coro_chain&& c) const
+post(work_item&& w) const
 {
-    pool_->impl_->post(std::move(c));
+    pool_->impl_->post(std::move(w));
 }
 
 std::coroutine_handle<>

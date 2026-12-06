@@ -21,7 +21,7 @@
 #include "sender_thread_pool.hpp"
 #include "awaitable_sender.hpp"
 
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 
 #include <beman/execution/execution.hpp>
@@ -53,7 +53,7 @@ struct sender_as_capy_executor
         pool_->on_work_finished();
     }
 
-    void post(boost::capy::coro_chain&& c) const;
+    void post(boost::capy::work_item&& c) const;
 
     // Return the handle for symmetric transfer so the
     // caller resumes the coroutine inline. Posting would
@@ -168,9 +168,9 @@ struct scheduled_resume
 
         void set_value() && noexcept
         {
-            auto h = self_->h_;
+            auto w = std::move(self_->w_);
             delete self_;
-            h.resume();
+            w.resume();
         }
 
         void set_error(auto&&) && noexcept
@@ -187,13 +187,13 @@ struct scheduled_resume
     using op_state_t =
         pool_scheduler::op_state<receiver>;
 
-    std::coroutine_handle<> h_;
+    boost::capy::work_item w_;
     op_state_t op_;
 
     scheduled_resume(
         pool_scheduler sched,
-        std::coroutine_handle<> h)
-        : h_(h)
+        boost::capy::work_item&& w)
+        : w_(std::move(w))
         , op_(ex::connect(
             sched.schedule(),
             receiver{this}))
@@ -201,10 +201,10 @@ struct scheduled_resume
 };
 
 inline void sender_as_capy_executor::post(
-    boost::capy::coro_chain&& c) const
+    boost::capy::work_item&& c) const
 {
     auto* p = new scheduled_resume(
-        pool_scheduler{pool_}, c.release_handle());
+        pool_scheduler{pool_}, std::move(c));
     ex::start(p->op_);
 }
 

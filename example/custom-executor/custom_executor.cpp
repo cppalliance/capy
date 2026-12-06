@@ -31,7 +31,7 @@ namespace capy = boost::capy;
 class run_loop : public capy::execution_context
 {
 // end::inherit[]
-    std::queue<capy::coro_chain> queue_;
+    std::queue<capy::work_item> queue_;
     std::thread::id owner_;
 
     void drain() noexcept
@@ -79,7 +79,7 @@ public:
         }
     }
 
-    void enqueue(capy::coro_chain&& c)
+    void enqueue(capy::work_item&& c)
     {
         queue_.push(std::move(c));
     }
@@ -126,7 +126,7 @@ public:
     }
     // end::dispatch[]
 
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         loop_->enqueue(std::move(c));
     }

@@ -19,7 +19,7 @@
 #include "capy_streams.hpp"
 
 #include <boost/capy/buffers/asio.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/io/any_stream.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/run_async.hpp>
@@ -63,7 +63,7 @@ public:
         return std::noop_coroutine();
     }
 
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         try
         {

@@ -12,7 +12,7 @@
 
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/concept/read_stream.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 #include <coroutine>

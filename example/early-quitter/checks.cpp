@@ -41,7 +41,7 @@ static queue_context g_ctx;
 // Queues every post; pump() runs them in order.
 struct queue_executor
 {
-    std::queue<capy::coro_chain>* q;
+    std::queue<capy::work_item>* q;
     bool* closed = nullptr;
 
     bool operator==(queue_executor const& o) const noexcept { return q == o.q; }
@@ -56,7 +56,7 @@ struct queue_executor
     }
 
     // A closed executor gives up what is posted to it.
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         if(closed && *closed)
             c.reset();
@@ -69,7 +69,7 @@ static_assert(capy::Executor<queue_executor>);
 static_assert(capy::ContextRunnable<quitter<results<>>>);
 static_assert(capy::ContextRunnable<quitter<std::error_code>>);
 
-static void pump(std::queue<capy::coro_chain>& q)
+static void pump(std::queue<capy::work_item>& q)
 {
     while(!q.empty())
     {
@@ -130,7 +130,7 @@ struct outcome
 };
 
 template<class Q>
-static void launch(std::queue<capy::coro_chain>& q, std::stop_token st,
+static void launch(std::queue<capy::work_item>& q, std::stop_token st,
     outcome& o, Q quitter_, bool* closed = nullptr)
 {
     queue_executor ex{&q, closed};
@@ -160,7 +160,7 @@ static quitter<results<int>> two_yields()
 
 static void value_without_stop()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     launch(q, ss.get_token(), o, two_yields());
@@ -203,7 +203,7 @@ static quitter<results<>> top(capy::async_waker& w, int& down, reach& r)
 // The stop ends three quitters at once; none resumes, all unwind.
 static void deep_stop_while_suspended()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     capy::async_waker w;
     outcome o;
@@ -234,7 +234,7 @@ static quitter<std::error_code> starts_then_waits(
 // With no hook in the launcher, the body runs up to its first co_await.
 static void stop_before_start()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     ss.request_stop();
     capy::async_waker w;
@@ -263,7 +263,7 @@ static quitter<results<>> ready_then_yield(
 // A result that completed is delivered; the stop lands at the next await.
 static void ready_success_then_stop_delivers()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     int got = 0;
@@ -280,7 +280,7 @@ static void ready_success_then_stop_delivers()
 // A canceled result with the stop pending ends the quitter there.
 static void ready_canceled_then_stop_stops()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     int got = 0;
@@ -316,7 +316,7 @@ static quitter<results<>> stop_then_probe(std::stop_source& ss, bool& touched)
 // so nothing (a lock, a buffer) is acquired only to be dropped.
 static void stop_pending_leaves_operation_untouched()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     bool touched = false;
@@ -348,7 +348,7 @@ static quitter<results<>> early_throw(std::stop_source& ss, bool& caught,
 // An exception from an early await_resume is not a stop: the body gets it.
 static void early_exception_reaches_body()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     bool caught = false, reached = false;
@@ -376,7 +376,7 @@ static quitter<results<>> wake_then_wait(
 // The wake has queued the gate; the stop arrives before it runs.
 static void stop_after_wake_before_gate()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     capy::async_waker w;
     outcome o;
@@ -425,7 +425,7 @@ static quitter<results<>> outer_quitter(
 // A task between quitters receives canceled as a value and decides.
 static void task_between_quitters()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     capy::async_waker w;
     outcome o;
@@ -466,7 +466,7 @@ static quitter<results<>> catches_child(bool& caught)
 
 static void exception_propagates()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     outcome o;
     bool caught = false;
@@ -483,7 +483,7 @@ static void exception_propagates()
 // it: the chain is torn down from its owner, and no handler runs.
 static void teardown_through_closed_executor()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     capy::async_waker w;
     outcome o;
@@ -519,7 +519,7 @@ static capy::task<results<>> join_two(
 
 static void when_all_branches_stop()
 {
-    std::queue<capy::coro_chain> q;
+    std::queue<capy::work_item> q;
     std::stop_source ss;
     capy::async_waker a, b;
     int down = 0;

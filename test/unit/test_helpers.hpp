@@ -14,7 +14,7 @@
 #include <boost/capy/concept/execution_context.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <coroutine>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
@@ -117,9 +117,9 @@ struct test_executor
     }
 
     void
-    post(coro_chain&& c) const
+    post(work_item&& w) const
     {
-        c.resume();
+        w.resume();
     }
 };
 
@@ -498,10 +498,10 @@ public:
 */
 struct queuing_executor
 {
-    std::queue<coro_chain>* queue_;
+    std::queue<work_item>* queue_;
     test_io_context* ctx_ = nullptr;
 
-    explicit queuing_executor(std::queue<coro_chain>& q)
+    explicit queuing_executor(std::queue<work_item>& q)
         : queue_(&q)
     {
     }
@@ -525,9 +525,9 @@ struct queuing_executor
         return std::noop_coroutine();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        queue_->push(std::move(c));
+        queue_->push(std::move(w));
     }
 };
 
@@ -540,7 +540,7 @@ static_assert(Executor<queuing_executor>);
 */
 struct closing_executor
 {
-    std::queue<coro_chain>* q;
+    std::queue<work_item>* q;
     bool* closed;
 
     bool operator==(closing_executor const& o) const noexcept
@@ -561,12 +561,12 @@ struct closing_executor
         return c.release_handle();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
         if(*closed)
-            c.reset();
+            w.reset();
         else
-            q->push(std::move(c));
+            q->push(std::move(w));
     }
 };
 
@@ -866,7 +866,7 @@ struct root_chain_holder
 
 /// Resume queued continuations in FIFO order until the queue is empty.
 inline void
-pump(std::queue<coro_chain>& q)
+pump(std::queue<work_item>& q)
 {
     while(!q.empty())
     {

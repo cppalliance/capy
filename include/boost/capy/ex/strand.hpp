@@ -12,7 +12,7 @@
 #define BOOST_CAPY_EX_STRAND_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/detail/strand_service.hpp>
 
@@ -42,7 +42,7 @@ namespace capy {
     - `context()` returns the underlying execution context.
     - `on_work_started()` and `on_work_finished()` track work.
     - `dispatch(coro_chain&&)` may resume inline when already in this strand.
-    - `post(coro_chain&&)` always queues for later execution.
+    - `post(work_item&&)` always queues for later execution.
 
     @pre A strand holds only a non-owning reference to its inner executor's
     execution context (for example a `thread_pool`). That context must
@@ -56,8 +56,9 @@ namespace capy {
     itself is always safe, including after the context is
     destroyed.
 
-    Coroutines queued on the strand when its context shuts down are
-    unwound via @ref coro_chain::reset rather than resumed.
+    Work items queued on the strand when its context shuts down are
+    reset via @ref work_item::reset rather than resumed (unwinding any
+    queued coroutine chains).
 
     @par Thread Safety
     Distinct objects: Safe.
@@ -237,19 +238,18 @@ public:
         Use this instead of dispatch() when ordering matters.
 
         @par Exception Safety
-        If this throws, `c` is not queued and the caller still holds it.
+        If this throws, `w` is not queued and the caller still holds it.
 
-        @throws std::bad_alloc If allocation fails.
         @throws Any exception thrown by the inner executor's `post`.
 
-        @param c The coroutine chain to post; ownership is transferred
+        @param w The work item to post; ownership is transferred
             into the strand on success, and retained by the caller if
             submission throws.
     */
     void
-    post(coro_chain&& c) const
+    post(work_item&& w) const
     {
-        detail::strand_service::post(impl_, executor_ref(ex_), std::move(c));
+        detail::strand_service::post(impl_, executor_ref(ex_), std::move(w));
     }
 
     /** Dispatch a continuation through the strand.

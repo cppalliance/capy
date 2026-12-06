@@ -14,7 +14,7 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/detail/results_combinators.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <coroutine>
 #include <boost/capy/detail/owned_range.hpp>
@@ -480,12 +480,12 @@ make_when_all_results_runner(Awaitable* inner, when_all_state<Ts...>* state)
 template<typename StateType>
 class when_all_post_launcher
 {
-    chain_queue* pending_;
+    work_queue* pending_;
     StateType* state_;
 
 public:
     when_all_post_launcher(
-        chain_queue* pending,
+        work_queue* pending,
         StateType* state) noexcept
         : pending_(pending)
         , state_(state)
@@ -514,18 +514,19 @@ public:
         auto ex = caller_env->executor;
         auto* alloc = caller_env->frame_allocator;
         auto* st = state_;
-        chain_queue q = std::move(*pending_);
+        work_queue q = std::move(*pending_);
 
         using promise_t = typename when_all_runner<StateType>::promise_type;
-        while(auto c = q.pop())
+        while(auto w = q.pop())
         {
+            auto* cs = static_cast<chain_state*>(w.target());
             auto h = std::coroutine_handle<promise_t>::from_address(
-                c.handle().address());
+                cs->handle().address());
             auto& rp = h.promise();
             rp.state_ = st;
             rp.env_ = await_context{ex, token, alloc, &rp.chain_};
             rp.chain_.bind_root(h, alloc);
-            ex.post(std::move(c));
+            ex.post(std::move(w));
         }
 
         return std::noop_coroutine();
@@ -536,7 +537,7 @@ public:
 
 template<typename StateType>
 void enqueue_when_all_runner(
-    chain_queue& pending,
+    work_queue& pending,
     when_all_runner<StateType>&& runner) noexcept
 {
     auto h = runner.release();
@@ -548,7 +549,7 @@ void enqueue_when_all_runner(
 
 template<typename StateType, typename Tuple, std::size_t... Is>
 void enqueue_variadic_when_all_runners(
-    chain_queue& pending,
+    work_queue& pending,
     Tuple& awaitables,
     StateType* state,
     std::index_sequence<Is...>)
@@ -600,7 +601,7 @@ auto when_all_range_impl(RangeParam awaitables)
     OwnedRange owned_awaitables = own_range(std::forward<RangeParam>(awaitables));
 
     when_all_homogeneous_state<PayloadT, false> state(count);
-    chain_queue pending;
+    work_queue pending;
     std::size_t index = 0;
     for(auto&& a : owned_awaitables)
     {
@@ -639,7 +640,7 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
     OwnedRange owned_awaitables = own_range(std::forward<RangeParam>(awaitables));
 
     when_all_homogeneous_state<std::tuple<>, true> state(count);
-    chain_queue pending;
+    work_queue pending;
     std::size_t index = 0;
     for(auto&& a : owned_awaitables)
     {
@@ -984,7 +985,7 @@ template<ContextAwaitable... As>
 
     detail::when_all_state<awaitable_result_t<As>...> state;
     std::tuple<As...> awaitable_tuple(std::move(awaitables)...);
-    chain_queue pending;
+    work_queue pending;
     detail::enqueue_variadic_when_all_runners(
         pending, awaitable_tuple, &state, std::index_sequence_for<As...>{});
 

@@ -53,7 +53,7 @@ struct local_executor
     void on_work_started() const noexcept {}
     void on_work_finished() const noexcept {}
     std::coroutine_handle<> dispatch(coro_chain&& c) const { return c.release_handle(); }
-    void post(coro_chain&&) const {}
+    void post(work_item&&) const {}
 };
 
 using exec_a = local_executor<0>;

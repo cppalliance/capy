@@ -12,7 +12,7 @@
 #define BOOST_CAPY_CONCEPT_EXECUTOR_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 
 #include <concepts>
 #include <coroutine>
@@ -168,7 +168,7 @@ template<class E>
 concept Executor =
     std::is_nothrow_copy_constructible_v<E> &&
     std::is_nothrow_move_constructible_v<E> &&
-    requires(E const& ce, E const& ce2, coro_chain c) {
+    requires(E const& ce, E const& ce2, coro_chain c, work_item w) {
         { ce == ce2 } noexcept -> std::convertible_to<bool>;
         { ce.context() } noexcept;
         requires std::is_lvalue_reference_v<decltype(ce.context())> &&
@@ -179,7 +179,7 @@ concept Executor =
         { ce.on_work_finished() } noexcept;
 
         { ce.dispatch(std::move(c)) } -> std::same_as<std::coroutine_handle<>>;
-        { ce.post(std::move(c)) };
+        { ce.post(std::move(w)) };
     };
 // end::executor_concept[]
 

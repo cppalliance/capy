@@ -119,7 +119,7 @@ Adopting Capy does not mean leaving senders behind. Bridges run in both directio
 
 | Scheduling primitive
 | `schedule()` returns a sender
-| cpp:Executor::dispatch[dispatch] and cpp:Executor::post[post] take a cpp:coro_chain[]
+| cpp:Executor::dispatch[dispatch] takes a cpp:coro_chain[] and cpp:Executor::post[post] takes a cpp:work_item[]
 
 | Where a coroutine resumes
 | Transferred back to the task's scheduler

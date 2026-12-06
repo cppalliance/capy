@@ -47,7 +47,7 @@ include::example$gui-integration/gui_integration.cpp[tag=run,indent=0]
 
 The loop blocks while the queue is empty. A GUI loop must do this: the background operation is still running, and an empty queue does not mean the program is finished. `quit()` sets the flag that lets the loop return once the queue drains.
 
-Resumption goes through cpp:safe_resume[] rather than `h.resume()`. This saves and restores the thread-local xref:glossary.adoc#frame-allocator[frame allocator] around each resumption. See xref:4.coroutines/4h.allocators.adoc#_tls_preservation[TLS Preservation].
+Resuming each queued cpp:work_item[] with `c.resume()` saves and restores the thread-local xref:glossary.adoc#frame-allocator[frame allocator] automatically for coroutine chains. Code that resumes a raw `std::coroutine_handle<>` directly must use cpp:safe_resume[]. See xref:4.coroutines/4h.allocators.adoc#_tls_preservation[TLS Preservation].
 
 === Wrapping the Primitive as an Executor
 
@@ -158,7 +158,7 @@ The xref:glossary.adoc#completion-handler[completion handler] runs on the GUI th
 
 The stand-in exists to prove the contract, not to model a toolkit. Five pieces change when the toolkit is real, and the rest does not:
 
-* `post_to_gui_thread` forwards to the toolkit's own post operation, and the receiving side calls `c.resume()`. Work still queued when the loop is torn down is destroyed via `~coro_chain()`, so its chain unwinds instead of leaking.
+* `post_to_gui_thread` forwards to the toolkit's own post operation, and the receiving side calls `c.resume()`. Work still queued when the loop is torn down is destroyed via `~work_item()`, so any coroutine chain unwinds instead of leaking.
 * `gui_app::run` disappears. The toolkit already owns a loop, such as `QApplication::exec`, `g_main_loop_run`, or `wxApp::OnRun`.
 * `gui_app::quit` forwards to the toolkit's own quit, such as `QCoreApplication::quit`, `g_main_loop_quit`, or `wxAppConsole::ExitMainLoop`.
 * `label` becomes a real widget. Its thread check is the part the toolkit does not do for you.

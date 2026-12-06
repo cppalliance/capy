@@ -9,7 +9,7 @@
 
 #include "src/ex/detail/strand_impl.hpp"
 #include <boost/capy/ex/detail/strand_service.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/config.hpp>
 #include <coroutine>
 #include <memory>
@@ -19,10 +19,6 @@
 namespace boost {
 namespace capy {
 namespace detail {
-
-// Sentinel stored in invoker_frame_cache_ after shutdown to prevent
-// in-flight invokers from repopulating a freed cache slot.
-inline void* const kCacheClosed = reinterpret_cast<void*>(1);
 
 struct strand_service_state
 {
@@ -37,20 +33,14 @@ struct strand_service_state
 
 /** Concrete strand_service.
 
-    Holds a shared mutex pool (193 entries), a linked list of live
-    impls (for shutdown traversal), and a single-slot invoker
-    coroutine frame cache shared across all strands of this service.
-
-    The dispatch helpers (`enqueue`, `dispatch_pending`, etc.) are
-    public so the namespace-scope `make_invoker` coroutine and the
-    `strand_service` static methods can call them without friendship.
+    Holds a shared mutex pool (193 entries) and a linked list of live
+    impls (for shutdown traversal).
 */
 class strand_service_impl : public strand_service
 {
 public:
     std::shared_ptr<strand_service_state> state_ =
         std::make_shared<strand_service_state>();
-    std::atomic<void*> invoker_frame_cache_{nullptr};
 
     explicit
     strand_service_impl(execution_context&)
@@ -87,29 +77,29 @@ public:
         return new_impl;
     }
 
-    // Returns the service when the caller must post an invoker.
-    static strand_service_impl*
-    enqueue(strand_impl& impl, coro_chain&& c)
+    // Returns true when the caller must post the strand invoker.
+    static bool
+    enqueue(strand_impl& impl, work_item&& w)
     {
         // A closed strand never locks: the mutex it borrowed may have
         // gone with its service.
         if(impl.service_.load(std::memory_order_acquire))
         {
             std::lock_guard<std::mutex> lock(*impl.mutex_);
-            if(auto* svc = impl.service_.load(std::memory_order_relaxed))
+            if(impl.service_.load(std::memory_order_relaxed))
             {
-                impl.pending_.push(std::move(c));
+                impl.pending_.push(std::move(w));
                 if(!impl.locked_)
                 {
                     impl.locked_ = true;
-                    return svc;
+                    return true;
                 }
-                return nullptr;
+                return false;
             }
         }
-        // Shut down: nothing will run it, so unwind it as its holder.
-        c.reset();
-        return nullptr;
+        // Shut down: nothing will run it, so destroy/unwind it as its holder.
+        w.reset();
+        return false;
     }
 
     enum class withdrawal
@@ -119,10 +109,10 @@ public:
         taken
     };
 
-    // Takes back a chain whose invoker could not be posted.
+    // Takes back a work item whose invoker could not be posted.
     // `taken` means a shutdown took it first and abandoned it.
     static withdrawal
-    withdraw(strand_impl& impl, coro_chain& out) noexcept
+    withdraw(strand_impl& impl, work_item& out) noexcept
     {
         std::lock_guard<std::mutex> lock(*impl.mutex_);
         if(!impl.service_.load(std::memory_order_relaxed))
@@ -186,12 +176,51 @@ public:
             std::this_thread::get_id(), std::memory_order_relaxed);
     }
 
-    // Defined below; needs strand_invoker complete.
+    static void BOOST_CAPY_CORO_ABI
+    do_invoker_resume(frame_cb* p)
+    {
+        auto* node = static_cast<strand_impl::invoker_node*>(p);
+        auto keepalive = std::move(node->keepalive);
+        auto* impl = keepalive.get();
+        for(;;)
+        {
+            set_dispatch_thread(*impl);
+            dispatch_pending(*impl);
+            if(try_unlock(*impl))
+                return;
+        }
+    }
+
+    static void BOOST_CAPY_CORO_ABI
+    do_invoker_destroy(frame_cb* p) noexcept
+    {
+        auto* node = static_cast<strand_impl::invoker_node*>(p);
+        auto keepalive = std::move(node->keepalive);
+        (void)keepalive;
+    }
+
     static void
     post_invoker(
-        strand_service_impl* svc,
-        std::shared_ptr<strand_impl> impl,
-        executor_ref ex);
+        std::shared_ptr<strand_impl> const& impl,
+        executor_ref ex)
+    {
+        auto& node = impl->invoker_;
+        node.resume = &do_invoker_resume;
+        node.destroy = &do_invoker_destroy;
+        node.next = nullptr;
+        node.keepalive = impl;
+        work_item w{&node};
+        try
+        {
+            ex.post(std::move(w));
+        }
+        catch(...)
+        {
+            std::ignore = w.release();
+            node.keepalive.reset();
+            throw;
+        }
+    }
 
 protected:
     void
@@ -212,156 +241,33 @@ protected:
         // Outside the mutexes: a destroyed frame may drop the last
         // strand handle and re-enter the service.
         strand_queue::abandon_batch(doomed);
-
-        void* fp = invoker_frame_cache_.exchange(
-            kCacheClosed, std::memory_order_acq_rel);
-        if(fp) ::operator delete(fp);
     }
 };
 
-/** Invoker coroutine that drains a strand's pending queue.
-
-    Runs once the strand transitions from unlocked to locked. Holds
-    the impl alive via the coroutine parameter (a shared_ptr in the
-    coroutine frame), so user code may drop its strand handle while
-    the invoker is mid-flight.
-
-    The frame's allocator recycles a single per-service slot. The
-    trailer points at the service (lifetime: execution_context),
-    NOT the impl (lifetime: per-strand), so operator delete is
-    safe even after the impl has been destroyed.
-*/
-struct strand_invoker
-{
-    struct promise_type
-    {
-        // Stored in the coroutine frame so its address is stable for
-        // posting to the inner executor.
-        chain_state self_;
-
-        // The service is the one enqueue() saw under the strand's lock;
-        // the impl's own pointer may be cleared by a concurrent shutdown.
-        void*
-        operator new(
-            std::size_t n,
-            strand_service_impl* svc,
-            std::shared_ptr<strand_impl> const&)
-        {
-            constexpr auto A = alignof(strand_service_impl*);
-            std::size_t padded = (n + A - 1) & ~(A - 1);
-            std::size_t total = padded + sizeof(strand_service_impl*);
-
-            // Never takes the closed marker, which would let a later
-            // delete park a frame that nothing frees.
-            void* p = svc->invoker_frame_cache_.load(
-                std::memory_order_acquire);
-            while(p && p != kCacheClosed &&
-                !svc->invoker_frame_cache_.compare_exchange_weak(
-                    p, nullptr, std::memory_order_acquire))
-            {
-            }
-            if(!p || p == kCacheClosed)
-                p = ::operator new(total);
-
-            *reinterpret_cast<strand_service_impl**>(
-                static_cast<char*>(p) + padded) = svc;
-            return p;
-        }
-
-        void
-        operator delete(void* p, std::size_t n) noexcept
-        {
-            constexpr auto A = alignof(strand_service_impl*);
-            std::size_t padded = (n + A - 1) & ~(A - 1);
-            auto* svc = *reinterpret_cast<strand_service_impl**>(
-                static_cast<char*>(p) + padded);
-
-            void* expected = nullptr;
-            if(!svc->invoker_frame_cache_.compare_exchange_strong(
-                    expected, p, std::memory_order_release))
-                ::operator delete(p);
-        }
-
-        strand_invoker
-        get_return_object() noexcept
-        {
-            return {std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-
-        std::suspend_always initial_suspend() noexcept { return {}; }
-        std::suspend_never  final_suspend()   noexcept { return {}; }
-        void return_void() noexcept {}
-        void unhandled_exception() { std::terminate(); } // LCOV_EXCL_LINE terminates the process
-    };
-
-    std::coroutine_handle<promise_type> h_;
-};
-
-// The by-value parameter lives in the coroutine frame for the
-// invoker's lifetime, keeping the impl alive past any user-side
-// strand drop.
-static
-strand_invoker
-make_invoker(strand_service_impl*, std::shared_ptr<strand_impl> impl)
-{
-    auto* p = impl.get();
-    for(;;)
-    {
-        strand_service_impl::set_dispatch_thread(*p);
-        strand_service_impl::dispatch_pending(*p);
-        if(strand_service_impl::try_unlock(*p))
-            co_return;
-    }
-}
-
-void
-strand_service_impl::post_invoker(
-    strand_service_impl* svc,
-    std::shared_ptr<strand_impl> impl,
-    executor_ref ex)
-{
-    auto invoker = make_invoker(svc, std::move(impl));
-    auto& self = invoker.h_.promise().self_;
-    self.bind_root(invoker.h_);
-    self.arm_root();
-    coro_chain c = coro_chain::from_address(&self);
-    try
-    {
-        ex.post(std::move(c));
-    }
-    catch(...)
-    {
-        // If ex.post threw before taking ownership, c is still armed
-        // and its destructor destroys invoker.h_.
-        throw;
-    }
-}
-
-// A post that throws leaves the caller holding `c`, unless a
+// A post that throws leaves the caller holding `caller_w`, unless a
 // shutdown already took and abandoned it.
 static
 void
 post_or_withdraw(
-    strand_service_impl* svc,
     std::shared_ptr<strand_impl> const& impl,
     executor_ref ex,
-    coro_chain& caller_c)
+    work_item& caller_w)
 {
     try
     {
-        strand_service_impl::post_invoker(svc, impl, ex);
+        strand_service_impl::post_invoker(impl, ex);
     }
     catch(...)
     {
         using withdrawal = strand_service_impl::withdrawal;
-        auto const w = strand_service_impl::withdraw(*impl, caller_c);
+        auto const w = strand_service_impl::withdraw(*impl, caller_w);
         if(w == withdrawal::taken)
             return;
         if(w == withdrawal::followed)
         {
             try
             {
-                strand_service_impl::post_invoker(svc, impl, ex);
+                strand_service_impl::post_invoker(impl, ex);
             }
             catch(...)
             {
@@ -420,8 +326,8 @@ dispatch(
     if(running_in_this_thread(*impl))
         return c.release_handle();
 
-    if(auto* svc = strand_service_impl::enqueue(*impl, std::move(c)))
-        post_or_withdraw(svc, impl, ex, c);
+    if(strand_service_impl::enqueue(*impl, std::move(c)))
+        post_or_withdraw(impl, ex, c);
     return std::noop_coroutine();
 }
 
@@ -430,10 +336,10 @@ strand_service::
 post(
     std::shared_ptr<strand_impl> const& impl,
     executor_ref ex,
-    coro_chain&& c)
+    work_item&& w)
 {
-    if(auto* svc = strand_service_impl::enqueue(*impl, std::move(c)))
-        post_or_withdraw(svc, impl, ex, c);
+    if(strand_service_impl::enqueue(*impl, std::move(w)))
+        post_or_withdraw(impl, ex, w);
 }
 
 strand_service&

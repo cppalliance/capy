@@ -51,7 +51,7 @@ static_assert(Executor<strand<any_executor>>,
 // Fails its next posts, running a hook in each failing post first.
 struct reentrant_executor
 {
-    std::queue<coro_chain>* q_;
+    std::queue<work_item>* q_;
     test_io_context* ctx_;
     int* fails_;
     std::function<void()>* on_fail_;
@@ -68,7 +68,7 @@ struct reentrant_executor
         post(std::move(c));
         return std::noop_coroutine();
     }
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
         if(*fails_ > 0)
         {
@@ -77,7 +77,7 @@ struct reentrant_executor
                 std::exchange(*on_fail_, nullptr)();
             throw std::runtime_error("post");
         }
-        q_->push(std::move(c));
+        q_->push(std::move(w));
     }
 };
 
@@ -983,7 +983,7 @@ struct strand_test
         alloc_counts st;
         int child_down = 0, parent_down = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         {
             auto ctx = std::make_unique<test_io_context>();
             queuing_executor qe(q);
@@ -1026,7 +1026,7 @@ struct strand_test
     {
         int down[4] = {};
         chain_state states[4];
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         for(std::size_t i = 0; i < 4; ++i)
         {
@@ -1066,7 +1066,7 @@ struct strand_test
     {
         int down[2] = {};
         chain_state states[2];
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         for(std::size_t i = 0; i < 2; ++i)
         {
@@ -1121,7 +1121,7 @@ struct strand_test
         struct locked_queue
         {
             std::mutex m;
-            std::vector<coro_chain> v;
+            std::vector<work_item> v;
         };
         struct locked_executor
         {
@@ -1140,10 +1140,10 @@ struct strand_test
                 post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const
+            void post(work_item&& w) const
             {
                 std::lock_guard<std::mutex> lk(q_->m);
-                q_->v.push_back(std::move(c));
+                q_->v.push_back(std::move(w));
             }
         };
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
@@ -1185,7 +1185,7 @@ struct strand_test
     {
         struct throwing_executor
         {
-            std::queue<coro_chain>* q_;
+            std::queue<work_item>* q_;
             test_io_context* ctx_;
             bool* fail_;
 
@@ -1201,15 +1201,15 @@ struct strand_test
                 post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const
+            void post(work_item&& w) const
             {
                 if(*fail_)
                     throw std::runtime_error("post");
-                q_->push(std::move(c));
+                q_->push(std::move(w));
             }
         };
         std::atomic<int> ran{0};
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         bool fail = true;
         auto held = make_counter_coro(ran);
         auto ctx = std::make_unique<closable_test_context>();
@@ -1242,7 +1242,7 @@ struct strand_test
         auto attempt = [](int fails, int& ran, int& down)
         {
             std::atomic<int> count{0};
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             std::function<void()> on_fail;
             auto held = make_counter_coro(count);
             auto behind = [](std::atomic<int>* n, destroy_count_t)
@@ -1292,7 +1292,7 @@ struct strand_test
     {
         int down = 0;
         int fails = 1;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         std::function<void()> on_fail;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
@@ -1328,7 +1328,7 @@ struct strand_test
     {
         int held_down = 0, behind_down = 0;
         int fails = 2;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         std::function<void()> on_fail;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         {
@@ -1368,7 +1368,7 @@ struct strand_test
     testStrandCreatedAfterShutdownIsClosed()
     {
         int down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
         chain_state st;
@@ -1394,7 +1394,7 @@ struct strand_test
     testStrandServiceCreatedAfterShutdown()
     {
         int down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
         chain_state st;
@@ -1422,7 +1422,7 @@ struct strand_test
         down = 0;
         struct older_service : execution_context::service
         {
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             std::optional<strand<queuing_executor>> s;
             chain_state st;
 
@@ -1459,7 +1459,7 @@ struct strand_test
     testPostAfterShutdownDestroyed()
     {
         int down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto t = probe(destroy_count_t(down));
         chain_state st;
@@ -1482,7 +1482,7 @@ struct strand_test
     testQueuedCoroutinesDestroyedWithStrand()
     {
         int a_down = 0, b_down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto probe = [](destroy_count_t) -> task<void> { co_return; };
         auto ta = probe(destroy_count_t(a_down));
         auto tb = probe(destroy_count_t(b_down));
@@ -1513,7 +1513,7 @@ struct strand_test
     {
         int pa_down = 0, pb_down = 0;
         parked slot_q, slot_f;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto qa = [](parked* s) -> task<void>
         {
             co_await park_awaitable{s};
@@ -1566,7 +1566,7 @@ struct strand_test
         int parents_down = 0, holder_down = 0;
         std::array<parked, count> slots{};
         parked slot_leaf;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto queued = [](parked* s) -> task<void>
         {
             co_await park_awaitable{s};
@@ -1639,9 +1639,9 @@ struct strand_test
                 c.reset();
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const
+            void post(work_item&& w) const
             {
-                c.reset();
+                w.reset();
             }
         };
 

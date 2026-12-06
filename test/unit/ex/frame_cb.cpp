@@ -8,7 +8,7 @@
 //
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
@@ -100,7 +100,7 @@ struct frame_cb_test
         cb.destroy = &test_cb_node::noop;
         cb.data = &called;
 
-        cb.handle().resume();
+        to_coroutine_handle(cb).resume();
         BOOST_TEST(called);
     }
 
@@ -113,7 +113,7 @@ struct frame_cb_test
         cb.destroy = &test_cb_node::set_true_destroy;
         cb.data = &destroy_called;
 
-        cb.handle().destroy();
+        to_coroutine_handle(cb).destroy();
         BOOST_TEST(destroy_called);
     }
 
@@ -126,14 +126,14 @@ struct frame_cb_test
         cb.destroy = &test_cb_node::noop;
         cb.data = &value;
 
-        cb.handle().resume();
+        to_coroutine_handle(cb).resume();
         BOOST_TEST_EQ(value, 42);
     }
 
     void
     testRootWorkBaseResumeAndAbandon()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         // 1. Normal completion through root_work_base

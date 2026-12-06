@@ -13,6 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/type_id.hpp>
+#include <boost/capy/ex/work.hpp>
 #include <concepts>
 #include <coroutine>
 #include <type_traits>
@@ -32,7 +33,7 @@ struct executor_vtable
     execution_context& (*context)(void const*) noexcept;
     void (*on_work_started)(void const*) noexcept;
     void (*on_work_finished)(void const*) noexcept;
-    void (*post)(void const*, coro_chain&&);
+    void (*post)(void const*, work_item&&);
     std::coroutine_handle<> (*dispatch)(void const*, coro_chain&&);
     bool (*equals)(void const*, void const*) noexcept;
     detail::type_info const* type_id;
@@ -54,8 +55,8 @@ inline constexpr executor_vtable vtable_for = {
         const_cast<Ex*>(static_cast<Ex const*>(p))->on_work_finished();
     },
     // post
-    [](void const* p, coro_chain&& c) {
-        static_cast<Ex const*>(p)->post(std::move(c));
+    [](void const* p, work_item&& w) {
+        static_cast<Ex const*>(p)->post(std::move(w));
     },
     // dispatch
     [](void const* p, coro_chain&& c) -> std::coroutine_handle<> {
@@ -224,23 +225,22 @@ public:
         return vt_->dispatch(ex_, std::move(c));
     }
 
-    /** Post a coroutine chain to the wrapped executor.
+    /** Post a work item to the wrapped executor.
 
-        Posts the chain to the executor for later execution
-        and returns. The caller should transfer to `std::noop_coroutine()`
-        after calling this.
+        Posts the work item to the executor for later execution
+        and returns.
 
         @pre This instance was constructed with a valid executor.
 
         @par Exception Safety
         Propagates any exception from the wrapped executor; if an
-        exception is thrown, `c` remains held by the caller.
+        exception is thrown, `w` remains held by the caller.
 
-        @param c The coroutine chain to post; ownership is transferred on success.
+        @param w The work item to post; ownership is transferred on success.
     */
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        vt_->post(ex_, std::move(c));
+        vt_->post(ex_, std::move(w));
     }
 
     /** Compare two executor references for equality.
@@ -303,6 +303,6 @@ public:
 } // capy
 } // boost
 
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 
 #endif

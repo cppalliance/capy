@@ -10,7 +10,7 @@
 #ifndef BOOST_CAPY_EXAMPLE_SENDER_AWAITABLE_HPP
 #define BOOST_CAPY_EXAMPLE_SENDER_AWAITABLE_HPP
 
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>

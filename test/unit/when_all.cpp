@@ -1347,7 +1347,7 @@ struct when_all_results_test
     void testRunnersDestroyedBeforeStartDestroyParent()
     {
         int a_down = 0, b_down = 0, parent_down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto branch = [](destroy_count_t) -> task<results<>>
         {
             co_return results<>{};
@@ -1610,7 +1610,7 @@ struct when_all_results_test
     // sanitizer, and only libstdc++'s callback order makes it reachable.
     void testStopLosingLastBranch()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         bool closed = false;
         int parent_down = 0;
         async_event ev;
@@ -1643,7 +1643,7 @@ struct when_all_results_test
     {
         int leaf_down = 0, hop_down = 0, parent_down = 0, n = 0;
         parked sa, sb;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor caller(q);
         test_executor inner(n);
         auto leaf = [](parked* s, destroy_count_t) -> task<void>
@@ -1687,7 +1687,7 @@ struct when_all_results_test
         for(bool range : {false, true})
         {
             lease_resource mr;
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             bool closed = false;
             int owner_down = 0;
             auto branch = []() -> task<results<>>

@@ -949,7 +949,7 @@ struct abandoning_executor
     {
         return c.release_handle();
     }
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         c.reset();
     }

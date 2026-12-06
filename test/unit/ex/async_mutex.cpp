@@ -72,7 +72,7 @@ struct async_mutex_test
     testContendedLock()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         bool first_done = false;
@@ -126,7 +126,7 @@ struct async_mutex_test
     testCancellation()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -190,7 +190,7 @@ struct async_mutex_test
     testScopedLockCancellation()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -254,7 +254,7 @@ struct async_mutex_test
     testDestroyWhileSuspended()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         bool holder_done = false;
@@ -299,7 +299,7 @@ struct async_mutex_test
     testUnlockSkipsCanceled()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss1;
         std::stop_source ss2;
@@ -407,7 +407,7 @@ struct async_mutex_test
         // remove() must be idempotent so this second unlink is a no-op.
         // The queuing executor makes the interleaving deterministic.
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss1;
 
@@ -488,7 +488,7 @@ struct async_mutex_test
     testPreSignaledToken()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -602,7 +602,7 @@ struct async_mutex_test
     testPreSignaledScopedLock()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -656,7 +656,7 @@ struct async_mutex_test
     testFIFOOrder()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         int order = 0;
@@ -736,7 +736,7 @@ struct async_mutex_test
     testCancelMiddleWaiter()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -827,7 +827,7 @@ struct async_mutex_test
     testDestroyMultipleSuspended()
     {
         async_mutex cm;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
 
         auto holder = [](async_mutex& cm) -> task<void> {
@@ -1028,7 +1028,7 @@ struct async_mutex_test
             auto [e] = co_await mx.lock();
             out = e;
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q))(waiter(*m, ec, destroy_count_t(down)));
         pump(q);
         m.reset();
@@ -1046,7 +1046,7 @@ struct async_mutex_test
     {
         int down = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         int resumed = 0;
         auto waiter = [](async_mutex& mx, int& resumed, destroy_count_t)
@@ -1084,7 +1084,7 @@ struct async_mutex_test
     // destroys it destroys the mutex while unlock() is still running.
     void testUnlockWhenPostDestroysOwner()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -1112,7 +1112,7 @@ struct async_mutex_test
     void testHandoffChainDoesNotRecurse()
     {
         constexpr int count = 100000;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto ctx = std::make_unique<closable_test_context>();
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
@@ -1145,7 +1145,7 @@ struct async_mutex_test
         {
             std::ignore = co_await mx.lock();
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q))(waiter(*m, destroy_count_t(down)));
         pump(q);
         m.reset();
@@ -1162,7 +1162,7 @@ struct async_mutex_test
     {
         async_mutex m;
         BOOST_TEST(m.lock().await_ready());
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto waiter = [](async_mutex& mx) -> task<void>
         {
             std::ignore = co_await mx.lock();
@@ -1183,7 +1183,7 @@ struct async_mutex_test
     void testStopClaimedWaiterOutlivesMutex()
     {
         auto p = std::make_unique<async_mutex>();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         std::stop_source ss;
         // Held by the test, not a coroutine: nothing unlocks it later,
         // and unlocking first would pop the claimed waiter before the

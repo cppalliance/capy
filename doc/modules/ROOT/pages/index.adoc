@@ -252,8 +252,8 @@ In the diagram, you write the I/O awaitable, and sometimes the I/O backend and t
   Only one of them may resume the coroutine, so each one must first win an atomic claim.
 * An executor implements the cpp:Executor[] concept.
   Its `context()` returns the cpp:execution_context[] that created it.
-  An event loop that runs coroutines resumes each queued cpp:coro_chain[] with `c.resume()`, which restores the coroutine's frame allocator automatically.
-* An execution context that is destroyed with work still queued destroys or resets each queued cpp:coro_chain[] instead of resuming it.
+  An event loop that runs coroutines resumes each queued cpp:work_item[] with `w.resume()`, which restores a coroutine chain's frame allocator automatically.
+* An execution context that is destroyed with work still queued destroys or resets each queued cpp:work_item[] instead of resuming it.
 * To start Capy tasks from another event loop, use cpp:run_async[] with an executor for that loop.
 
 Read next:

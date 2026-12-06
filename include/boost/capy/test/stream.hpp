@@ -15,7 +15,7 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -451,7 +451,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{state_, index_, std::move(buffers)};
+        return awaitable{this->state_, this->index_, std::move(buffers)};
     }
 
     /** Asynchronously write data to the stream.
@@ -552,7 +552,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{state_, index_, std::move(buffers)};
+        return awaitable{this->state_, this->index_, std::move(buffers)};
     }
 
     /** Inject data into this stream's peer for reading.

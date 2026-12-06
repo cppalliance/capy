@@ -13,7 +13,6 @@
 
 #include <boost/capy/detail/config.hpp>
 
-#include <coroutine>
 #include <memory_resource>
 
 /*  Design rationale (pdimov):
@@ -143,45 +142,6 @@ set_current_frame_allocator(
 {
     detail::current_frame_allocator_ref() = mr;
 }
-
-/** Resume a coroutine handle with frame-allocator TLS protection.
-
-    Saves the current thread-local frame allocator before
-    calling `h.resume()`, then restores it after the call
-    returns. This prevents a resumed coroutine's
-    `await_resume` from permanently overwriting the caller's
-    allocator value.
-
-    Between a coroutine's resumption and its next child
-    invocation, arbitrary user code may run. If that code
-    resumes a coroutine from a different chain on this
-    thread, the other coroutine's `await_resume` overwrites
-    TLS with its own allocator. Without save/restore, the
-    original coroutine's next child would allocate from
-    the wrong resource.
-
-    Event loops, strand dispatch loops, and any code that
-    calls `.resume()` on a coroutine handle should use
-    this function instead of calling `.resume()` directly.
-    See the @ref Executor concept documentation for details.
-
-    @note An exception escaping the resumed coroutine calls
-    `std::terminate`.
-
-    @param h The coroutine handle to resume.
-
-    @see @ref get_current_frame_allocator, @ref set_current_frame_allocator
-*/
-// tag::safe_resume[]
-inline void
-safe_resume(std::coroutine_handle<> h) noexcept
-{
-    auto*& slot = detail::current_frame_allocator_ref();
-    auto* const saved = slot;
-    h.resume();
-    slot = saved;
-}
-// end::safe_resume[]
 
 } // namespace capy
 } // namespace boost

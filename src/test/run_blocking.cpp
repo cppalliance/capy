@@ -9,7 +9,7 @@
 
 #include <boost/capy/test/run_blocking.hpp>
 
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -32,7 +32,7 @@ struct blocking_context::impl
 {
     std::mutex mtx;
     std::condition_variable cv;
-    chain_queue queue;
+    work_queue queue;
     std::exception_ptr ep;
     std::size_t outstanding_work = 0;
     bool done = false;
@@ -51,7 +51,7 @@ blocking_context::~blocking_context()
     {
         for(;;)
         {
-            chain_queue batch;
+            work_queue batch;
             {
                 std::lock_guard<std::mutex> lock(impl_->mtx);
                 if(impl_->queue.empty())
@@ -136,7 +136,7 @@ blocking_context::run()
 
     for(;;)
     {
-        coro_chain c;
+        work_item w;
         {
             std::unique_lock<std::mutex> lock(impl_->mtx);
             impl_->cv.wait(lock, [&] {
@@ -146,10 +146,10 @@ blocking_context::run()
             if(impl_->done && impl_->queue.empty() &&
                 impl_->outstanding_work == 0)
                 break;
-            c = impl_->queue.pop();
+            w = impl_->queue.pop();
         }
-        if(c)
-            c.resume();
+        if(w)
+            w.resume();
     }
     if(impl_->ep)
         std::rethrow_exception(impl_->ep);
@@ -159,12 +159,12 @@ blocking_context::run()
 
 void
 blocking_context::enqueue(
-    coro_chain&& c)
+    work_item&& w)
 {
-    if(!c)
+    if(!w)
         return;
     std::lock_guard<std::mutex> lock(impl_->mtx);
-    impl_->queue.push(std::move(c));
+    impl_->queue.push(std::move(w));
     impl_->cv.notify_one();
 }
 
@@ -207,9 +207,9 @@ blocking_executor::dispatch(
 
 void
 blocking_executor::post(
-    coro_chain&& c) const
+    work_item&& w) const
 {
-    ctx_->enqueue(std::move(c));
+    ctx_->enqueue(std::move(w));
 }
 
 } // namespace test

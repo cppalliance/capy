@@ -9,7 +9,7 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
 
 #include <boost/capy/ex/await_context.hpp>
@@ -278,9 +278,9 @@ struct counting_executor
         post(std::move(c));
         return std::noop_coroutine();
     }
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        std::ignore = c.release_handle();
+        std::ignore = w.release();
         ++*posts;
     }
 };
@@ -366,7 +366,7 @@ struct abandon_test
         constexpr int count = 1000;
         int inner_down = 0, outer_down = 0, server_down = 0;
         parked slot;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         auto inner = [](parking_lot& l, destroy_count_t) -> task<void>
         {
@@ -689,7 +689,7 @@ struct abandon_test
     // An owner reads its segment's result once the segment completes.
     void testAbandonableSeesCompletion()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         parked slot;
         std::optional<int> out;
@@ -712,7 +712,7 @@ struct abandon_test
     // Abandoning the parked child resumes the owner with no result.
     void testAbandonableSeesAbandon()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         parked slot;
         std::optional<int> out;

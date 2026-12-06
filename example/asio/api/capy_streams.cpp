@@ -19,7 +19,7 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/asio.hpp>
 #include <boost/capy/concept/stream.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
@@ -255,7 +255,7 @@ public:
         return std::noop_coroutine();
     }
 
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         try
         {

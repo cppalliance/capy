@@ -13,7 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/type_id.hpp>
 #include <concepts>
 #include <coroutine>
@@ -94,7 +94,7 @@ class any_executor
         virtual void on_work_started() const noexcept = 0;
         virtual void on_work_finished() const noexcept = 0;
         virtual std::coroutine_handle<> dispatch(coro_chain&&) const = 0;
-        virtual void post(coro_chain&&) const = 0;
+        virtual void post(work_item&&) const = 0;
         virtual bool equals(impl_base const*) const noexcept = 0;
         virtual detail::type_info const& target_type() const noexcept = 0;
         virtual void const* target_ptr() const noexcept = 0;
@@ -131,9 +131,9 @@ class any_executor
             return ex_.dispatch(std::move(c));
         }
 
-        void post(coro_chain&& c) const override
+        void post(work_item&& w) const override
         {
-            ex_.post(std::move(c));
+            ex_.post(std::move(w));
         }
 
         bool equals(impl_base const* other) const noexcept override
@@ -296,9 +296,9 @@ public:
 
         @param c The coroutine chain to post; ownership is transferred on success.
     */
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        p_->post(std::move(c));
+        p_->post(std::move(w));
     }
 
     /** Compare two executor wrappers for equality.

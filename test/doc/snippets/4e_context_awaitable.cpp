@@ -13,7 +13,7 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/thread_pool.hpp>

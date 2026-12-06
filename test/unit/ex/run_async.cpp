@@ -98,9 +98,9 @@ struct sync_executor
         return c.release_handle();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        c.resume();
+        w.resume();
     }
 };
 
@@ -111,11 +111,11 @@ static_assert(Executor<sync_executor>);
 /// Queuing executor - queues for manual execution.
 struct queue_executor
 {
-    std::queue<coro_chain>* queue_;
+    std::queue<work_item>* queue_;
     test_io_context* ctx_ = nullptr;
     static test_io_context default_ctx_;
 
-    explicit queue_executor(std::queue<coro_chain>& q)
+    explicit queue_executor(std::queue<work_item>& q)
         : queue_(&q)
     {
     }
@@ -139,9 +139,9 @@ struct queue_executor
         return std::noop_coroutine();
     }
 
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        queue_->push(std::move(c));
+        queue_->push(std::move(w));
     }
 };
 
@@ -186,7 +186,7 @@ struct refusing_executor
         throw_test_exception("dispatch");
     }
 
-    void post(coro_chain&&) const
+    void post(work_item&&) const
     {
         throw_test_exception("post");
     }
@@ -334,7 +334,7 @@ struct run_async_test
         alloc_counts st;
         int task_down = 0, handler_down = 0;
         {
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             queuing_executor ex(q);
             auto probe = [](destroy_count_t) -> task<void> { co_return; };
             run_async(ex, counting_allocator<std::byte>(st),
@@ -359,7 +359,7 @@ struct run_async_test
         int task_down = 0, handler_down = 0;
         lease_resource mr;
         {
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             queuing_executor ex(q);
             auto probe = [](destroy_count_t) -> task<void> { co_return; };
             run_async(ex, &mr,
@@ -739,7 +739,7 @@ struct run_async_test
         // Three tasks on the same executor: one with a scoped stop token,
         // two with the default (empty) token. Cancelling the scoped token
         // should only affect that task, not the others.
-        std::queue<coro_chain> queue;
+        std::queue<work_item> queue;
         queue_executor d(queue);
 
         bool default_1_stopped = true;
@@ -882,7 +882,7 @@ struct run_async_test
     void
     testAsyncDispatcherBasic()
     {
-        std::queue<coro_chain> queue;
+        std::queue<work_item> queue;
         queue_executor d(queue);
         int result = 0;
 
@@ -906,7 +906,7 @@ struct run_async_test
     void
     testAsyncDispatcherMultiple()
     {
-        std::queue<coro_chain> queue;
+        std::queue<work_item> queue;
         queue_executor d(queue);
         int sum = 0;
 

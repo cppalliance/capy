@@ -11,7 +11,7 @@
 #define BOOST_CAPY_TEST_UNIT_EX_PRIORITY_EXECUTOR_HPP
 
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
@@ -33,8 +33,8 @@ namespace test {
 struct priority_executor_state
 {
     std::mutex mutex;
-    chain_queue high_q;
-    chain_queue low_q;
+    work_queue high_q;
+    work_queue low_q;
     bool locked = false;
     std::atomic<std::thread::id> dispatch_thread{};
 };
@@ -62,7 +62,7 @@ struct priority_invoker
 };
 
 inline void
-drain_list(chain_queue& q) noexcept
+drain_list(work_queue& q) noexcept
 {
     while(auto c = q.pop())
         c.resume();
@@ -77,8 +77,8 @@ make_priority_invoker(priority_executor_state* s)
             std::this_thread::get_id(),
             std::memory_order_release);
 
-        chain_queue high_batch;
-        chain_queue low_batch;
+        work_queue high_batch;
+        work_queue low_batch;
         {
             std::lock_guard<std::mutex> lk(s->mutex);
             high_batch = std::move(s->high_q);
@@ -116,21 +116,21 @@ class priority_executor
     enum class priority { high, low };
 
     void
-    enqueue_under_lock(coro_chain&& c, priority p) const noexcept
+    enqueue_under_lock(work_item&& w, priority p) const noexcept
     {
         if(p == priority::high)
-            state_->high_q.push(std::move(c));
+            state_->high_q.push(std::move(w));
         else
-            state_->low_q.push(std::move(c));
+            state_->low_q.push(std::move(w));
     }
 
     void
-    post_with_priority(coro_chain&& c, priority p) const
+    post_with_priority(work_item&& w, priority p) const
     {
         bool first;
         {
             std::lock_guard<std::mutex> lk(state_->mutex);
-            enqueue_under_lock(std::move(c), p);
+            enqueue_under_lock(std::move(w), p);
             first = !state_->locked;
             if(first) state_->locked = true;
         }
@@ -196,21 +196,21 @@ public:
     }
 
     void
-    post(coro_chain&& c) const
+    post(work_item&& w) const
     {
-        post_with_priority(std::move(c), priority::low);
+        post_with_priority(std::move(w), priority::low);
     }
 
     void
-    post_high(coro_chain&& c) const
+    post_high(work_item&& w) const
     {
-        post_with_priority(std::move(c), priority::high);
+        post_with_priority(std::move(w), priority::high);
     }
 
     void
-    post_low(coro_chain&& c) const
+    post_low(work_item&& w) const
     {
-        post_with_priority(std::move(c), priority::low);
+        post_with_priority(std::move(w), priority::low);
     }
 };
 

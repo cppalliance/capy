@@ -39,10 +39,10 @@ rationale behind them.
 Both methods schedule a coroutine for execution, but with different semantics:
 
 `dispatch(c)`::
-Returns a xref:glossary.adoc#coroutine-handle[coroutine handle] and never resumes the coroutine itself. When resuming inline is safe, it returns `c.h`, and the caller resumes it by symmetric transfer. One such case is a thread that already runs the executor's work. Otherwise it queues the work and returns `std::noop_coroutine()`.
+Returns a xref:glossary.adoc#coroutine-handle[coroutine handle] and never resumes the coroutine itself. When resuming inline is safe, it returns `c.release_handle()`, and the caller resumes it by symmetric transfer. One such case is a thread that already runs the executor's work. Otherwise it queues the work and returns `std::noop_coroutine()`.
 
-`post(c)`::
-Always queues the xref:glossary.adoc#continuation[continuation] for later execution. Never executes inline. Returns void. Use when you need guaranteed asynchrony.
+`post(w)`::
+Always queues the cpp:work_item[] (including any cpp:coro_chain[]) for later execution. Never executes inline. Returns void. Use when you need guaranteed asynchrony.
 
 === context()
 

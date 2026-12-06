@@ -12,7 +12,7 @@
 #define BOOST_CAPY_EX_ASYNC_WAKER_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/await_context.hpp>

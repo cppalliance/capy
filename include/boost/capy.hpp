@@ -52,7 +52,8 @@
 #include <boost/capy/concept/write_stream.hpp>
 
 // Execution
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/work.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/async_mutex.hpp>

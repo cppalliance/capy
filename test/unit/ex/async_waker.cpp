@@ -39,7 +39,7 @@ class worker
 {
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<coro_chain> q_;
+    std::deque<work_item> q_;
     bool running_ = false;
     bool stop_ = false;
     std::thread t_;
@@ -84,11 +84,11 @@ public:
         return q_.empty() && !running_;
     }
 
-    void push(coro_chain&& c)
+    void push(work_item&& w)
     {
         {
             std::lock_guard<std::mutex> lk(m_);
-            q_.push_back(std::move(c));
+            q_.push_back(std::move(w));
         }
         cv_.notify_one();
     }
@@ -113,9 +113,9 @@ struct worker_executor
         w_->push(std::move(c));
         return std::noop_coroutine();
     }
-    void post(coro_chain&& c) const
+    void post(work_item&& w) const
     {
-        w_->push(std::move(c));
+        w_->push(std::move(w));
     }
 };
 
@@ -355,7 +355,7 @@ struct async_waker_test
     void testDestroyWaitingFrame()
     {
         async_waker waker;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         int down = 0;
         auto t = [](async_waker& wk, destroy_count_t) -> task<void>
@@ -400,7 +400,7 @@ struct async_waker_test
             auto [e] = co_await wk.wait();
             out = e;
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q))(waiter(*w, ec, destroy_count_t(down)));
         pump(q);
         w.reset();
@@ -451,7 +451,7 @@ struct async_waker_test
     {
         int down = 0;
         auto p = std::make_unique<async_waker>();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto waiter = [](async_waker& x, destroy_count_t) -> task<void>
         {
             std::ignore = co_await x.wait();
@@ -516,7 +516,7 @@ struct async_waker_test
             auto [e] = co_await wk.wait();
             out = e;
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q), ss.get_token(),
             std::allocator<std::byte>{})(waiter(*w, ec));
         pump(q);
@@ -541,7 +541,7 @@ struct async_waker_test
             auto [e] = co_await wk.wait();
             out = e;
         };
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         run_async(queuing_executor(q), ss.get_token())(waiter(*w, ec));
         pump(q);
         w.reset();
@@ -556,7 +556,7 @@ struct async_waker_test
     void testStopClaimedWaiterOutlivesWaker()
     {
         auto p = std::make_unique<async_waker>();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         std::stop_source ss;
         int down = 0;
         auto waiter = [](async_waker& x, destroy_count_t) -> task<void>
@@ -579,7 +579,7 @@ struct async_waker_test
     void testWakeClaimedWaiterOutlivesWaker()
     {
         auto p = std::make_unique<async_waker>();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int down = 0;
         auto waiter = [](async_waker& x, destroy_count_t) -> task<void>
         {
@@ -618,9 +618,9 @@ struct async_waker_test
                 std::ignore = c.release_handle();
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const noexcept
+            void post(work_item&& w) const noexcept
             {
-                std::ignore = c.release_handle();
+                std::ignore = w.release();
             }
         };
 

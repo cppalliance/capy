@@ -12,6 +12,7 @@
 
 #include <boost/capy/error.hpp>
 #include <boost/capy/task.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 

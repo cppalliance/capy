@@ -635,7 +635,7 @@ struct run_test
     // Executor that queues posts and counts outstanding work.
     struct counting_queue_executor
     {
-        std::queue<coro_chain>* q_;
+        std::queue<work_item>* q_;
         int* work_;
 
         bool operator==(counting_queue_executor const& o) const noexcept
@@ -653,9 +653,9 @@ struct run_test
             q_->push(std::move(c));
             return std::noop_coroutine();
         }
-        void post(coro_chain&& c) const
+        void post(work_item&& w) const
         {
-            q_->push(std::move(c));
+            q_->push(std::move(w));
         }
     };
 
@@ -716,7 +716,7 @@ struct run_test
     void testInnerTeardownFreesBeforeResourceOwnerEx()
     {
         lease_resource mr;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int child_down = 0, owner_down = 0, n = 0;
         parked slot;
         queuing_executor caller(q);
@@ -777,7 +777,7 @@ struct run_test
     void testInnerTeardownWithRunExAllocator()
     {
         alloc_counts st;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int child_down = 0, parent_down = 0, n = 0;
         parked slot;
         {
@@ -809,7 +809,7 @@ struct run_test
     // the caller's executor; running it destroys the parent there.
     void testInnerTeardownReapsParentOnCallerExecutor()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int work = 0, child_down = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -844,7 +844,7 @@ struct run_test
     {
         struct closing_executor
         {
-            std::queue<coro_chain>* q_;
+            std::queue<work_item>* q_;
             bool* closed_;
 
             bool operator==(closing_executor const& o) const noexcept
@@ -862,16 +862,16 @@ struct run_test
                 post(std::move(c));
                 return std::noop_coroutine();
             }
-            void post(coro_chain&& c) const
+            void post(work_item&& w) const
             {
                 if(*closed_)
-                    c.reset();
+                    w.reset();
                 else
-                    q_->push(std::move(c));
+                    q_->push(std::move(w));
             }
         };
         alloc_counts st;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         bool closed = false;
         int child_down = 0, parent_down = 0, n = 0;
         parked slot;
@@ -901,7 +901,7 @@ struct run_test
     // boundary instead; the inner task and the parent still come down.
     void testClosedInnerExecutorDestroysBoundary()
     {
-        std::queue<coro_chain> q, iq;
+        std::queue<work_item> q, iq;
         bool closed = false;
         int work = 0, child_down = 0, parent_down = 0;
         parked slot;
@@ -940,7 +940,7 @@ struct run_test
     // it still destroys the parent.
     void testDrainedUnwindDestroysParent()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int work = 0, child_down = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -970,7 +970,7 @@ struct run_test
     // resumed.
     void testRunHoldsCallerWork()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int work = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -1000,7 +1000,7 @@ struct run_test
     // still releases run(ex)'s hold.
     void testDrainedParentReleasesWork()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int work = 0, parent_down = 0, n = 0;
         parked slot;
         counting_queue_executor caller{&q, &work};
@@ -1040,7 +1040,7 @@ struct run_test
         {
             throw std::runtime_error("dispatch");
         }
-        void post(coro_chain&&) const
+        void post(work_item&&) const
         {
             throw std::runtime_error("post");
         }
@@ -1052,7 +1052,7 @@ struct run_test
     // so inside a task the throw terminates instead.
     void testRunExPostThrows()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         int work = 0, child_down = 0;
         bool caught = false;
         counting_queue_executor caller{&q, &work};

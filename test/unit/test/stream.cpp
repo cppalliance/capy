@@ -684,7 +684,7 @@ public:
         // Driven manually on a queuing executor for deterministic,
         // non-blocking control (mirrors async_mutex's cancellation test).
         auto [a, b] = make_stream_pair();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 
@@ -758,7 +758,7 @@ public:
         // coroutine, which another thread could then resume and finish
         // while await_suspend still writes to its frame.
         auto [a, b] = make_stream_pair();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
         ss.request_stop();
@@ -798,7 +798,7 @@ public:
         // the stop callback and unlink the pending slot, so a later peer
         // operation does not touch a freed claim flag.
         auto [a, b] = make_stream_pair();
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         queuing_executor ex(q);
         std::stop_source ss;
 

@@ -69,7 +69,7 @@ class gui_app : public capy::execution_context
     std::thread::id const gui_thread_ = std::this_thread::get_id();
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<capy::coro_chain> queue_;
+    std::deque<capy::work_item> queue_;
     bool quit_ = false;
     bool closed_ = false;
 
@@ -89,7 +89,7 @@ public:
         {
             for(;;)
             {
-                capy::coro_chain c;
+                capy::work_item c;
                 {
                     std::lock_guard<std::mutex> lock(m_);
                     if(queue_.empty())
@@ -111,7 +111,7 @@ public:
 
     // Run a coroutine on the GUI thread.  Callable from any thread and
     // never blocks the caller.
-    void post_to_gui_thread(capy::coro_chain&& c)
+    void post_to_gui_thread(capy::work_item&& c)
     {
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -138,7 +138,7 @@ public:
         check(on_gui_thread(), "run() called off the GUI thread");
         for(;;)
         {
-            capy::coro_chain c;
+            capy::work_item c;
             {
                 std::unique_lock<std::mutex> lock(m_);
                 cv_.wait(lock,
@@ -200,7 +200,7 @@ public:
         return std::noop_coroutine();
     }
 
-    void post(capy::coro_chain&& c) const
+    void post(capy::work_item&& c) const
     {
         app_->post_to_gui_thread(std::move(c));
     }

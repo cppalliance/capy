@@ -13,8 +13,8 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/coro_chain.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
@@ -46,7 +46,7 @@ class dispatching_executor
         bool running_in_this_thread() const noexcept { return true; }
     } ctx_;
 
-    void post(capy::coro_chain&&) const {}
+    void post(capy::work_item&&) const {}
 
 public:
     // tag::dispatch_impl[]
@@ -170,7 +170,7 @@ public:
     void on_work_finished() const noexcept;
 
     std::coroutine_handle<> dispatch(capy::coro_chain&& c) const;
-    void post(capy::coro_chain&& c) const;
+    void post(capy::work_item&& w) const;
 
     bool operator==(my_executor const&) const noexcept;
 };

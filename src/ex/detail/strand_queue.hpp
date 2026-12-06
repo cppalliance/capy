@@ -11,7 +11,7 @@
 #ifndef BOOST_CAPY_SRC_EX_DETAIL_STRAND_QUEUE_HPP
 #define BOOST_CAPY_SRC_EX_DETAIL_STRAND_QUEUE_HPP
 
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/work.hpp>
 #include <boost/capy/detail/config.hpp>
 
 #include <utility>
@@ -20,16 +20,16 @@ namespace boost {
 namespace capy {
 namespace detail {
 
-/** Single-threaded intrusive FIFO of pending `coro_chain` items.
+/** Single-threaded intrusive FIFO of pending `work_item` items.
 
-    Wraps @ref chain_queue for strand batching and withdrawal.
+    Wraps @ref work_queue for strand batching and withdrawal.
 */
 class strand_queue
 {
-    chain_queue q_;
+    work_queue q_;
 
 public:
-    using taken_batch = chain_queue;
+    using taken_batch = work_queue;
 
     strand_queue() = default;
     strand_queue(strand_queue const&) = delete;
@@ -42,12 +42,12 @@ public:
     }
 
     void
-    push(coro_chain&& c) noexcept
+    push(work_item&& w) noexcept
     {
-        q_.push(std::move(c));
+        q_.push(std::move(w));
     }
 
-    coro_chain
+    work_item
     pop_front() noexcept
     {
         return q_.pop();
@@ -63,8 +63,8 @@ public:
     void
     dispatch_batch(taken_batch& batch)
     {
-        while(auto c = batch.pop())
-            c.resume();
+        while(auto w = batch.pop())
+            w.resume();
     }
 
     static

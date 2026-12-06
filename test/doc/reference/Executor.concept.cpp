@@ -59,7 +59,7 @@ public:
         return std::noop_coroutine();
     }
 
-    void post( capy::coro_chain&& ) const
+    void post( capy::work_item&& ) const
     {
         // enqueue for later execution on this executor's context
     }
@@ -81,7 +81,7 @@ public:
 
     std::coroutine_handle<> dispatch(
         capy::coro_chain&& c ) const;
-    void post( capy::coro_chain&& c ) const;
+    void post( capy::work_item&& w ) const;
 
     bool operator==( E const& ) const noexcept;
 };

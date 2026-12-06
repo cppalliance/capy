@@ -37,7 +37,7 @@ The destructor tears the loop down in five steps:
 
 . Reset `owner_`, so `dispatch` no longer resumes anything inline.
 . Call `shutdown()`, so each service gives up its work.
-. Clear `queue_`, so each queued cpp:coro_chain[] is destroyed and unwinds its chain in place.
+. Clear `queue_`, so each queued cpp:work_item[] is destroyed and unwinds or cleans up in place.
 . Call `destroy()`. No service may be created after this call.
 . Clear `queue_` once more, for any work a service destructor posts anyway.
 
@@ -50,7 +50,7 @@ The nested `executor_type` must provide:
 * cpp:Executor::context[context()] -- returns a reference to the owning cpp:execution_context[]
 * cpp:Executor::on_work_started[on_work_started()] / cpp:Executor::on_work_finished[on_work_finished()] -- work-tracking hooks
 * `dispatch(c)` -- resume immediately if already on this context, otherwise enqueue. Takes a cpp:coro_chain[]`&&` and returns `std::coroutine_handle<>`.
-* `post(c)` -- always enqueue for later execution. Takes a `coro_chain&&`.
+* `post(w)` - always enqueue for later execution. Takes a cpp:work_item[]`&&` (which accepts `coro_chain&&` directly).
 * cpp:Executor::operator==[+operator==+] -- compare two executors for identity
 
 [source,cpp]
@@ -78,7 +78,7 @@ include::example$custom-executor/custom_executor.cpp[tag=drive,indent=0]
 
 cpp:run_async[] dispatches the initial coroutine. The loop is not running yet, so `dispatch` enqueues it. `loop.run()` drains the queue, resuming coroutines one by one until all work completes.
 
-`run()` uses `capy::safe_resume(h)` instead of `h.resume()`. This saves and restores the thread-local xref:glossary.adoc#frame-allocator[frame allocator] around each resumption, preventing coroutines from spoiling each other's allocator. All custom executor event loops must use cpp:safe_resume[] -- see xref:4.coroutines/4h.allocators.adoc#_tls_preservation[TLS Preservation] for details.
+`run()` invokes `c.resume()` on each queued cpp:work_item[], which restores a coroutine chain's thread-local xref:glossary.adoc#frame-allocator[frame allocator] automatically. Custom executor event loops that resume a raw `std::coroutine_handle<>` directly must use cpp:safe_resume[] - see xref:4.coroutines/4h.allocators.adoc#_tls_preservation[TLS Preservation] for details.
 
 == Output
 

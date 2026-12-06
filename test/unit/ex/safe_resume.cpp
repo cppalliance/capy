@@ -9,6 +9,7 @@
 
 // Test that header file is self-contained.
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 
 #include "test_suite.hpp"
 

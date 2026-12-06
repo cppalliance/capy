@@ -70,7 +70,7 @@ struct guard_test_executor
     }
 
     void
-    post(coro_chain&&) const
+    post(work_item&&) const
     {
     }
 };

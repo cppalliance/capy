@@ -12,7 +12,7 @@
 #define BOOST_CAPY_EX_THREAD_POOL_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/coro_chain.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <coroutine>
 #include <boost/capy/ex/execution_context.hpp>
 #include <cstddef>
@@ -307,7 +307,7 @@ public:
     */
     BOOST_CAPY_DECL
     void
-    post(coro_chain&& c) const;
+    post(work_item&& w) const;
 
     /** Return true if two executors refer to the same thread pool.
 

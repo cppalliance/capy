@@ -542,7 +542,7 @@ struct when_any_vector_test
     void
     testLongLivedTasksCancelled()
     {
-        std::queue<coro_chain> work_queue;
+        std::queue<work_item> work_queue;
         queuing_executor ex(work_queue);
 
         std::atomic<int> cancelled_count{0};
@@ -1126,7 +1126,7 @@ struct when_any_results_test
     void testRunnersDestroyedBeforeStartDestroyParent()
     {
         int a_down = 0, b_down = 0, parent_down = 0;
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         auto branch = [](destroy_count_t) -> task<results<>>
         {
             co_return results<>{};
@@ -1386,7 +1386,7 @@ struct when_any_results_test
     // sanitizer, and only libstdc++'s callback order makes it reachable.
     void testStopLosingLastBranch()
     {
-        std::queue<coro_chain> q;
+        std::queue<work_item> q;
         bool closed = false;
         int parent_down = 0;
         async_event ev;
@@ -1420,7 +1420,7 @@ struct when_any_results_test
         for(bool range : {false, true})
         {
             lease_resource mr;
-            std::queue<coro_chain> q;
+            std::queue<work_item> q;
             bool closed = false;
             int owner_down = 0;
             auto branch = []() -> task<results<>>
