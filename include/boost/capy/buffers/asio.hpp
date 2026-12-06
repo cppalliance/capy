@@ -34,17 +34,22 @@ constexpr bool is_native_asio_v = false;
 template<class BS>
 constexpr bool is_native_asio_v<BS,
     std::enable_if_t<
-        std::is_convertible_v<BS, asio::const_buffer>>> = true;
+        std::is_convertible_v<BS const&, asio::const_buffer> ||
+        std::is_convertible_v<BS const&, asio::mutable_buffer>>> = true;
 
 template<class BS>
 constexpr bool is_native_asio_v<BS,
     std::enable_if_t<
-        !std::is_convertible_v<BS, asio::const_buffer> &&
+        !std::is_convertible_v<BS const&, asio::const_buffer> &&
+        !std::is_convertible_v<BS const&, asio::mutable_buffer> &&
         std::ranges::bidirectional_range<BS const> &&
-        std::ranges::common_range<BS const> &&
-        std::is_convertible_v<
-            std::ranges::range_value_t<BS const>,
-            asio::const_buffer>>> = true;
+        std::ranges::common_range<BS const> && (
+            std::is_convertible_v<
+                std::ranges::range_reference_t<BS const>,
+                asio::const_buffer> ||
+            std::is_convertible_v<
+                std::ranges::range_reference_t<BS const>,
+                asio::mutable_buffer>)>> = true;
 
 /** Adapts a buffer sequence so its iterators yield the other library's buffer type.
 
@@ -63,13 +68,29 @@ template<
 class buffer_sequence_adaptor
 {
     static constexpr bool native_asio = NativeAsio;
+    static constexpr bool is_single_asio =
+        native_asio && (
+            std::is_convertible_v<BufferSequence const&, asio::const_buffer> ||
+            std::is_convertible_v<BufferSequence const&, asio::mutable_buffer>);
 
     static auto get_begin(BufferSequence const& bs) noexcept
     {
-        if constexpr (native_asio)
+        if constexpr (is_single_asio)
+            return std::addressof(bs);
+        else if constexpr (native_asio)
             return asio::buffer_sequence_begin(bs);
         else
             return capy::buffer_sequence_begin(bs);
+    }
+
+    static auto get_end(BufferSequence const& bs) noexcept
+    {
+        if constexpr (is_single_asio)
+            return std::addressof(bs) + 1;
+        else if constexpr (native_asio)
+            return asio::buffer_sequence_end(bs);
+        else
+            return capy::buffer_sequence_end(bs);
     }
 
     using source_iterator = decltype(
@@ -92,14 +113,20 @@ public:
 
     public:
         using value_type = buffer_sequence_adaptor::value_type;
+        struct arrow_proxy
+        {
+            value_type v_;
+            value_type const* operator->() const noexcept { return &v_; }
+        };
         using reference = value_type;
-        using pointer = void;
+        using pointer = arrow_proxy;
         using difference_type = std::ptrdiff_t;
 
-        using iterator_category = std::conditional_t<
+        using iterator_concept = std::conditional_t<
             std::random_access_iterator<source_iterator>,
             std::random_access_iterator_tag,
             std::bidirectional_iterator_tag>;
+        using iterator_category = iterator_concept;
 
         const_iterator() = default;
 
@@ -113,6 +140,11 @@ public:
         {
             source_value_type b(*it_);
             return value_type(b.data(), b.size());
+        }
+
+        arrow_proxy operator->() const noexcept
+        {
+            return arrow_proxy{**this};
         }
 
         const_iterator&
@@ -254,23 +286,13 @@ public:
     const_iterator
     begin() const noexcept
     {
-        if constexpr (native_asio)
-            return const_iterator(
-                asio::buffer_sequence_begin(bs_));
-        else
-            return const_iterator(
-                capy::buffer_sequence_begin(bs_));
+        return const_iterator(get_begin(bs_));
     }
 
     const_iterator
     end() const noexcept
     {
-        if constexpr (native_asio)
-            return const_iterator(
-                asio::buffer_sequence_end(bs_));
-        else
-            return const_iterator(
-                capy::buffer_sequence_end(bs_));
+        return const_iterator(get_end(bs_));
     }
 
 private:
@@ -298,6 +320,7 @@ private:
 */
 template<class BS>
     requires ConstBufferSequence<std::remove_cvref_t<BS>> &&
+        std::constructible_from<std::remove_cvref_t<BS>, BS> &&
         (ConstBuffer<std::remove_cvref_t<BS>> || (
             std::ranges::bidirectional_range<std::remove_cvref_t<BS> const> &&
             std::ranges::common_range<std::remove_cvref_t<BS> const>))
@@ -344,13 +367,13 @@ from_asio(BS&& bs)
     using Seq = std::remove_cvref_t<BS>;
 
     constexpr bool is_mutable = [] {
-        if constexpr (std::is_convertible_v<Seq, asio::mutable_buffer>)
+        if constexpr (std::is_convertible_v<Seq const&, asio::mutable_buffer>)
             return true;
-        else if constexpr (std::is_convertible_v<Seq, asio::const_buffer>)
+        else if constexpr (std::is_convertible_v<Seq const&, asio::const_buffer>)
             return false;
         else
             return std::is_convertible_v<
-                std::ranges::range_value_t<Seq>,
+                std::ranges::range_reference_t<Seq const>,
                 asio::mutable_buffer>;
     }();
 

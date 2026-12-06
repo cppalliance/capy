@@ -110,7 +110,7 @@ public:
 */
 template<class Seq>
     requires ConstBufferSequence<Seq> &&
-        std::convertible_to<Seq, const_buffer>
+        ConstBuffer<Seq>
 class consuming_buffers<Seq>
 {
 public:
