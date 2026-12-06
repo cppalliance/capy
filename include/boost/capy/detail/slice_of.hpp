@@ -83,11 +83,18 @@ public:
         std::size_t   back_skip_  = 0;
 
     public:
+        struct arrow_proxy
+        {
+            buffer_type v_;
+            buffer_type const* operator->() const noexcept { return &v_; }
+        };
+
+        using iterator_concept  = std::bidirectional_iterator_tag;
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type        = buffer_type;
-        using difference_type    = std::ptrdiff_t;
-        using pointer            = value_type*;
-        using reference          = value_type;
+        using difference_type   = std::ptrdiff_t;
+        using pointer           = arrow_proxy;
+        using reference         = value_type;
 
         const_iterator() noexcept = default;
 
@@ -121,6 +128,11 @@ public:
             ++next;
             auto const back_n = (next == anchor_last_) ? back_skip_ : 0;
             return adjust(buf, front_n, back_n);
+        }
+
+        arrow_proxy operator->() const noexcept
+        {
+            return arrow_proxy{**this};
         }
 
         const_iterator& operator++() noexcept { ++cur_; return *this; }
@@ -189,6 +201,12 @@ public:
         }
         last_ = cursor;
     }
+
+    slice_of(
+        BS const&&,
+        std::size_t,
+        std::size_t =
+            (std::numeric_limits<std::size_t>::max)()) = delete;
 
     /** Construct directly from a positioned iterator range.
 

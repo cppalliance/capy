@@ -157,6 +157,27 @@ struct consuming_buffers_test
     }
 
     void
+    testRvalueConversionDoesNotSelectSingleBuffer()
+    {
+        struct range_with_rvalue_conv : std::array<mutable_buffer, 2>
+        {
+            operator const_buffer() && noexcept { return {}; }
+        };
+
+        static_assert(!ConstBuffer<range_with_rvalue_conv>);
+        static_assert(MutableBufferSequence<range_with_rvalue_conv>);
+
+        char a[4] = {'a', 'b', 'c', 'd'};
+        char b[4] = {'e', 'f', 'g', 'h'};
+        range_with_rvalue_conv seq{{{
+            mutable_buffer(a, 4), mutable_buffer(b, 4) }}};
+        consuming_buffers consuming(seq);
+        BOOST_TEST_EQ(buffer_size(consuming.data()), 8u);
+        consuming.consume(5);
+        BOOST_TEST_EQ(flatten(consuming.data()), "fgh");
+    }
+
+    void
     run()
     {
         testNotABufferSequence();
@@ -166,6 +187,7 @@ struct consuming_buffers_test
         testConsumeAcrossBuffers();
         testIncrementalConsume();
         testConsumeAllAndClamp();
+        testRvalueConversionDoesNotSelectSingleBuffer();
     }
 };
 

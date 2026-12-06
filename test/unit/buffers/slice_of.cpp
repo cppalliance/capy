@@ -158,6 +158,23 @@ struct slice_of_test
     }
 
     void
+    testArrowAndRvalueRejection()
+    {
+        char a[6] = "hello";
+        std::array<mutable_buffer, 1> bufs = { mutable_buffer(a, 5) };
+        detail::slice_of<decltype(bufs)> s(bufs, 1, 3);
+        auto it = s.begin();
+        BOOST_TEST_EQ(it->size(), 3u);
+        BOOST_TEST_EQ(it->data(), a + 1);
+
+        constexpr auto can_construct_rvalue = []<class T>() {
+            return requires { detail::slice_of<T>(T{}, 0); };
+        };
+        static_assert(!can_construct_rvalue.template operator()<const_buffer>());
+        static_assert(!can_construct_rvalue.template operator()<decltype(bufs)>());
+    }
+
+    void
     run()
     {
         testModelsConcept();
@@ -167,6 +184,7 @@ struct slice_of_test
         testFrontAndBackTrim();
         testEmptyAndClamp();
         testSkipsEmptyBuffersAtOffset();
+        testArrowAndRvalueRejection();
     }
 };
 

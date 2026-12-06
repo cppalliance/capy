@@ -438,6 +438,29 @@ struct asio_test
 
         static_assert(!can_to_asio.template operator()<mut_only_capy_seq&>());
         static_assert(!can_from_asio.template operator()<mut_only_asio_seq&>());
+
+        // Non-const conversion operator must be rejected by from_asio
+        struct non_const_asio_conv
+        {
+            operator asio::const_buffer() noexcept { return {}; }
+        };
+        static_assert(!can_from_asio.template operator()<non_const_asio_conv&>());
+
+        // Type convertible only to asio::mutable_buffer (not directly to
+        // asio::const_buffer without two user-defined conversions)
+        struct asio_mut_only
+        {
+            char* p;
+            std::size_t n;
+            operator asio::mutable_buffer() const noexcept { return {p, n}; }
+        };
+        static_assert(can_from_asio.template operator()<asio_mut_only&>());
+        char data[4] = "xyz";
+        auto adapted = from_asio(asio_mut_only{data, 3});
+        static_assert(std::same_as<
+            typename decltype(adapted)::value_type, mutable_buffer>);
+        BOOST_TEST_EQ(adapted.begin()->size(), 3u);
+        BOOST_TEST_EQ(adapted.begin()->data(), data);
     }
 
     void
