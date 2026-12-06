@@ -25,6 +25,9 @@
 #elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__)
 
 #include <pthread.h>
+#if defined(__FreeBSD__)
+#include <pthread_np.h>
+#endif
 #include <cstring>
 
 #endif
