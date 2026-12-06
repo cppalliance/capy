@@ -12,7 +12,6 @@
 #define BOOST_CAPY_TASK_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/concept/executor.hpp>
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
 #include <boost/capy/ex/await_context.hpp>
@@ -20,12 +19,14 @@
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/results.hpp>
 
+#include <concepts>
+#include <coroutine>
 #include <cstdint>
 #include <exception>
+#include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
-#include <variant>
 
 namespace boost {
 namespace capy {
@@ -38,13 +39,16 @@ struct task_return_base
 {
     std::optional<T> result_;
 
-    void return_value(T value)
+    template<typename U = T>
+        requires std::convertible_to<U, T> && std::constructible_from<T, U>
+    void return_value(U&& value) noexcept(std::is_nothrow_constructible_v<T, U>)
     {
-        result_ = std::move(value);
+        result_.emplace(std::forward<U>(value));
     }
 
     T&& result() noexcept
     {
+        BOOST_CAPY_ASSERT(result_.has_value());
         return std::move(*result_);
     }
 };
@@ -52,7 +56,7 @@ struct task_return_base
 template<>
 struct task_return_base<void>
 {
-    void return_void()
+    void return_void() noexcept
     {
     }
 };
@@ -117,6 +121,10 @@ template<typename T = void>
 struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     task
 {
+    static_assert(
+        (!std::is_const_v<T> && !std::is_volatile_v<T>) &&
+        (std::is_void_v<T> || std::is_object_v<T>),
+        "task<T> requires void or a cv-unqualified object type");
     /** Stores `task<T>`'s result and joins the I/O awaitable protocol via `context_awaitable_promise_base`.
 
         This is the promise object the compiler associates with a
@@ -172,7 +180,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
 
             @return A `task` owning the coroutine frame.
         */
-        task get_return_object()
+        task get_return_object() noexcept
         {
             return task{std::coroutine_handle<promise_type>::from_promise(*this)};
         }
@@ -249,7 +257,8 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         */
         void unhandled_exception() noexcept
         {
-            new (&ep_) std::exception_ptr(std::current_exception());
+            ::new (static_cast<void*>(&ep_)) std::exception_ptr(
+                std::current_exception());
             has_ep_ = true;
         }
 
@@ -320,10 +329,12 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     [[nodiscard]] auto await_resume()
         requires detail::is_results_v<T>
     {
-        clear_lent();
         auto h = handle();
+        BOOST_CAPY_ASSERT(h);
+        clear_lent();
         if(h.promise().has_ep_)
             std::rethrow_exception(h.promise().ep_);
+        BOOST_CAPY_ASSERT(h.promise().result_.has_value());
         return std::move(*h.promise().result_);
     }
 
@@ -340,12 +351,16 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     auto await_resume()
         requires (! detail::is_results_v<T>)
     {
-        clear_lent();
         auto h = handle();
+        BOOST_CAPY_ASSERT(h);
+        clear_lent();
         if(h.promise().has_ep_)
             std::rethrow_exception(h.promise().ep_);
         if constexpr (! std::is_void_v<T>)
+        {
+            BOOST_CAPY_ASSERT(h.promise().result_.has_value());
             return std::move(*h.promise().result_);
+        }
         else
             return;
     }
@@ -365,9 +380,12 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
 
         @return The task's coroutine handle, for symmetric transfer.
     */
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<> cont, await_context const* env)
+    std::coroutine_handle<> await_suspend(
+        std::coroutine_handle<> cont,
+        await_context const* env) noexcept
     {
         auto h = handle();
+        BOOST_CAPY_ASSERT(h && !h.done());
         h.promise().set_continuation(cont);
         h.promise().set_environment(env);
         mark_lent(h);
@@ -479,12 +497,13 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
     {
         if(this != &other)
         {
-            destroy_frame();
 #if BOOST_CAPY_TASK_TAGGED_LENT
-            h_ = std::exchange(other.h_, 0);
+            auto const next = std::exchange(other.h_, 0);
 #else
-            h_ = std::exchange(other.h_, nullptr);
+            auto const next = std::exchange(other.h_, nullptr);
 #endif
+            destroy_frame();
+            h_ = next;
         }
         return *this;
     }
@@ -497,6 +516,7 @@ private:
     explicit task(std::coroutine_handle<promise_type> h) noexcept
         : h_(reinterpret_cast<std::uintptr_t>(h.address()))
     {
+        BOOST_CAPY_ASSERT((h_ & std::uintptr_t(1)) == 0);
     }
 
     void mark_lent(std::coroutine_handle<promise_type>) noexcept

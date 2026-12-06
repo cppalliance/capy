@@ -28,7 +28,6 @@
 #include <stop_token>
 #include <type_traits>
 #include <utility>
-#include <variant>
 
 /*
     Allocator Lifetime Strategy

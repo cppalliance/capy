@@ -1929,9 +1929,60 @@ struct task_test
     }
 
     void
+    testMoveAssignFromOwnedTask()
+    {
+        struct holder
+        {
+            std::unique_ptr<task<int>> inner;
+        };
+
+        auto make_inner = []() -> task<int> { co_return 42; };
+        auto make_outer = [](holder) -> task<int> { co_return 1; };
+
+        auto inner_ptr = std::make_unique<task<int>>(make_inner());
+        task<int>* raw_inner = inner_ptr.get();
+        task<int> t = make_outer(holder{std::move(inner_ptr)});
+
+        // t's frame owns *raw_inner; operator= must steal raw_inner's
+        // handle before destroying t's old frame.
+        t = std::move(*raw_inner);
+        BOOST_TEST(t.handle() != nullptr);
+
+        int result = 0;
+        int dispatch_count = 0;
+        test_executor ex(dispatch_count);
+        run_async(ex, [&](int v) { result = v; })(std::move(t));
+        BOOST_TEST_EQ(result, 42);
+    }
+
+    void
+    testReturnMoveConstructibleNonAssignable()
+    {
+        struct record
+        {
+            int const id;
+            record(int i) noexcept : id(i) {}
+            record(record&&) = default;
+            record& operator=(record&&) = delete;
+        };
+
+        static_assert(noexcept(std::declval<task<>&>().await_suspend(
+            std::coroutine_handle<>{}, nullptr)));
+
+        auto make_rec = []() -> task<record> { co_return record{99}; };
+        int got = 0;
+        int dispatch_count = 0;
+        test_executor ex(dispatch_count);
+        run_async(ex, [&](record r) { got = r.id; })(make_rec());
+        BOOST_TEST_EQ(got, 99);
+    }
+
+    void
     run()
     {
         testMoveAssignDestroysHeldFrame();
+        testMoveAssignFromOwnedTask();
+        testReturnMoveConstructibleNonAssignable();
 #if !defined(_WIN32)
         testDestroyLentTaskTerminates();
         testMoveAssignOverLentTaskTerminates();
