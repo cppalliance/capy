@@ -173,9 +173,11 @@ public:
                 if(self_->waker_->claim_armed())
                 {
                     self_->canceled_ = true;
+                    auto ex = self_->ex_;
+                    auto chain = std::move(self_->chain_);
                     self_->claimed_.store(
                         true, std::memory_order_release);
-                    self_->ex_.post(std::move(self_->chain_));
+                    ex.post(std::move(chain));
                 }
             }
         };
@@ -208,20 +210,26 @@ public:
         */
         ~wait_awaiter()
         {
-            if(active_)
-                stop_cb_().~stop_cb_t();
             if(published_ &&
-                !claimed_.load(std::memory_order_acquire))
+                !claimed_.load(std::memory_order_acquire)) [[unlikely]]
             {
                 // Destroyed while still armed (frame torn down
                 // without resuming): deregister so a later
-                // wake cannot touch the dead frame.
+                // wake cannot touch the dead frame. If another
+                // thread already claimed the slot, wait until it
+                // finishes reading this awaiter before returning.
                 int expected = state_armed;
-                waker_->st_.compare_exchange_strong(
+                if(!waker_->st_.compare_exchange_strong(
                     expected, state_empty,
                     std::memory_order_acq_rel,
-                    std::memory_order_acquire);
+                    std::memory_order_acquire))
+                {
+                    while(!claimed_.load(std::memory_order_acquire))
+                        std::this_thread::yield();
+                }
             }
+            if(active_)
+                stop_cb_().~stop_cb_t();
             std::ignore = chain_.release_handle();
         }
 
@@ -449,8 +457,10 @@ public:
                 w->active_ = false;
             }
             w->canceled_ = true;
+            auto ex = w->ex_;
+            auto chain = std::move(w->chain_);
             w->claimed_.store(true, std::memory_order_release);
-            w->ex_.post(std::move(w->chain_));
+            ex.post(std::move(chain));
         }
     }
 
@@ -552,8 +562,10 @@ public:
                 using cb_t = wait_awaiter::stop_cb_t;
                 w->stop_cb_().~cb_t();
                 w->active_ = false;
+                auto ex = w->ex_;
+                auto chain = std::move(w->chain_);
                 w->claimed_.store(true, std::memory_order_release);
-                w->ex_.post(std::move(w->chain_));
+                ex.post(std::move(chain));
                 return;
             }
         } // LCOV_EXCL_LINE armed CAS lost to a stop callback or failed spuriously
