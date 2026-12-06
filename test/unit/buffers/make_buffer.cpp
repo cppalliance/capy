@@ -624,6 +624,40 @@ struct make_buffer_test
     }
 
     void
+    testConstViewAndNonConstIterable()
+    {
+        char buf[10]{};
+        std::span<char> const csp(buf);
+        CAPY_ASSERT_RETURNS(mutable_buffer, csp);
+        CAPY_ASSERT_RETURNS(mutable_buffer, csp, 4);
+        mutable_buffer b = make_buffer(csp);
+        BOOST_TEST_EQ(b.data(), buf);
+        BOOST_TEST_EQ(b.size(), 10u);
+
+        struct mut_only_range
+        {
+            char* p;
+            std::size_t n;
+            char* begin() noexcept { return p; }
+            char* end() noexcept { return p + n; }
+            char* data() noexcept { return p; }
+            std::size_t size() noexcept { return n; }
+        };
+
+        mut_only_range r{buf, 10};
+        CAPY_ASSERT_RETURNS(mutable_buffer, r);
+        constexpr auto can_make_1 = []<class T>() {
+            return requires(T x) { make_buffer(x); };
+        };
+        constexpr auto can_make_2 = []<class T>() {
+            return requires(T x) { make_buffer(x, 4); };
+        };
+        static_assert(can_make_1.template operator()<mut_only_range&>());
+        static_assert(!can_make_1.template operator()<mut_only_range const&>());
+        static_assert(!can_make_2.template operator()<mut_only_range const&>());
+    }
+
+    void
     run()
     {
         testMutableBuffer();
@@ -639,6 +673,7 @@ struct make_buffer_test
         testBoostSpan();
 #endif
         testStringLiteral();
+        testConstViewAndNonConstIterable();
     }
 };
 

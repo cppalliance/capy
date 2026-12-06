@@ -309,10 +309,10 @@ make_buffer(
 
     @return A buffer referring to the range's storage.
 */
-template<detail::non_buffer_contiguous_range T>
+template<detail::const_contiguous_range T>
 [[nodiscard]]
 const_buffer
-make_buffer(T const& data) noexcept
+make_buffer(T&& data) noexcept
 {
     return const_buffer(
         std::ranges::size(data) ? std::ranges::data(data) : nullptr,
@@ -330,11 +330,11 @@ make_buffer(T const& data) noexcept
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the range's storage.
 */
-template<detail::non_buffer_contiguous_range T>
+template<detail::const_contiguous_range T>
 [[nodiscard]]
 const_buffer
 make_buffer(
-    T const& data,
+    T&& data,
     std::size_t max_size) noexcept
 {
     auto const n = std::ranges::size(data) * sizeof(std::ranges::range_value_t<T>);
