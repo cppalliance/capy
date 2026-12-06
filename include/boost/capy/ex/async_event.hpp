@@ -195,7 +195,8 @@ public:
             @param o The awaiter to move from.
         */
         wait_awaiter(wait_awaiter&& o) noexcept
-            : e_(o.e_)
+            : detail::intrusive_list<wait_awaiter>::node()
+            , e_(o.e_)
             , chain_(std::move(o.chain_))
             , ex_(o.ex_)
             , claimed_(o.claimed_.load(
