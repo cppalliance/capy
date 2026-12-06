@@ -257,6 +257,12 @@ public:
             "T must derive from service");
         static_assert(std::is_constructible<T, execution_context&>::value,
             "T must be constructible from execution_context&");
+        if constexpr(get_key<T>::value)
+        {
+            static_assert(
+                std::is_convertible<T&, typename get_key<T>::type&>::value,
+                "T must be convertible to T::key_type");
+        }
 
         struct impl : factory
         {

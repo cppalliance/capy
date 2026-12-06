@@ -86,6 +86,8 @@ use_service_impl(factory& f)
 
     if(auto* p = find_impl(f.t0))
         return *p;
+    if(f.t0 != f.t1 && find_impl(f.t1))
+        detail::throw_invalid_argument();
 
     lock.unlock();
 
@@ -100,6 +102,12 @@ use_service_impl(factory& f)
     {
         delete sp; // LCOV_EXCL_LINE concurrent same-type registration race
         return *p; // LCOV_EXCL_LINE concurrent same-type registration race
+    }
+    if(f.t0 != f.t1 && find_impl(f.t1))
+    {
+        lock.unlock();
+        delete sp;
+        detail::throw_invalid_argument();
     }
 
     sp->next_ = head_;
