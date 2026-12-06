@@ -15,6 +15,7 @@
 #include "test_helpers.hpp"
 
 #include <atomic>
+#include <latch>
 #include <thread>
 #include <vector>
 
@@ -618,8 +619,47 @@ struct execution_context_test
     }
 
     void
+    testDuplicateRegistrationDestructorQueriesContext()
+    {
+        struct racing_service : execution_context::service
+        {
+            execution_context& ctx_;
+            explicit racing_service(execution_context& ctx, std::latch& gate)
+                : ctx_(ctx)
+            {
+                gate.arrive_and_wait();
+            }
+            ~racing_service() override
+            {
+                std::ignore = ctx_.find_service<simple_service>();
+            }
+            void shutdown() override {}
+        };
+
+        test_io_context ctx;
+        std::latch gate(2);
+        std::atomic<int> threw{0};
+        auto worker = [&] {
+            try
+            {
+                ctx.make_service<racing_service>(gate);
+            }
+            catch(std::invalid_argument const&)
+            {
+                threw.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+        std::thread t1(worker);
+        std::thread t2(worker);
+        t1.join();
+        t2.join();
+        BOOST_TEST_EQ(threw.load(), 1);
+    }
+
+    void
     run()
     {
+        testDuplicateRegistrationDestructorQueriesContext();
         testUseServiceKeyTypeConflict();
         testSetFrameAllocatorNullptr();
         testShutdownRacesUseService();
