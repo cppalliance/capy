@@ -13,6 +13,7 @@
 #include "src/ex/detail/strand_queue.hpp"
 #include <boost/capy/detail/intrusive.hpp>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -21,6 +22,7 @@ namespace capy {
 namespace detail {
 
 class strand_service_impl;
+struct strand_service_state;
 
 /** Implementation state for a single strand.
 
@@ -37,6 +39,7 @@ struct strand_impl
     std::atomic<std::thread::id> dispatch_thread_{};
 
     std::atomic<strand_service_impl*> service_{nullptr};
+    std::shared_ptr<strand_service_state> state_;
 
     ~strand_impl();
 };
