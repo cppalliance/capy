@@ -18,6 +18,7 @@
 #include <array>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 #include "test_buffers.hpp"
 
@@ -374,6 +375,35 @@ struct asio_test
     }
 
     void
+    test_from_asio_constraints_and_dual_buf()
+    {
+        constexpr auto can_from_asio = []<class T>() {
+            return requires(T x) { from_asio(x); };
+        };
+        static_assert(!can_from_asio.template operator()<std::vector<int> const&>());
+
+        struct dual_buf
+        {
+            char const* p;
+            std::size_t n;
+            operator const_buffer() const noexcept { return {p, n}; }
+            operator asio::const_buffer() const noexcept { return {p, n}; }
+        };
+
+        auto adapted_to = to_asio(dual_buf{"hi", 2});
+        static_assert(std::same_as<
+            typename decltype(adapted_to)::value_type,
+            asio::const_buffer>);
+        BOOST_TEST_EQ((*adapted_to.begin()).size(), 2u);
+
+        auto adapted_from = from_asio(dual_buf{"hi", 2});
+        static_assert(std::same_as<
+            typename decltype(adapted_from)::value_type,
+            const_buffer>);
+        BOOST_TEST_EQ((*adapted_from.begin()).size(), 2u);
+    }
+
+    void
     run()
     {
         test_to_asio_const();
@@ -388,6 +418,7 @@ struct asio_test
         test_move_semantics();
         test_copy_construct_non_const();
         test_random_access_without_spaceship();
+        test_from_asio_constraints_and_dual_buf();
     }
 };
 
