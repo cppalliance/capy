@@ -1249,8 +1249,19 @@ struct thread_pool_test
     }
 
     void
+    testTarget()
+    {
+        thread_pool pool(1);
+        execution_context& ctx = pool;
+        BOOST_TEST(ctx.target<thread_pool>() == &pool);
+        execution_context const& cctx = pool;
+        BOOST_TEST(cctx.target<thread_pool>() == &pool);
+    }
+
+    void
     run()
     {
+        testTarget();
         testConstruct();
         testGetExecutor();
         testContext();
