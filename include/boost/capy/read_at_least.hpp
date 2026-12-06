@@ -26,7 +26,7 @@ namespace capy {
 
 /** Asynchronously read at least a minimum number of bytes from a stream.
 
-    This is a straightforward extension of @ref read. While @ref read
+    Extends @ref read with a minimum byte threshold. While @ref read
     transfers exactly `buffer_size(buffers)` bytes, `read_at_least`
     transfers at least `n` bytes. The loop stops as soon as `n` bytes
     have been read, even if `buffers` is not yet full. Any bytes beyond
@@ -97,9 +97,9 @@ namespace capy {
     @param stream The stream to read from. If the lifetime of `stream` ends
     before the coroutine finishes, the behavior is undefined.
 
-    @param buffers The buffer sequence to read into. If the lifetime of the
-    buffer sequence represented by `buffers` ends before the coroutine
-    finishes, the behavior is undefined.
+    @param buffers The buffer sequence to read into. Taken by value; the
+    underlying memory regions referenced by `buffers` must remain valid
+    until the coroutine finishes.
 
     @param n The minimum number of bytes to read. If `n` exceeds
     `buffer_size(buffers)`, the await fails with

@@ -736,7 +736,7 @@ auto when_any_void_range_impl(RangeParam awaitables)
 
     Only a child returning !ec can win. Errors and exceptions do not
     claim winner status. If all children fail, an unspecified one of
-    the failures is reported — either an error_code at variant index 0,
+    the failures is reported: either an error_code at variant index 0,
     or a child's exception rethrown.
 
     @par Await-effects

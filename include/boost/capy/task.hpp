@@ -77,9 +77,12 @@ struct task_return_base<void>
 
     @par Await-effects
 
-    Let `t` be a `task<T>`. `co_await t` always suspends the awaiting
-    coroutine, then transfers control directly into the task's coroutine
-    body on the current thread; no executor operation is posted. The task
+    Let `t` be a `task<T>`. Because `task` is move-only, await it as an
+    rvalue (`co_await std::move(t)` or `co_await make_task()`). The
+    await moves ownership of the coroutine frame into the temporary
+    awaiter, suspends the awaiting coroutine, and transfers control
+    directly into the task's coroutine body on the current thread; no
+    executor operation is posted. The task
     records the caller's environment (executor, stop token, and frame
     allocator) by pointer rather than copying it. It propagates that
     environment to every `co_await` inside the body.
@@ -100,9 +103,9 @@ struct task_return_base<void>
     rethrown instead.
 
     @par Await-postcondition
-    The task's coroutine has run to completion and is suspended at its
-    final suspend point. The task still owns the frame, but not the
-    result: the await moves it out, so a task must not be awaited twice.
+    The task's coroutine has run to completion and its frame is
+    destroyed when the `co_await` full-expression ends. The moved-from
+    `task` object is left empty and must not be awaited again.
 
     @par Thread Safety
     Distinct objects: Safe.

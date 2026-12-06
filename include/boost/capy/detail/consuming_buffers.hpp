@@ -29,7 +29,7 @@ namespace detail {
     `data()`, and `consume(n)` advances past `n` transferred bytes **in
     place**.
 
-    It is deliberately **not** itself a buffer sequence — it hands out the
+    It is deliberately **not** itself a buffer sequence - it hands out the
     remaining bytes through `data()` (returning a `slice_of` view). It
     **borrows** the underlying sequence (iterators + a consumed-byte offset).
     The sequence must outlive the cursor. That is the natural case when the

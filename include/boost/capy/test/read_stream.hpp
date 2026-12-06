@@ -155,8 +155,8 @@ public:
             // The operation completes synchronously, but await_suspend
             // is the only place await_context is delivered (the promise's
             // context_awaiter forwards it here). Returning false means
-            // the coroutine does not actually suspend — it resumes
-            // immediately — so the read still completes synchronously
+            // the coroutine does not actually suspend - it resumes
+            // immediately - so the read still completes synchronously
             // while having observed the stop token. See await_context, ContextAwaitable.
             bool
             await_suspend(

@@ -308,7 +308,7 @@ concept MutableBuffer =
 
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if the operations used
-    to iterate over the buffer range — such as `.begin()` or the iterator API —
+    to iterate over the buffer range - such as `.begin()` or the iterator API -
     throw, this results in calling `std::terminate()`.
 
     @see @ref const_buffer, @ref MutableBufferSequence
@@ -334,7 +334,7 @@ concept ConstBufferSequence =
 
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if the operations used
-    to iterate over the buffer range — such as `.begin()` or the iterator API —
+    to iterate over the buffer range - such as `.begin()` or the iterator API -
     throw, this results in calling `std::terminate()`.
 
     @see @ref mutable_buffer, @ref ConstBufferSequence
@@ -487,7 +487,7 @@ constexpr struct
 */
 constexpr struct
 {
-    // See note on buffer_size above — same union-storage false positive.
+    // See note on buffer_size above - same union-storage false positive.
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"

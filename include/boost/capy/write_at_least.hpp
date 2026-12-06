@@ -26,7 +26,7 @@ namespace capy {
 
 /** Asynchronously write at least a minimum number of bytes to a stream.
 
-    This is a straightforward extension of @ref write. While @ref write
+    Extends @ref write with a minimum byte threshold. While @ref write
     transfers exactly `buffer_size(buffers)` bytes, `write_at_least`
     transfers at least `n` bytes. The loop stops as soon as `n` bytes
     have been written, even if `buffers` has not been fully consumed.
@@ -95,9 +95,9 @@ namespace capy {
     @param stream The stream to write to. If the lifetime of `stream` ends
     before the coroutine finishes, the behavior is undefined.
 
-    @param buffers The buffer sequence to write. If the lifetime of the
-    buffer sequence represented by `buffers` ends before the coroutine
-    finishes, the behavior is undefined.
+    @param buffers The buffer sequence to write. Taken by value; the
+    underlying memory regions referenced by `buffers` must remain valid
+    until the coroutine finishes.
 
     @param n The minimum number of bytes to write. If `n` exceeds
     `buffer_size(buffers)`, the await fails with
