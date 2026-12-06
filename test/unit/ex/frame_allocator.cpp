@@ -173,6 +173,20 @@ make_hop(
     set_current_frame_allocator(after);
 }
 
+// Reads TLS before suspending, then reads and writes TLS after
+// resuming on a different thread while the first thread is still alive.
+hop_coro
+make_read_write_hop(
+    std::pmr::memory_resource* after,
+    std::pmr::memory_resource*& observed_before,
+    std::pmr::memory_resource*& observed_after_resume)
+{
+    observed_before = get_current_frame_allocator();
+    co_await std::suspend_always{};
+    observed_after_resume = get_current_frame_allocator();
+    set_current_frame_allocator(after);
+}
+
 } // anonymous namespace
 
 struct frame_allocator_test
@@ -197,9 +211,39 @@ struct frame_allocator_test
     }
 
     void
+    testGetAndSetAcrossThreadHop()
+    {
+        auto* t1_alloc = std::pmr::null_memory_resource();
+        auto* t2_alloc = std::pmr::new_delete_resource();
+        std::pmr::memory_resource* observed_before = nullptr;
+        std::pmr::memory_resource* observed_after_resume = nullptr;
+
+        auto coro = make_read_write_hop(
+            t2_alloc, observed_before, observed_after_resume);
+
+        set_current_frame_allocator(t1_alloc);
+        coro.h_.resume();
+        BOOST_TEST(observed_before == t1_alloc);
+
+        std::pmr::memory_resource* t2_final = nullptr;
+        std::thread([&] {
+            set_current_frame_allocator(nullptr);
+            coro.h_.resume();
+            t2_final = get_current_frame_allocator();
+            set_current_frame_allocator(nullptr);
+        }).join();
+
+        BOOST_TEST(observed_after_resume == nullptr);
+        BOOST_TEST(t2_final == t2_alloc);
+        BOOST_TEST(get_current_frame_allocator() == t1_alloc);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void
     run()
     {
         testSetAfterResumeOnAnotherThread();
+        testGetAndSetAcrossThreadHop();
     }
 };
 
