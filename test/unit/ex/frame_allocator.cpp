@@ -10,12 +10,15 @@
 
 // Test that header file is self-contained.
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/frame_alloc_mixin.hpp>
 
 #include "test_suite.hpp"
 
 #include <coroutine>
 #include <exception>
+#include <limits>
 #include <memory_resource>
+#include <new>
 #include <thread>
 #include <utility>
 
@@ -240,10 +243,30 @@ struct frame_allocator_test
     }
 
     void
+    testFrameAllocMixinNullDeleteAndOverflow()
+    {
+        struct S : frame_alloc_mixin {};
+        struct P : detail::process_frame_mixin {};
+
+        S::operator delete(nullptr, sizeof(S));
+        P::operator delete(nullptr, sizeof(P));
+
+        constexpr auto max_sz = (std::numeric_limits<std::size_t>::max)();
+        BOOST_TEST_THROWS(
+            std::ignore = S::operator new(max_sz),
+            std::bad_alloc);
+        BOOST_TEST_THROWS(
+            std::ignore = S::operator new(
+                max_sz - sizeof(std::pmr::memory_resource*) + 1),
+            std::bad_alloc);
+    }
+
+    void
     run()
     {
         testSetAfterResumeOnAnotherThread();
         testGetAndSetAcrossThreadHop();
+        testFrameAllocMixinNullDeleteAndOverflow();
     }
 };
 
