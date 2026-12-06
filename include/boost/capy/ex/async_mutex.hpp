@@ -267,7 +267,8 @@ public:
             @param o The awaiter to move from.
         */
         lock_awaiter(lock_awaiter&& o) noexcept
-            : m_(o.m_)
+            : detail::intrusive_list<lock_awaiter>::node()
+            , m_(o.m_)
             , chain_(std::move(o.chain_))
             , ex_(o.ex_)
             , claimed_(o.claimed_.load(
