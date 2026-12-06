@@ -258,7 +258,11 @@ public:
     {
         if (ex_ == other.ex_)
             return true;
-        if (vt_ != other.vt_)
+        if (vt_ == other.vt_)
+            return vt_->equals(ex_, other.ex_);
+        if (!vt_ || !other.vt_) [[unlikely]]
+            return false;
+        if (*vt_->type_id != *other.vt_->type_id)
             return false;
         return vt_->equals(ex_, other.ex_);
     }
