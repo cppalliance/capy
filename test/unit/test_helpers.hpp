@@ -319,8 +319,8 @@ struct stop_only_awaitable
     ~stop_only_awaitable()
     {
         if (active_.load(std::memory_order_acquire))
-            reinterpret_cast<stop_resume_callback*>(
-                stop_cb_buf_)->~stop_resume_callback();
+            std::launder(reinterpret_cast<stop_resume_callback*>(
+                stop_cb_buf_))->~stop_resume_callback();
     }
 
     bool await_ready() {return false;}

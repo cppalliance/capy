@@ -30,7 +30,9 @@ template<class R>
 using owned_range_t = std::conditional_t<
     std::ranges::forward_range<std::remove_cvref_t<R>&> &&
     std::is_lvalue_reference_v<
-        std::ranges::range_reference_t<std::remove_cvref_t<R>&>>,
+        std::ranges::range_reference_t<std::remove_cvref_t<R>&>> &&
+    !std::is_const_v<std::remove_reference_t<
+        std::ranges::range_reference_t<std::remove_cvref_t<R>&>>>,
     std::remove_cvref_t<R>,
     std::vector<std::ranges::range_value_t<R>>>;
 
@@ -45,9 +47,11 @@ own_range(R&& r)
     else
     {
         owned_range_t<R> v;
-        v.reserve(std::ranges::size(r));
-        for(auto&& a : r)
-            v.push_back(std::move(a));
+        v.reserve(static_cast<std::size_t>(std::ranges::size(r)));
+        auto it = std::ranges::begin(r);
+        auto const end = std::ranges::end(r);
+        for(; it != end; ++it)
+            v.push_back(std::ranges::iter_move(it));
         return v;
     }
 }
