@@ -17,25 +17,38 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
 
-/*
-    Thread pool implementation using a shared work queue.
+#if defined(_WIN32)
+# ifndef NOMINMAX
+#  define NOMINMAX
+# endif
+# ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+# endif
+# include <windows.h>
+#endif
 
-    Work items are owning coro_chain handles stored in a single
-    work_queue protected by a mutex. No per-post heap allocation:
-    chains are linked intrusively through the chain_state embedded in
-    each segment's root promise and consumed via resume() or reset().
-    Worker threads wait on a condition_variable until work is available
-    or stop is requested.
+/*
+    Thread pool implementation using a shared work queue plus per-worker
+    stealable slots.
+
+    Work items are owning coro_chain/work_item handles stored in intrusive
+    work_queue lists with zero per-post heap allocation. External threads
+    post to the global queue under mutex_; worker threads of this pool
+    post continuations to their own cache-line-padded worker_slot when no
+    other worker is idle, avoiding global mutex_ contention and
+    condition_variable wakeups on worker-to-worker hops while remaining
+    stealable by any idle worker.
 
     Threads are started lazily on first post(), under mutex_, to avoid
     spawning threads for pools that are constructed but never used. A
-    stopped pool starts none. Each thread is named
-    with a configurable prefix plus index for debugger visibility.
+    stopped pool starts none. Each thread is named with a configurable
+    prefix plus index for debugger visibility.
 
     Work tracking: on_work_started/on_work_finished maintain the atomic
     outstanding_work_ counter. on_work_started is lock-free, and so is
@@ -56,13 +69,40 @@ namespace capy {
 
 //------------------------------------------------------------------------------
 
+namespace {
+
+#if defined(_WIN32)
+class pool_slot_mutex
+{
+    SRWLOCK lock_ = SRWLOCK_INIT;
+public:
+    void lock() noexcept { AcquireSRWLockExclusive(&lock_); }
+    void unlock() noexcept { ReleaseSRWLockExclusive(&lock_); }
+};
+#else
+using pool_slot_mutex = std::mutex;
+#endif
+
+} // namespace
+
 class thread_pool::impl
 {
-    // Identifies the pool owning the current worker thread, or
-    // nullptr if the calling thread is not a pool worker. Checked
-    // by dispatch() to decide between symmetric transfer (inline
-    // resume) and post.
-    static inline detail::thread_local_ptr<impl const> current_;
+    struct alignas(64) worker_slot
+    {
+        pool_slot_mutex mutex;
+        work_queue queue;
+        std::atomic<bool> has_work{false};
+    };
+
+    struct worker_context
+    {
+        impl* pool;
+        std::size_t index;
+    };
+
+    // Identifies the pool and slot index owning the current worker thread,
+    // or nullptr if the calling thread is not a pool worker.
+    static inline detail::thread_local_ptr<worker_context const> current_;
 
     work_queue queue_;
 
@@ -76,16 +116,14 @@ class thread_pool::impl
         return queue_.pop();
     }
 
-    bool empty() const noexcept
-    {
-        return queue_.empty();
-    }
-
     std::mutex mutex_;
     std::condition_variable work_cv_;
     std::condition_variable done_cv_;
     std::vector<std::thread> threads_;
+    std::unique_ptr<worker_slot[]> slots_;
+    std::atomic<std::size_t> idle_count_{0};
     std::atomic<std::size_t> outstanding_work_{0};
+    std::atomic<bool> stop_flag_{false};
     bool stop_{false};
     bool joined_{false};
     std::size_t num_threads_;
@@ -98,7 +136,8 @@ public:
     bool
     running_in_this_thread() const noexcept
     {
-        return current_.get() == this;
+        auto* wc = current_.get();
+        return wc && wc->pool == this;
     }
 
     // Abandon queued coroutines. Each is taken under the lock, as other
@@ -113,6 +152,20 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 w = pop();
+                if(!w)
+                {
+                    for(std::size_t i = 0; i < num_threads_; ++i)
+                    {
+                        if(!slots_[i].has_work.load(std::memory_order_acquire))
+                            continue;
+                        std::lock_guard<pool_slot_mutex> slock(slots_[i].mutex);
+                        w = slots_[i].queue.pop();
+                        if(slots_[i].queue.empty())
+                            slots_[i].has_work.store(false, std::memory_order_relaxed);
+                        if(w)
+                            break;
+                    }
+                }
             }
             if(!w)
                 return;
@@ -127,6 +180,8 @@ public:
             num_threads_ = std::max(
                 std::thread::hardware_concurrency(), 1u);
 
+        slots_ = std::make_unique<worker_slot[]>(num_threads_);
+
         // Truncate prefix to 12 chars, leaving room for up to 3-digit index.
         auto n = thread_name_prefix.copy(thread_name_prefix_, 12);
         thread_name_prefix_[n] = '\0';
@@ -135,6 +190,26 @@ public:
     void
     post(work_item&& w)
     {
+        if(auto* wc = current_.get(); wc && wc->pool == this)
+        {
+            auto& slot = slots_[wc->index];
+            {
+                std::lock_guard<pool_slot_mutex> slock(slot.mutex);
+                slot.queue.push(std::move(w));
+                slot.has_work.store(true, std::memory_order_relaxed);
+            }
+            // Full fence orders slot store before idle_count_ load against
+            // a worker incrementing idle_count_ before scanning slots_.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if(idle_count_.load(std::memory_order_relaxed) > 0)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if(idle_count_.load(std::memory_order_relaxed) > 0)
+                    work_cv_.notify_one();
+            }
+            return;
+        }
+
         if(!started_.load(std::memory_order_acquire))
         {
             {
@@ -150,10 +225,13 @@ public:
             ensure_started();
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        bool const should_notify =
+            idle_count_.load(std::memory_order_relaxed) > 0;
         push(std::move(w));
         // Under the lock so the pool cannot drain, join, and
         // destroy the condition variable mid-signal.
-        work_cv_.notify_one();
+        if(should_notify)
+            work_cv_.notify_one();
     }
 
     void
@@ -179,6 +257,7 @@ public:
             std::memory_order_acquire) == 0 && joined_ && !stop_)
         {
             stop_ = true;
+            stop_flag_.store(true, std::memory_order_release);
             done_cv_.notify_all();
             work_cv_.notify_all();
         }
@@ -197,6 +276,7 @@ public:
                 std::memory_order_acquire) == 0)
             {
                 stop_ = true;
+                stop_flag_.store(true, std::memory_order_release);
                 work_cv_.notify_all();
             }
             else
@@ -219,6 +299,7 @@ public:
         // the pool be destroyed as soon as the lock is free.
         std::lock_guard<std::mutex> lock(mutex_);
         stop_ = true;
+        stop_flag_.store(true, std::memory_order_release);
         work_cv_.notify_all();
         done_cv_.notify_all();
     }
@@ -250,26 +331,64 @@ private:
         set_current_thread_name(name);
 
         // Mark this thread as a worker of this pool so dispatch()
-        // can symmetric-transfer when called from within pool work.
+        // can symmetric-transfer when called from within pool work
+        // and post() can route to this worker's local slot.
+        worker_context const wc{this, index};
         struct scoped_pool
         {
-            scoped_pool(impl const* p) noexcept { current_.set(p); }
+            scoped_pool(worker_context const* p) noexcept { current_.set(p); }
             ~scoped_pool() noexcept { current_.set(nullptr); }
-        } guard(this);
+        } guard(&wc);
+
+        auto& my_slot = slots_[index];
 
         for(;;)
         {
+            if(stop_flag_.load(std::memory_order_acquire))
+                return;
+
             work_item w;
+            if(my_slot.has_work.load(std::memory_order_acquire))
+            {
+                std::lock_guard<pool_slot_mutex> slock(my_slot.mutex);
+                w = my_slot.queue.pop();
+                if(my_slot.queue.empty())
+                    my_slot.has_work.store(false, std::memory_order_relaxed);
+            }
+
+            if(!w)
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                work_cv_.wait(lock, [this]{
-                    return !empty() ||
-                        stop_;
-                });
-                if(stop_)
-                    return;
-                w = pop();
+                for(;;)
+                {
+                    if(stop_)
+                        return;
+                    w = pop();
+                    if(w)
+                        break;
+                    idle_count_.fetch_add(1, std::memory_order_seq_cst);
+                    for(std::size_t k = 0; k < num_threads_; ++k)
+                    {
+                        auto& slot = slots_[(index + k) % num_threads_];
+                        if(!slot.has_work.load(std::memory_order_acquire))
+                            continue;
+                        std::lock_guard<pool_slot_mutex> slock(slot.mutex);
+                        w = slot.queue.pop();
+                        if(slot.queue.empty())
+                            slot.has_work.store(false, std::memory_order_relaxed);
+                        if(w)
+                            break;
+                    }
+                    if(w)
+                    {
+                        idle_count_.fetch_sub(1, std::memory_order_relaxed);
+                        break;
+                    }
+                    work_cv_.wait(lock);
+                    idle_count_.fetch_sub(1, std::memory_order_relaxed);
+                }
             }
+
             if(w)
                 w.resume();
         }
