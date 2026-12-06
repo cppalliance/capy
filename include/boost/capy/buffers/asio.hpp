@@ -40,9 +40,10 @@ template<class BS>
 constexpr bool is_native_asio_v<BS,
     std::enable_if_t<
         !std::is_convertible_v<BS, asio::const_buffer> &&
-        std::ranges::bidirectional_range<BS> &&
+        std::ranges::bidirectional_range<BS const> &&
+        std::ranges::common_range<BS const> &&
         std::is_convertible_v<
-            std::ranges::range_value_t<BS>,
+            std::ranges::range_value_t<BS const>,
             asio::const_buffer>>> = true;
 
 /** Adapts a buffer sequence so its iterators yield the other library's buffer type.
@@ -296,7 +297,10 @@ private:
     @return An adapted buffer sequence usable with Asio.
 */
 template<class BS>
-    requires ConstBufferSequence<std::remove_cvref_t<BS>>
+    requires ConstBufferSequence<std::remove_cvref_t<BS>> &&
+        (ConstBuffer<std::remove_cvref_t<BS>> || (
+            std::ranges::bidirectional_range<std::remove_cvref_t<BS> const> &&
+            std::ranges::common_range<std::remove_cvref_t<BS> const>))
 auto
 to_asio(BS&& bs)
 {

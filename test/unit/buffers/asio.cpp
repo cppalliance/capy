@@ -16,6 +16,8 @@
 #include <boost/asio/buffer.hpp>
 
 #include <array>
+#include <list>
+#include <ranges>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -404,6 +406,41 @@ struct asio_test
     }
 
     void
+    test_non_common_and_non_const_iterable_rejected()
+    {
+        constexpr auto can_to_asio = []<class T>() {
+            return requires(T x) { to_asio(x); };
+        };
+        constexpr auto can_from_asio = []<class T>() {
+            return requires(T x) { from_asio(x); };
+        };
+
+        using non_common_capy = decltype(
+            std::views::take(std::declval<std::list<const_buffer>&>(), 1));
+        using non_common_asio = decltype(
+            std::views::take(std::declval<std::list<asio::const_buffer>&>(), 1));
+
+        static_assert(!can_to_asio.template operator()<non_common_capy&>());
+        static_assert(!can_from_asio.template operator()<non_common_asio&>());
+
+        struct mut_only_capy_seq
+        {
+            const_buffer* p;
+            const_buffer* begin() noexcept { return p; }
+            const_buffer* end() noexcept { return p; }
+        };
+        struct mut_only_asio_seq
+        {
+            asio::const_buffer* p;
+            asio::const_buffer* begin() noexcept { return p; }
+            asio::const_buffer* end() noexcept { return p; }
+        };
+
+        static_assert(!can_to_asio.template operator()<mut_only_capy_seq&>());
+        static_assert(!can_from_asio.template operator()<mut_only_asio_seq&>());
+    }
+
+    void
     run()
     {
         test_to_asio_const();
@@ -419,6 +456,7 @@ struct asio_test
         test_copy_construct_non_const();
         test_random_access_without_spaceship();
         test_from_asio_constraints_and_dual_buf();
+        test_non_common_and_non_const_iterable_rejected();
     }
 };
 
