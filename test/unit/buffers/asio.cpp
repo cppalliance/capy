@@ -304,6 +304,18 @@ struct asio_test
     }
 
     void
+    test_copy_construct_non_const()
+    {
+        char buf[4]{};
+        auto adapted = to_asio(mutable_buffer(buf, 4));
+        using T = decltype(adapted);
+        T copy(adapted);
+        BOOST_TEST_EQ((*copy.begin()).data(), static_cast<void*>(buf));
+        BOOST_TEST_EQ((*copy.begin()).size(), 4u);
+        static_assert(!std::is_constructible_v<T, int>);
+    }
+
+    void
     run()
     {
         test_to_asio_const();
@@ -316,6 +328,7 @@ struct asio_test
         test_bidirectional();
         test_random_access();
         test_move_semantics();
+        test_copy_construct_non_const();
     }
 };
 
