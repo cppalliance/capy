@@ -8,9 +8,11 @@
 #
 
 import testing ;
+import config : requires ;
 
 project
     : requirements
+      [ requires cxx17_hdr_optional ]
       <cxxstd>17
       <include>../../include
       <source>../../extra/test_suite/test_main.cpp
