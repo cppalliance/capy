@@ -24,6 +24,26 @@
 namespace boost {
 namespace capy {
 
+namespace {
+
+struct static_exit_deallocator
+{
+    void* p = nullptr;
+    std::size_t bytes = 0;
+
+    ~static_exit_deallocator()
+    {
+        if(p)
+            get_recycling_memory_resource()->deallocate(p, bytes, 8);
+    }
+};
+
+// Constructed before recycling_memory_resource::global()'s holder so its
+// destructor runs after holder::~holder() at process exit.
+static_exit_deallocator g_exit_dealloc;
+
+} // namespace
+
 class recycling_memory_resource_test
 {
 public:
@@ -430,9 +450,22 @@ public:
     }
 
     void
+    testDeallocateAfterGlobalDrain()
+    {
+        if(!g_exit_dealloc.p)
+        {
+            g_exit_dealloc.bytes = 64;
+            g_exit_dealloc.p =
+                get_recycling_memory_resource()->allocate(64, 8);
+        }
+        BOOST_TEST_NE(g_exit_dealloc.p, nullptr);
+    }
+
+    void
     run()
     {
         testHugeAllocationThrowsBadAlloc();
+        testDeallocateAfterGlobalDrain();
         testIsEqual();
         testSlowPaths();
         testRecyclesWideFanOut();

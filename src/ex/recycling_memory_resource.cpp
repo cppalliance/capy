@@ -73,6 +73,14 @@ recycling_memory_resource::arm_thread_cleanup() noexcept
     return true;
 }
 
+namespace {
+
+// Protected by global_mutex(). Set when global()'s holder drains at
+// process exit so late slow-path calls bypass the destroyed pool.
+bool global_drained = false;
+
+} // namespace
+
 recycling_memory_resource::pool&
 recycling_memory_resource::global() noexcept
 {
@@ -91,6 +99,7 @@ recycling_memory_resource::global() noexcept
             for(auto& b : p.buckets)
                 while(b.count > 0)
                     ::operator delete(b.pop());
+            global_drained = true;
         }
     };
     static holder h;
@@ -121,16 +130,19 @@ recycling_memory_resource::allocate_slow(
     std::size_t refilled = 0;
     {
         std::lock_guard<std::mutex> lock(global_mutex());
-        auto& b = global().buckets[idx];
-        if(cache)
+        if(!global_drained)
         {
-            auto& lb = local().buckets[idx];
-            p = b.pop(lb);
-            refilled = lb.count;
-        }
-        else
-        {
-            p = b.pop();
+            auto& b = global().buckets[idx];
+            if(cache)
+            {
+                auto& lb = local().buckets[idx];
+                p = b.pop(lb);
+                refilled = lb.count;
+            }
+            else
+            {
+                p = b.pop();
+            }
         }
     }
     if(p == nullptr)
@@ -151,7 +163,8 @@ recycling_memory_resource::deallocate_slow(
 {
     {
         std::lock_guard<std::mutex> lock(global_mutex());
-        if(global().buckets[idx].push(p, bucket_capacity(idx)))
+        if(!global_drained &&
+            global().buckets[idx].push(p, bucket_capacity(idx)))
             return;
     }
     ::operator delete(p);
@@ -188,25 +201,38 @@ recycling_memory_resource::decay(pool& lp) noexcept
     node* spill = nullptr;
     {
         std::lock_guard<std::mutex> lock(global_mutex());
-        auto& gp = global();
-        for(std::size_t i = 0; i < num_classes; ++i)
+        if(global_drained)
         {
-            if(counts[i] == 0)
-                continue;
-            auto& g = gp.buckets[i];
-            // A share that doesn't fit whole is released whole: topping
-            // off a bucket already at least half full would mean walking
-            // the chain under the lock.
-            if(g.count + counts[i] <= bucket_capacity(i))
+            for(std::size_t i = 0; i < num_classes; ++i)
             {
-                tails[i]->next = g.head;
-                g.head = heads[i];
-                g.count += counts[i];
-            }
-            else
-            {
+                if(counts[i] == 0)
+                    continue;
                 tails[i]->next = spill;
                 spill = heads[i];
+            }
+        }
+        else
+        {
+            auto& gp = global();
+            for(std::size_t i = 0; i < num_classes; ++i)
+            {
+                if(counts[i] == 0)
+                    continue;
+                auto& g = gp.buckets[i];
+                // A share that doesn't fit whole is released whole: topping
+                // off a bucket already at least half full would mean walking
+                // the chain under the lock.
+                if(g.count + counts[i] <= bucket_capacity(i))
+                {
+                    tails[i]->next = g.head;
+                    g.head = heads[i];
+                    g.count += counts[i];
+                }
+                else
+                {
+                    tails[i]->next = spill;
+                    spill = heads[i];
+                }
             }
         }
     }
