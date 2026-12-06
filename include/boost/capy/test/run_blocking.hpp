@@ -15,6 +15,8 @@
 #include <boost/capy/concept/execution_context.hpp>
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/error.hpp>
+#include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/ex/run_async.hpp>
 
 #include <coroutine>
@@ -211,6 +213,12 @@ public:
     */
     void
     enqueue(coro_chain&& c);
+
+private:
+    friend struct blocking_executor;
+
+    void on_work_started() noexcept;
+    void on_work_finished() noexcept;
 };
 
 /** Forward a task's outcome to its handlers, then signal the blocking context.
@@ -372,6 +380,7 @@ class [[nodiscard]] run_blocking_wrapper
     std::stop_token st_;
     H1 h1_;
     H2 h2_;
+    std::pmr::memory_resource* prev_alloc_;
 
 public:
     /** Construct wrapper with stop token and handlers.
@@ -387,7 +396,14 @@ public:
         : st_(std::move(st))
         , h1_(std::move(h1))
         , h2_(std::move(h2))
+        , prev_alloc_(get_current_frame_allocator())
     {
+        set_current_frame_allocator(get_recycling_memory_resource());
+    }
+
+    ~run_blocking_wrapper()
+    {
+        set_current_frame_allocator(prev_alloc_);
     }
 
     /** Copy construction is disabled; the wrapper is single-use.
@@ -519,6 +535,7 @@ run_blocking()
     @see @ref run_async
 */
 template<class H1>
+    requires (!std::is_convertible_v<H1, std::stop_token>)
 [[nodiscard]] auto
 run_blocking(H1 h1)
 {
@@ -556,6 +573,7 @@ run_blocking(H1 h1)
     @see @ref run_async
 */
 template<class H1, class H2>
+    requires (!std::is_convertible_v<H1, std::stop_token>)
 [[nodiscard]] auto
 run_blocking(H1 h1, H2 h2)
 {

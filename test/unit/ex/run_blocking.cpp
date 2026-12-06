@@ -668,11 +668,80 @@ struct run_blocking_test
         BOOST_TEST_EQ(posted_down, 1);
     }
 
+    void
+    testTargetAndEmptyChain()
+    {
+        blocking_context ctx;
+        BOOST_TEST(ctx.target<blocking_context>() == &ctx);
+
+        auto ex = ctx.get_executor();
+        ex.post(coro_chain{});
+        auto h = ex.dispatch(coro_chain{});
+        BOOST_TEST(static_cast<bool>(h));
+        h.resume();
+        ctx.signal_done();
+        ctx.run();
+    }
+
+    void
+    testOutstandingWorkBlocksRunUntilFinished()
+    {
+        std::atomic<bool> bg_done{false};
+        std::thread worker;
+        run_blocking()([&]() -> task<>
+        {
+            auto ex = co_await this_coro::executor;
+            ex.on_work_started();
+            worker = std::thread([ex, &bg_done]() {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                bg_done.store(true, std::memory_order_release);
+                ex.on_work_finished();
+            });
+            co_return;
+        }());
+        BOOST_TEST(bg_done.load(std::memory_order_acquire));
+        worker.join();
+    }
+
+    void
+    testRootFrameUsesRecyclingAllocator()
+    {
+        struct counting_mr : std::pmr::memory_resource
+        {
+            int allocs = 0;
+            void* do_allocate(std::size_t n, std::size_t a) override
+            {
+                ++allocs;
+                return std::pmr::new_delete_resource()->allocate(n, a);
+            }
+            void do_deallocate(void* p, std::size_t n, std::size_t a) override
+            {
+                std::pmr::new_delete_resource()->deallocate(p, n, a);
+            }
+            bool do_is_equal(std::pmr::memory_resource const& o) const noexcept override
+            {
+                return this == &o;
+            }
+        } mr;
+
+        set_current_frame_allocator(&mr);
+        int result = 0;
+        run_blocking([&](int v) { result = v; })(returns_int());
+        BOOST_TEST_EQ(result, 42);
+        BOOST_TEST_EQ(mr.allocs, 0);
+        BOOST_TEST(get_current_frame_allocator() == &mr);
+        set_current_frame_allocator(nullptr);
+    }
+
     //----------------------------------------------------------
 
     void
     run()
     {
+        testTargetAndEmptyChain();
+        testOutstandingWorkBlocksRunUntilFinished();
+        testRootFrameUsesRecyclingAllocator();
+
         // Basic Functionality
         testVoidTaskNoHandler();
         testIntTaskNoHandler();
