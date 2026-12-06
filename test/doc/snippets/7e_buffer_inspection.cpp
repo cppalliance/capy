@@ -31,7 +31,7 @@
 #include <boost/capy/test/fuse.hpp>
 #include <boost/capy/test/stream.hpp>
 #include <boost/capy/when_all.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <array>
 #include <string>
@@ -162,7 +162,7 @@ void test_reconstruct()
 #include <boost/capy/results.hpp>
 #include <boost/capy/task.hpp>
 #include <boost/capy/when_all.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <array>
 #include <string>

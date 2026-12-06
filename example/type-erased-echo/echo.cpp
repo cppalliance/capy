@@ -9,8 +9,8 @@
 
 // tag::full[]
 #include "echo.hpp"
-#include <boost/capy/read.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/read.hpp>
+#include <boost/capy/io/write.hpp>
 #include <boost/capy/cond.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
 

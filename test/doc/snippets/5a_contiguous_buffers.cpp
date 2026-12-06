@@ -20,7 +20,7 @@
 // tag::make_buffer_hpp[]
 #include <boost/capy/buffers/make_buffer.hpp>
 // end::make_buffer_hpp[]
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <array>
 #include <span>

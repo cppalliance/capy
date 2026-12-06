@@ -20,7 +20,7 @@
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/error.hpp>
-#include <boost/capy/read.hpp>
+#include <boost/capy/io/read.hpp>
 #include <boost/capy/task.hpp>
 #include <boost/capy/test/fuse.hpp>
 #include <boost/capy/test/run_blocking.hpp>

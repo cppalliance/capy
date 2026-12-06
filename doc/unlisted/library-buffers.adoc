@@ -24,8 +24,8 @@ and platform-agnostic I/O algorithms.
 ----
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
-#include <boost/capy/read.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/read.hpp>
+#include <boost/capy/io/write.hpp>
 
 using namespace boost::capy;
 

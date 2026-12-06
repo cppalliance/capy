@@ -26,12 +26,8 @@
 #include <boost/capy/task.hpp>
 
 // Algorithms
-#include <boost/capy/read.hpp>
-#include <boost/capy/read_at_least.hpp>
 #include <boost/capy/when_all.hpp>
 #include <boost/capy/when_any.hpp>
-#include <boost/capy/write.hpp>
-#include <boost/capy/write_at_least.hpp>
 
 // Buffers
 #include <boost/capy/buffers.hpp>
@@ -76,9 +72,13 @@
 #include <boost/capy/ex/thread_name.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 
-// Type-erased I/O
+// I/O
 #include <boost/capy/io/any_read_stream.hpp>
 #include <boost/capy/io/any_stream.hpp>
 #include <boost/capy/io/any_write_stream.hpp>
+#include <boost/capy/io/read.hpp>
+#include <boost/capy/io/read_at_least.hpp>
+#include <boost/capy/io/write.hpp>
+#include <boost/capy/io/write_at_least.hpp>
 
 #endif

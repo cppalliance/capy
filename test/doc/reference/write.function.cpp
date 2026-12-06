@@ -9,7 +9,7 @@
 
 // Reference examples for boost::capy::write, injected into its documentation by
 // doc/addons/extensions/reference-snippets.lua. Declared in:
-//   include/boost/capy/write.hpp
+//   include/boost/capy/io/write.hpp
 //
 // The tagged regions are what the reference renders; the includes,
 // suppressions and namespaces around them are scaffolding. Each region gets

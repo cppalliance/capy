@@ -379,7 +379,7 @@ Generate content based on public API and agent-guide.md. **Key structure**: For 
 - `<capy/io/any_stream.hpp>`, `<capy/io/any_read_stream.hpp>`, `<capy/io/any_write_stream.hpp>`
 - `<capy/io/any_read_source.hpp>`, `<capy/io/any_write_sink.hpp>`
 - `<capy/io/any_buffer_source.hpp>`, `<capy/io/any_buffer_sink.hpp>`
-- `<capy/read.hpp>`, `<capy/write.hpp>`
+- `<capy/io/read.hpp>`, `<capy/io/write.hpp>`
 - `<capy/io/push_to.hpp>`, `<capy/io/pull_from.hpp>`
 
 ### 7. Example Programs (Seventh Section)

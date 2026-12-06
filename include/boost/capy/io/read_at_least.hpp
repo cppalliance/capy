@@ -7,8 +7,8 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-#ifndef BOOST_CAPY_READ_AT_LEAST_HPP
-#define BOOST_CAPY_READ_AT_LEAST_HPP
+#ifndef BOOST_CAPY_IO_READ_AT_LEAST_HPP
+#define BOOST_CAPY_IO_READ_AT_LEAST_HPP
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/cond.hpp>

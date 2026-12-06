@@ -8,7 +8,7 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/error.hpp>
@@ -367,7 +367,7 @@ struct write_test
 
 TEST_SUITE(
     write_test,
-    "boost.capy.write");
+    "boost.capy.io.write");
 
 } // namespace capy
 } // namespace boost

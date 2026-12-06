@@ -221,16 +221,16 @@ Capy provides five composed operations that drive `read_some` and `write_some` i
 |===
 | Algorithm | Behavior
 
-| cpp:read[]`(stream, buffers)` (`<boost/capy/read.hpp>`)
+| cpp:read[]`(stream, buffers)` (`<boost/capy/io/read.hpp>`)
 | Loops `read_some` until all `buffer_size(buffers)` bytes are read or an error occurs before completion.
 
-| cpp:read_at_least[]`(stream, buffers, n)` (`<boost/capy/read_at_least.hpp>`)
+| cpp:read_at_least[]`(stream, buffers, n)` (`<boost/capy/io/read_at_least.hpp>`)
 | Loops `read_some` until at least `n` bytes are read (keeping any extra bytes delivered in the final `read_some`, up to `buffer_size(buffers)`).
 
-| cpp:write[]`(stream, buffers)` (`<boost/capy/write.hpp>`)
+| cpp:write[]`(stream, buffers)` (`<boost/capy/io/write.hpp>`)
 | Loops `write_some` until all `buffer_size(buffers)` bytes are written or an error occurs before completion.
 
-| cpp:write_at_least[]`(stream, buffers, n)` (`<boost/capy/write_at_least.hpp>`)
+| cpp:write_at_least[]`(stream, buffers, n)` (`<boost/capy/io/write_at_least.hpp>`)
 | Loops `write_some` until at least `n` bytes are written (including any extra bytes sent by the final `write_some`).
 
 | cpp:write_now[]`<Stream>` (`<boost/capy/io/write_now.hpp>`)

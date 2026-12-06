@@ -461,7 +461,7 @@ Free functions build complete operations from partial ones:
 
 [source,cpp]
 ----
-#include <boost/capy/read.hpp>
+#include <boost/capy/io/read.hpp>
 
 // Read into fixed buffers (loops read_some until full)
 auto [ec, n] = co_await read(stream, buffers);
@@ -469,7 +469,7 @@ auto [ec, n] = co_await read(stream, buffers);
 
 [source,cpp]
 ----
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 // Write all data (loops write_some until empty)
 auto [ec, n] = co_await write(stream, buffers);

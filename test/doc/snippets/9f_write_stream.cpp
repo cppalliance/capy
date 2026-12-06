@@ -21,7 +21,7 @@
 #include <boost/capy/test/read_stream.hpp>
 #include <boost/capy/test/run_blocking.hpp>
 #include <boost/capy/test/write_stream.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <concepts>
 #include <cstddef>
@@ -37,7 +37,7 @@ namespace {
 static_assert(capy::WriteStream<capy::test::write_stream>);
 static_assert(!capy::WriteStream<capy::test::read_stream>);
 
-// The real algorithms live in <boost/capy/write.hpp> and
+// The real algorithms live in <boost/capy/io/write.hpp> and
 // <boost/capy/io/write_now.hpp>; these sketches mirror the interface
 // the page presents and are checked against the real API below.
 namespace api_sketch {

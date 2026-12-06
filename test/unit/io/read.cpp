@@ -8,7 +8,7 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/read.hpp>
+#include <boost/capy/io/read.hpp>
 
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/cond.hpp>
@@ -398,7 +398,7 @@ struct read_test
 
 TEST_SUITE(
     read_test,
-    "boost.capy.read");
+    "boost.capy.io.read");
 
 } // namespace capy
 } // namespace boost

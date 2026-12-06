@@ -8,7 +8,7 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/read_at_least.hpp>
+#include <boost/capy/io/read_at_least.hpp>
 
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/cond.hpp>
@@ -283,7 +283,7 @@ struct read_at_least_test
 
 TEST_SUITE(
     read_at_least_test,
-    "boost.capy.read_at_least");
+    "boost.capy.io.read_at_least");
 
 } // namespace capy
 } // namespace boost

@@ -31,7 +31,7 @@
 #include <boost/capy/io/any_write_stream.hpp>
 #include <boost/capy/test/run_blocking.hpp>
 #include <boost/capy/test/stream.hpp>
-#include <boost/capy/write.hpp>
+#include <boost/capy/io/write.hpp>
 
 #include <algorithm>
 #include <array>

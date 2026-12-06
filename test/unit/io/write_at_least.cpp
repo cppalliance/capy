@@ -8,7 +8,7 @@
 //
 
 // Test that header file is self-contained.
-#include <boost/capy/write_at_least.hpp>
+#include <boost/capy/io/write_at_least.hpp>
 
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/cond.hpp>
@@ -246,7 +246,7 @@ struct write_at_least_test
 
 TEST_SUITE(
     write_at_least_test,
-    "boost.capy.write_at_least");
+    "boost.capy.io.write_at_least");
 
 } // namespace capy
 } // namespace boost
