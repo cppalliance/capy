@@ -462,8 +462,18 @@ struct any_executor_test
     }
 
     void
+    testNonExecutorNotConstructible()
+    {
+        static_assert(!std::is_constructible_v<any_executor, int>);
+        static_assert(!std::is_convertible_v<int, any_executor>);
+        static_assert(!std::is_constructible_v<any_executor, std::string>);
+        static_assert(!std::is_convertible_v<std::string, any_executor>);
+    }
+
+    void
     run()
     {
+        testNonExecutorNotConstructible();
         testConstruct();
         testCopy();
         testMove();
