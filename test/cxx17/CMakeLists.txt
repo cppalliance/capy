@@ -23,42 +23,54 @@ set_target_properties(
 boost_capy_test_suite_discover_tests(boost_capy_tests_cxx17)
 add_dependencies(tests boost_capy_tests_cxx17)
 
-# C++17-compiled boost_capy library linked by a C++20 consumer
-add_library(boost_capy_cxx17_lib STATIC ${BOOST_CAPY_SOURCES})
-target_include_directories(
-    boost_capy_cxx17_lib
-    PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-    PRIVATE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>)
-target_compile_definitions(
-    boost_capy_cxx17_lib
-    PUBLIC BOOST_CAPY_NO_LIB BOOST_CAPY_STATIC_LINK
-    PRIVATE BOOST_CAPY_SOURCE)
-target_link_libraries(
-    boost_capy_cxx17_lib PUBLIC
-    Threads::Threads)
-set_target_properties(
-    boost_capy_cxx17_lib PROPERTIES
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF)
+# C++17-compiled boost_capy library linked by a C++20 consumer.
+# Skipped under coverage builds because compiling src/*.cpp twice (C++17 and
+# C++20) emits duplicate .gcda records that lcov rejects.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" BOOST_CAPY_CXX17_BUILD_TYPE_UPPER)
+set(BOOST_CAPY_CXX17_COVERAGE_FLAGS
+    "${CMAKE_CXX_FLAGS} ${CMAKE_C_FLAGS}"
+    "${CMAKE_CXX_FLAGS_${BOOST_CAPY_CXX17_BUILD_TYPE_UPPER}}"
+    "${CMAKE_C_FLAGS_${BOOST_CAPY_CXX17_BUILD_TYPE_UPPER}}"
+    "${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}"
+    "$ENV{CXXFLAGS} $ENV{CFLAGS} $ENV{LDFLAGS}")
+if(NOT BOOST_CAPY_CXX17_COVERAGE_FLAGS MATCHES
+        "(--coverage|-fprofile-arcs|-ftest-coverage|-fprofile-instr-generate)")
+    add_library(boost_capy_cxx17_lib STATIC ${BOOST_CAPY_SOURCES})
+    target_include_directories(
+        boost_capy_cxx17_lib
+        PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        PRIVATE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>)
+    target_compile_definitions(
+        boost_capy_cxx17_lib
+        PUBLIC BOOST_CAPY_NO_LIB BOOST_CAPY_STATIC_LINK
+        PRIVATE BOOST_CAPY_SOURCE)
+    target_link_libraries(
+        boost_capy_cxx17_lib PUBLIC
+        Threads::Threads)
+    set_target_properties(
+        boost_capy_cxx17_lib PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
 
-add_executable(boost_capy_tests_cxx17_to_cxx20 cross_cxx20.cpp)
-target_link_libraries(
-    boost_capy_tests_cxx17_to_cxx20 PRIVATE
-    boost_capy_cxx17_lib
-    Boost::capy_test_suite_main)
-if(BOOST_CAPY_HAS_EXPERIMENTAL_LIBRARY)
-    target_compile_options(boost_capy_tests_cxx17_to_cxx20 PRIVATE -fexperimental-library)
-    target_link_options(boost_capy_tests_cxx17_to_cxx20 PRIVATE -fexperimental-library)
+    add_executable(boost_capy_tests_cxx17_to_cxx20 cross_cxx20.cpp)
+    target_link_libraries(
+        boost_capy_tests_cxx17_to_cxx20 PRIVATE
+        boost_capy_cxx17_lib
+        Boost::capy_test_suite_main)
+    if(BOOST_CAPY_HAS_EXPERIMENTAL_LIBRARY)
+        target_compile_options(boost_capy_tests_cxx17_to_cxx20 PRIVATE -fexperimental-library)
+        target_link_options(boost_capy_tests_cxx17_to_cxx20 PRIVATE -fexperimental-library)
+    endif()
+    set_target_properties(
+        boost_capy_tests_cxx17_to_cxx20 PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+
+    boost_capy_test_suite_discover_tests(boost_capy_tests_cxx17_to_cxx20)
+    add_dependencies(tests boost_capy_tests_cxx17_to_cxx20)
 endif()
-set_target_properties(
-    boost_capy_tests_cxx17_to_cxx20 PROPERTIES
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF)
-
-boost_capy_test_suite_discover_tests(boost_capy_tests_cxx17_to_cxx20)
-add_dependencies(tests boost_capy_tests_cxx17_to_cxx20)
 
 # C++17 translation unit linked against C++20-compiled Boost::capy
 add_library(boost_capy_cxx17_obj OBJECT cross_cxx17_tu.cpp)

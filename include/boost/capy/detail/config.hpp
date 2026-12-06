@@ -41,8 +41,9 @@
 #ifndef BOOST_CAPY_HAS_COROUTINES
 # if defined(BOOST_CAPY_NO_COROUTINES)
 #  define BOOST_CAPY_HAS_COROUTINES 0
-# elif defined(__cpp_impl_coroutine) && (__cpp_impl_coroutine >= 201902L) && \
-       defined(__cpp_lib_coroutine) && (__cpp_lib_coroutine >= 201902L)
+# elif defined(BOOST_CAPY_MRDOCS) || \
+       (defined(__cpp_impl_coroutine) && (__cpp_impl_coroutine >= 201902L) && \
+        defined(__cpp_lib_coroutine) && (__cpp_lib_coroutine >= 201902L))
 #  define BOOST_CAPY_HAS_COROUTINES 1
 # else
 #  define BOOST_CAPY_HAS_COROUTINES 0
@@ -54,8 +55,9 @@
 #ifndef BOOST_CAPY_HAS_CONCEPTS
 # if defined(BOOST_CAPY_NO_CONCEPTS)
 #  define BOOST_CAPY_HAS_CONCEPTS 0
-# elif defined(__cpp_concepts) && (__cpp_concepts >= 201907L) && \
-       defined(__cpp_lib_concepts) && (__cpp_lib_concepts >= 202002L)
+# elif defined(BOOST_CAPY_MRDOCS) || \
+       (defined(__cpp_concepts) && (__cpp_concepts >= 201907L) && \
+        defined(__cpp_lib_concepts) && (__cpp_lib_concepts >= 202002L))
 #  define BOOST_CAPY_HAS_CONCEPTS 1
 # else
 #  define BOOST_CAPY_HAS_CONCEPTS 0
