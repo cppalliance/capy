@@ -77,7 +77,7 @@ struct root_awaiter
             inner_.await_resume();
             return true;
         }
-        else if constexpr (std::is_reference_v<R>)
+        else if constexpr (std::is_lvalue_reference_v<R>)
         {
             using Ref = std::reference_wrapper<std::remove_reference_t<R>>;
             if(unwinding)
@@ -90,13 +90,14 @@ struct root_awaiter
         }
         else
         {
+            using V = std::remove_cvref_t<R>;
             if(unwinding)
             {
                 set_current_frame_allocator(
                     p_->environment()->frame_allocator);
-                return std::optional<R>();
+                return std::optional<V>();
             }
-            return std::optional<R>(inner_.await_resume());
+            return std::optional<V>(inner_.await_resume());
         }
     }
 };

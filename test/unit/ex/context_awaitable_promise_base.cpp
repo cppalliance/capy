@@ -12,11 +12,13 @@
 
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 
 #include "test_suite.hpp"
 
 #include <coroutine>
+#include <memory>
 #include <memory_resource>
 #include <string>
 #include <utility>
@@ -309,6 +311,57 @@ struct context_awaitable_promise_base_test
     }
 
     void
+    testRootAwaiterRvalueReference()
+    {
+        struct rvalue_awaitable
+        {
+            std::unique_ptr<int> val;
+            bool await_ready() const noexcept { return true; }
+            std::coroutine_handle<> await_suspend(
+                std::coroutine_handle<> h, await_context const*) noexcept
+            {
+                return h;
+            }
+            std::unique_ptr<int>&& await_resume() noexcept
+            {
+                return std::move(val);
+            }
+        };
+
+        struct root_coro
+        {
+            struct promise_type : root_promise_base<promise_type>
+            {
+                root_coro get_return_object() noexcept
+                {
+                    return root_coro{
+                        std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept { return {}; }
+                std::suspend_always final_suspend() noexcept { return {}; }
+                void return_void() noexcept {}
+                void unhandled_exception() { std::terminate(); }
+            };
+
+            std::coroutine_handle<promise_type> h_;
+            ~root_coro() { if(h_) h_.destroy(); }
+        };
+
+        int got = 0;
+        auto c = [](int* out) -> root_coro
+        {
+            auto res = co_await rvalue_awaitable{std::make_unique<int>(42)};
+            if(res && *res)
+                *out = **res;
+        }(&got);
+
+        c.h_.promise().bind_chain(c.h_, executor_ref{});
+        c.h_.resume();
+        BOOST_TEST(c.h_.done());
+        BOOST_TEST_EQ(got, 42);
+    }
+
+    void
     run()
     {
         testSetAndGetEnvironment();
@@ -319,6 +372,7 @@ struct context_awaitable_promise_base_test
         testEnvironmentAwaiterNeverSuspends();
         testSetAndGetExecutorViaEnvironment();
         testAwaitTransformPreservesLvalueAwaiters();
+        testRootAwaiterRvalueReference();
     }
 };
 
