@@ -9,7 +9,6 @@
 
 #include <boost/capy/test/run_blocking.hpp>
 
-#include <boost/capy/ex/coro_chain.hpp>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -193,16 +192,10 @@ blocking_executor::on_work_finished() const noexcept
     ctx_->on_work_finished();
 }
 
-std::coroutine_handle<>
-blocking_executor::dispatch(
-    coro_chain&& c) const
+bool
+blocking_executor::running_in_this_thread() const noexcept
 {
-    if(!c)
-        return std::noop_coroutine();
-    if(running_ == ctx_)
-        return c.release_handle();
-    ctx_->enqueue(std::move(c));
-    return std::noop_coroutine();
+    return running_ == ctx_;
 }
 
 void

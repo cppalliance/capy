@@ -12,16 +12,21 @@
 #define BOOST_CAPY_TEST_RUN_BLOCKING_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/concept/execution_context.hpp>
-#include <boost/capy/concept/executor.hpp>
 #include <boost/capy/error.hpp>
-#include <boost/capy/ex/frame_allocator.hpp>
-#include <boost/capy/ex/recycling_memory_resource.hpp>
-#include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/work.hpp>
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/concept/execution_context.hpp>
+# include <boost/capy/concept/executor.hpp>
+# include <boost/capy/ex/coro_chain.hpp>
+# include <boost/capy/ex/frame_allocator.hpp>
+# include <boost/capy/ex/recycling_memory_resource.hpp>
+# include <boost/capy/ex/run_async.hpp>
+# include <coroutine>
+# include <stop_token>
+#endif
 
-#include <coroutine>
 #include <exception>
-#include <stop_token>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -85,6 +90,7 @@ struct BOOST_CAPY_DECL blocking_executor
     /// Notify the owning context that work has finished.
     void on_work_finished() const noexcept;
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch work, running it inline when already in the loop.
 
         Called from within the context's event loop, returns the
@@ -98,7 +104,16 @@ struct BOOST_CAPY_DECL blocking_executor
             `std::noop_coroutine()` if `c` is empty or was queued.
     */
     std::coroutine_handle<>
-    dispatch(coro_chain&& c) const;
+    dispatch(coro_chain&& c) const
+    {
+        if(!c)
+            return std::noop_coroutine();
+        if(running_in_this_thread())
+            return c.release_handle();
+        post(std::move(c));
+        return std::noop_coroutine();
+    }
+#endif
 
     /** Post work for deferred execution.
 
@@ -112,6 +127,9 @@ struct BOOST_CAPY_DECL blocking_executor
     post(work_item&& w) const;
 
 private:
+    bool
+    running_in_this_thread() const noexcept;
+
     blocking_context* ctx_;
 };
 
@@ -223,6 +241,8 @@ private:
     void on_work_started() noexcept;
     void on_work_finished() noexcept;
 };
+
+#if BOOST_CAPY_HAS_COROUTINES
 
 /** Forward a task's outcome to its handlers, then signal the blocking context.
 
@@ -688,6 +708,8 @@ run_blocking(std::stop_token st, H1 h1, H2 h2)
             std::move(h1),
             std::move(h2));
 }
+
+#endif // BOOST_CAPY_HAS_COROUTINES
 
 } // namespace test
 } // namespace capy

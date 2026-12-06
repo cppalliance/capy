@@ -116,9 +116,15 @@ public:
 
         @pre get() != nullptr
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     T*
     operator->() const noexcept
         requires std::is_class_v<T>
+#else
+    template<class U = T, std::enable_if_t<std::is_class_v<U>, int> = 0>
+    T*
+    operator->() const noexcept
+#endif
     {
         return ptr_;
     }
@@ -175,9 +181,15 @@ public:
         return *ptr_;
     }
 
+#if BOOST_CAPY_HAS_CONCEPTS
     T*
     operator->() const noexcept
         requires std::is_class_v<T>
+#else
+    template<class U = T, std::enable_if_t<std::is_class_v<U>, int> = 0>
+    T*
+    operator->() const noexcept
+#endif
     {
         return ptr_;
     }

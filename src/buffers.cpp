@@ -7,5 +7,9 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-#include <boost/capy/buffers.hpp>
+#include <boost/capy/detail/config.hpp>
+#include <boost/capy/detail/except.hpp>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <boost/capy/buffers.hpp>
+#endif
 

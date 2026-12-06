@@ -111,7 +111,7 @@ class any_executor
         virtual void const* target_ptr() const noexcept = 0;
     };
 
-    template<class Ex>
+    template<class Ex, bool HasCoro = static_cast<bool>(BOOST_CAPY_HAS_COROUTINES)>
     struct impl final : impl_base
     {
         Ex ex_;
@@ -236,7 +236,7 @@ public:
             std::is_copy_constructible_v<std::decay_t<Ex>>, int> = 0>
 #endif
     any_executor(Ex&& ex)
-        : p_(std::make_shared<impl<std::decay_t<Ex>>>(std::forward<Ex>(ex)))
+        : p_(std::make_shared<impl<std::decay_t<Ex>, static_cast<bool>(BOOST_CAPY_HAS_COROUTINES)>>(std::forward<Ex>(ex)))
     {
     }
 

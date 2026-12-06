@@ -13,7 +13,9 @@
 
 #include <boost/capy/detail/config.hpp>
 
-#include <bit>
+#if BOOST_CAPY_CXX_VERSION >= 202002L
+# include <bit>
+#endif
 #include <cstddef>
 #include <memory_resource>
 #include <mutex>
@@ -69,7 +71,11 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     static constexpr std::size_t num_classes = 6;
     static constexpr std::size_t min_class_size = 64;   // 2^6
     static constexpr std::size_t max_class_size = 2048; // 2^11
+#if BOOST_CAPY_CXX_VERSION >= 202002L
     static constexpr int min_class_shift = std::countr_zero(min_class_size);
+#else
+    static constexpr int min_class_shift = 6;
+#endif
     static constexpr std::size_t max_cached_bytes = 256 * 1024;
 
     // Frees on one thread, plus blocks it refills from the global pool,
@@ -80,10 +86,21 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     static constexpr std::size_t
     class_index_for(std::size_t bytes) noexcept
     {
-        return bytes <= min_class_size
-            ? 0
-            : static_cast<std::size_t>(
-                std::bit_width(bytes - 1) - min_class_shift);
+        if(bytes <= min_class_size)
+            return 0;
+#if BOOST_CAPY_CXX_VERSION >= 202002L
+        return static_cast<std::size_t>(
+            std::bit_width(bytes - 1) - min_class_shift);
+#else
+        std::size_t x = bytes - 1;
+        int w = 0;
+        while(x != 0)
+        {
+            x >>= 1;
+            ++w;
+        }
+        return static_cast<std::size_t>(w - min_class_shift);
+#endif
     }
 
     static constexpr std::size_t
@@ -237,7 +254,7 @@ public:
     void*
     allocate_fast(std::size_t bytes, std::size_t)
     {
-        if(bytes > max_class_size) [[unlikely]]
+        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
             return ::operator new(bytes);
         std::size_t idx = class_index_for(bytes);
         if(auto* p = local().buckets[idx].pop())
@@ -268,7 +285,7 @@ public:
     void
     deallocate_fast(void* p, std::size_t bytes, std::size_t)
     {
-        if(bytes > max_class_size) [[unlikely]]
+        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
         {
             ::operator delete(p);
             return;

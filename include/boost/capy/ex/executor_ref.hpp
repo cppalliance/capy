@@ -50,7 +50,7 @@ struct executor_vtable
 };
 
 /** Vtable instance for a specific executor type. */
-template<class Ex>
+template<class Ex, bool HasCoro = static_cast<bool>(BOOST_CAPY_HAS_COROUTINES)>
 inline constexpr executor_vtable vtable_for = {
     // context
     [](void const* p) noexcept -> execution_context& {
@@ -172,7 +172,7 @@ public:
 #endif
     executor_ref(Ex const& ex) noexcept
         : ex_(&ex)
-        , vt_(&detail::vtable_for<Ex>)
+        , vt_(&detail::vtable_for<Ex, static_cast<bool>(BOOST_CAPY_HAS_COROUTINES)>)
     {
     }
 
