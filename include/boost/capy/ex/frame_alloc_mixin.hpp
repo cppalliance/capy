@@ -17,7 +17,9 @@
 
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory_resource>
+#include <new>
 
 namespace boost {
 namespace capy {
@@ -73,6 +75,10 @@ struct frame_alloc_mixin
     */
     static void* operator new(std::size_t size)
     {
+        if(size > (std::numeric_limits<std::size_t>::max)() -
+            sizeof(std::pmr::memory_resource*)) [[unlikely]]
+            throw std::bad_alloc();
+
         // Calling the recycling resource directly skips virtual dispatch
         static auto* const rmr = get_recycling_memory_resource();
 
@@ -105,6 +111,9 @@ struct frame_alloc_mixin
     */
     static void operator delete(void* ptr, std::size_t size) noexcept
     {
+        if(!ptr) [[unlikely]]
+            return;
+
         static auto* const rmr = get_recycling_memory_resource();
 
         std::pmr::memory_resource* mr;
@@ -134,6 +143,9 @@ struct process_frame_mixin
 
     static void operator delete(void* ptr, std::size_t size) noexcept
     {
+        if(!ptr) [[unlikely]]
+            return;
+
         static_cast<recycling_memory_resource*>(
             get_recycling_memory_resource())
                 ->deallocate_fast(ptr, size, detail::frame_alignment);
