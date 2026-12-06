@@ -9,6 +9,12 @@
 
 // Full program shown in pages/2.tutorials/2d.echo-with-streams.adoc.
 
+// GCC gives a false positive -Wmaybe-uninitialized on structured bindings
+// via the tuple protocol inside coroutine frames.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+
 // tag::full[]
 #include <boost/capy.hpp>
 #include <boost/capy/test/run_blocking.hpp>

@@ -9,8 +9,15 @@
 
 // Full program shown in pages/2.tutorials/2b.chaining-and-errors.adoc.
 
+// GCC gives a false positive -Wmaybe-uninitialized on structured bindings
+// via the tuple protocol inside coroutine frames.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+
 // tag::full[]
 #include <boost/capy.hpp>
+#include <array>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
@@ -60,7 +67,9 @@ capy::task<capy::results<int>> load_port(std::string_view key)
 // tag::handle_both[]
 capy::task<> inspect_configs()
 {
-    for (std::string_view key : {"port", "empty", "missing", "corrupt"})
+    static constexpr std::array<std::string_view, 4> keys{
+        "port", "empty", "missing", "corrupt"};
+    for (std::string_view key : keys)
     {
         try
         {
