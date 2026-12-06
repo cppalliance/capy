@@ -27,30 +27,30 @@ namespace capy {
 
 /** Asynchronously write an entire buffer sequence to a stream.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Writes the contents of `buffers` to `stream` via awaiting
     `stream.write_some` with consecutive portions of data from `buffers`
     until:
 
     @li either the full content of `buffers` is processed,
-    @li or a contingency in `stream.write_some` occurs.
+    @li or an I/O error (including cancellation) occurs on `stream.write_some`.
 
-    If `buffer_size(buffers) == 0` then no awaiting `stream.write_some`
-    is performed. This is not a contingency.
+    If `buffer_size(buffers) == 0` then `stream.write_some` is not
+    awaited; the operation succeeds with `n == 0`.
 
 
-    @par Await-returns
+    @par Result when awaited
 
     An object of type `results<std::size_t>` destructuring as `[ec, n]`.
 
-    Upon a contingency, `n` represents the number of bytes written
+    Upon an error, `n` represents the number of bytes written
     so far.
 
-    Contingencies:
+    Error reporting:
 
-    @li The first contingency reported from awaiting `stream.write_some`
-    while not all bytes have been written. A contingency that accompanies
+    @li The first error reported from awaiting `stream.write_some`
+    while not all bytes have been written. An error that accompanies
     the write which transfers the last bytes is not reported: a completed
     transfer is a success.
 
@@ -60,7 +60,7 @@ namespace capy {
     @li `std::errc::broken_pipe`: the peer closed the connection.
 
 
-    @par Await-postcondition
+    @par Postconditions when awaited
 
     If `n == buffer_size(buffers)` the transfer completed and `ec` is
     success; otherwise `ec` is set.
@@ -106,7 +106,7 @@ auto write(S& stream, CB buffers) -> task<results<std::size_t>>
         BOOST_CAPY_ASSERT(n <= total_size - total_written);
         consuming.consume(n);
         total_written += n;
-        // A contingency that still completed the transfer is a success:
+        // An error that still completed the transfer is a success:
         // report it only when not all bytes were written.
         if(ec && total_written < total_size)
             co_return {ec, total_written};

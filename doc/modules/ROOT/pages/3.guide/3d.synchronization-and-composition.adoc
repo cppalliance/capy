@@ -1,0 +1,283 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Synchronization and Composition
+
+Once tasks run concurrently across a thread pool or interleave on one executor, they need ways to coordinate without blocking OS threads and ways to fan out and race multiple operations together.
+Capy separates those two needs cleanly:
+
+* *Synchronization primitives* - cpp:strand[], cpp:async_mutex[], cpp:async_event[], and cpp:async_waker[] - serialize shared state, wait across `co_await`, and bridge external threads.
+* *Concurrent combinators* - cpp:when_all[] and cpp:when_any[] - launch child tasks together, collect or race their outcomes, and propagate stop tokens automatically.
+
+== Choosing a Synchronization Primitive
+
+Before reaching for a synchronization primitive, note the single most important rule governing Capy's primitives:
+
+[IMPORTANT]
+====
+*Threading Rule:* Every operation on cpp:async_mutex[] (`lock()`, `scoped_lock()`, `unlock()`, `is_locked()`) and cpp:async_event[] (`wait()`, `set()`, `clear()`, `is_set()`) - including every task that awaits them - must run on a *single-threaded executor or one shared cpp:strand[]*.
+For cpp:async_waker[], the same rule applies to cpp:async_waker::wait[wait()] (and only one coroutine may wait at a time); only cpp:async_waker::wake[wake()] may be called from any thread.
+Using these primitives across threads on a multi-threaded `thread_pool` without a shared `strand` is undefined behavior.
+====
+
+Why this rule?
+Instead of hiding an OS mutex inside every primitive, Capy delegates thread exclusion to the executor.
+That keeps `async_mutex`, `async_event`, and `async_waker` completely free of heap allocations and avoids locking on fast paths, while ensuring that resumed coroutines never race on the shared state they are coordinating around.
+
+[cols="2,1,2"]
+|===
+| Need | Use | Key Characteristic
+
+| Serialize all access to shared state without suspending mid-critical-section
+| cpp:strand[]
+| Runs posted work one at a time in FIFO order; zero allocation per post
+
+| Hold exclusive access to shared state *across* a `co_await`
+| cpp:async_mutex[]
+| Suspends waiters in FIFO order; must share one strand or single-threaded executor
+
+| Broadcast a state change to many waiting tasks
+| cpp:async_event[]
+| Manual-reset (`set()` / `clear()`); wakes all current waiters; must share one strand or single-threaded executor
+
+| Wake one waiting task from an external thread or callback
+| cpp:async_waker[]
+| Single-waiter, single-token latch; `wake()` is thread-safe from any thread
+|===
+
+If your critical section contains no `co_await`, a cpp:strand[] alone is enough - every task running on the strand already has exclusive access to the shared state.
+Reach for cpp:async_mutex[] when a task must hold a lock *while* awaiting I/O or another coroutine.
+
+== Synchronization Primitives in Detail
+
+All three coroutine primitives (`async_mutex`, `async_event`, `async_waker`) are non-copyable and non-movable because suspended waiters hold intrusive pointers back to them.
+Keep each primitive at a stable address that outlives every waiter.
+
+=== `async_mutex`: Locking Across `co_await`
+
+A standard `std::mutex` fails in coroutine code for two reasons: it blocks the worker thread while waiting, and it must be unlocked on the same OS thread that locked it (whereas a coroutine resumed on a thread pool can wake up on a different thread).
+
+cpp:async_mutex[] (`<boost/capy/ex/async_mutex.hpp>`) solves both problems by queuing waiting coroutines in an intrusive FIFO list with zero heap allocations.
+Prefer cpp:async_mutex::scoped_lock[scoped_lock()] so RAII unlocks the mutex automatically even if an exception or early return leaves the block:
+
+[source,cpp]
+----
+include::example$async-mutex/async_mutex.cpp[tag=mutex,indent=0]
+----
+
+[source,cpp]
+----
+include::example$async-mutex/async_mutex.cpp[tag=scoped_lock,indent=0]
+----
+
+`scoped_lock()` returns `results<lock_guard>`, unpacked as `[ec, guard]`:
+
+* On success, `ec` is clear and `guard` owns the lock across any subsequent `co_await` until `guard` goes out of scope.
+* On cancellation or mutex destruction, `ec` equals `capy::cond::canceled` and `guard` is empty.
+
+Manual cpp:async_mutex::lock[lock()] (returning `results<>`) and cpp:async_mutex::unlock[unlock()] are also available when lock ownership must cross scope boundaries.
+`unlock()` always hands off to the next unclaimed waiter by posting to its executor rather than resuming inline.
+See https://github.com/cppalliance/capy/tree/develop/example/async-mutex[`example/async-mutex/`] for a complete runnable program running workers on a shared `strand`.
+
+=== `async_event`: Manual-Reset Broadcast
+
+cpp:async_event[] (`<boost/capy/ex/async_event.hpp>`) is a manual-reset broadcast signal for coordinating one-to-many or producer-consumer readiness:
+
+[source,cpp]
+----
+include::example$producer-consumer/producer_consumer.cpp[tag=strand,indent=0]
+----
+
+[source,cpp]
+----
+include::example$producer-consumer/producer_consumer.cpp[tag=event,indent=0]
+----
+
+[source,cpp]
+----
+include::example$producer-consumer/producer_consumer.cpp[tag=producer,indent=0]
+----
+
+[source,cpp]
+----
+include::example$producer-consumer/producer_consumer.cpp[tag=consumer,indent=0]
+----
+
+Both `producer()` and `consumer()` are launched on `s` (such as via `when_all` inside `run_async(s, ...)`), ensuring `set()` and `wait()` execute on the same strand.
+Calling cpp:async_event::set[set()] marks the event set and posts every waiting coroutine to its executor in FIFO order.
+Because the event is manual-reset, it stays set - and any subsequent cpp:async_event::wait[wait()] completes immediately without suspending - until you call cpp:async_event::clear[clear()].
+Use cpp:async_event::is_set[is_set()] to inspect the current state synchronously.
+See https://github.com/cppalliance/capy/tree/develop/example/producer-consumer[`example/producer-consumer/`] for the full program.
+
+=== `async_waker`: Cross-Thread Wakeup Latch
+
+When an event originates outside Capy - such as a dedicated timer thread, a GUI callback, or a third-party library completion - `async_event` cannot be signaled from that foreign thread directly.
+Use cpp:async_waker[] (`<boost/capy/ex/async_waker.hpp>`) to bridge external threads back into your coroutine's executor:
+
+[source,cpp]
+----
+include::example$timeout-cancellation/timeout_cancellation.cpp[tag=fetch_channel]
+----
+
+[source,cpp]
+----
+include::example$timeout-cancellation/timeout_cancellation.cpp[tag=race_await_fetch]
+----
+
+Any thread can call `ch.fetch_ready.wake()`.
+`wake()` never resumes the coroutine inline on the calling thread; it posts the waiting coroutine back onto the executor where `wait()` was called.
+If `wake()` arrives *before* the coroutine calls `wait()`, the waker latches a single wakeup token and the next `wait()` consumes it immediately without suspending.
+Multiple `wake()` calls before an intervening `wait()` collapse into one latched token (it is a single-token latch, not a counting semaphore), and only one coroutine may await `wait()` at a time.
+
+=== Fast Path, Cancellation, and Destruction
+
+All three primitives share the same cancellation and teardown rules:
+
+* *Fast path ignores stop tokens.* If the operation can complete immediately without suspending - an unlocked `async_mutex`, an already-set `async_event`, or an `async_waker` holding a latched token - it completes synchronously and succeeds even if the caller's stop token is already signaled.
+* *Suspended path observes stop tokens.* If the operation would suspend and a stop is already requested, it completes immediately with cpp:error::canceled[error::canceled] (`capy::cond::canceled`) without entering the wait list. If stop is requested while suspended, a `std::stop_callback` atomically claims the waiter and posts resumption with `error::canceled`. On `async_waker`, if a stop request beats `wake()` to an armed waiter, `wake()` latches the token for the next `wait()` so the wakeup is not lost.
+* *Destroying a primitive cancels suspended waiters.* In normal code, request stop, wait for `pool.join()`, and then destroy primitives. If a primitive is destroyed while waiters are still suspended, each waiting coroutine is posted to resume with `error::canceled` (or abandoned if its executor has already shut down).
+
+Keep two destructor preconditions in mind:
+
+* *`~async_mutex()`:* The mutex must be unlocked when destroyed (if `unlock()` already handed ownership to a queued waiter that has not yet resumed, destroying the mutex cancels that waiter so it resumes with `error::canceled` without holding the lock).
+* *`~async_waker()`:* No `wake()` call may be in progress or called after destruction begins - join any external waking threads first. Once `wake()` has returned, destroying the waker is safe even before the posted waiter resumes.
+
+== Concurrent Composition
+
+Writing `co_await` statements one after another runs tasks sequentially.
+When operations are independent, or when you want to race alternatives against each other, use cpp:when_all[] and cpp:when_any[].
+
+Both combinators accept cpp:ContextAwaitable[] children whose result type is cpp:results[results<Ts...>].
+Both launch every child concurrently on the caller's executor (running in parallel on a multi-threaded pool, or interleaved at `co_await` points on a single thread or `strand`) and always wait for *all* children to finish before resuming the parent coroutine.
+
+=== `when_all`: Wait for All Children
+
+cpp:when_all[] (`<boost/capy/when_all.hpp>`) runs all children concurrently and gathers their results into a single flattened `results<...>`:
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=when_all_basic,indent=0]
+----
+
+Every child's payload is flattened into the outer `results` tuple in input order:
+
+* A `task<results<T>>` child contributes `T`.
+* A `task<results<A, B>>` child contributes `std::tuple<A, B>`.
+* A `task<results<>>` child contributes `std::tuple<>` when mixed with payload-returning tasks, or collapses to `results<>` when *all* children return `results<>`:
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=when_all_void_mix,indent=0]
+----
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=when_all_all_void,indent=0]
+----
+
+When you have a dynamic number of homogeneous tasks, pass a range instead of variadic arguments:
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=fan_out,indent=0]
+----
+
+For a range of `results<T>` tasks, `when_all` returns `task<results<std::vector<T>>>` preserving input order (or `task<results<>>` when elements return `results<>`).
+Passing an empty range throws `std::invalid_argument` when awaited.
+Movable rvalue ranges are moved into the combinator, while lvalue ranges or non-owning views like `std::span` (along with their underlying elements) must remain valid until `co_await` finishes.
+
+==== Error Propagation and Sibling Stop in `when_all`
+
+`when_all` links an internal `std::stop_source` to the caller's `stop_token` and passes its token to every child.
+As soon as *any* child returns a non-zero `ec`, throws an exception, or the caller requests stop:
+
+1. `when_all` immediately requests stop on its internal `std::stop_source` so running siblings can wind down promptly.
+2. `when_all` waits for *every* child to finish before resuming the parent.
+3. The first non-zero `ec` in completion order is returned in the outer `results`.
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=when_all_error,indent=0]
+----
+
+Well-behaved children observe their inherited stop token and return early when a sibling fails:
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=stop_propagation,indent=0]
+----
+
+Two subtleties are worth remembering:
+
+* *Exceptions take priority over error codes.* If any child throws an exception, `when_all` still waits for all siblings to finish and then rethrows the first exception (in completion order), even if another child returned an `ec`.
+* *Variadic vs. range payloads on error.* In the variadic overload, every payload variable still holds whatever value each child returned, regardless of whether it finished before or after the failing sibling; in the range overload, the returned vector is empty whenever `ec` is non-zero.
+
+=== `when_any`: First Success Wins
+
+cpp:when_any[] (`<boost/capy/when_any.hpp>`) races children concurrently and picks the first child to succeed (`!ec`):
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=when_any_basic,indent=0]
+----
+
+The variadic overload returns `task<std::variant<std::error_code, P1, ..., Pn>>`:
+
+* *Index `0`* holds a `std::error_code` if *every* child failed.
+* *Index `i + 1`* identifies the `i`-th child as the winner and holds its payload `Pi` (or `std::tuple<>` if that child returned `results<>`).
+
+IMPORTANT: Because two variadic children can share the same payload type (producing duplicate types in `std::variant`), always inspect `result.index()` and extract the winner with `std::get<I>(result)` rather than `std::get<T>(result)`:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=when_any_call,indent=0]
+----
+
+The range overload returns `task<std::variant<std::error_code, std::pair<std::size_t, PayloadT>>>` (or `task<std::variant<std::error_code, std::size_t>>` when children return `results<>`), holding `{winner_index, payload}` or `winner_index` at index `1`.
+Like `when_all`, an empty range throws `std::invalid_argument` when awaited.
+
+==== Errors Do Not Win in `when_any`
+
+Unlike `when_all`, a child that returns a non-zero `ec` or throws an exception does *not* win `when_any` and does *not* cancel its siblings.
+`when_any` keeps waiting for another child to succeed (`!ec`).
+Only the first child to complete with `!ec` claims the win and triggers `request_stop()` on the remaining siblings, and `when_any` always waits until all children finish before returning.
+
+If every child fails, index `0` receives an `error_code` or the last-recorded child exception is rethrown (there is no priority between errors and exceptions).
+If you intentionally want a child to win on a specific error (for instance, treating `cond::canceled` as a benign exit), wrap it to translate that error to success before passing it to `when_any`:
+
+[source,cpp]
+----
+include::example$snippets/4g_composition.cpp[tag=wrap_translate_error,indent=0]
+----
+
+=== Racing a Deadline with `async_waker`
+
+Combining `when_any` with `async_waker` gives a clean timeout race whenever an operation lacks its own timer:
+
+[source,cpp]
+----
+include::example$timeout-cancellation/timeout_cancellation.cpp[tag=race_deadline]
+----
+
+[source,cpp]
+----
+include::example$timeout-cancellation/timeout_cancellation.cpp[tag=race,indent=0]
+----
+
+Whichever side wakes first with `!ec` wins the race, and `when_any` automatically cancels the losing `wait()` with `cond::canceled`.
+Because `await_fetch` and `deadline` both call `async_waker::wait()`, launch `race` on a single-threaded executor or a shared `strand`, while any background worker or clock thread calls `wake()` safely from outside.
+See https://github.com/cppalliance/capy/tree/develop/example/timeout-cancellation[`example/timeout-cancellation/`] for the complete program.
+
+(When racing socket or stream I/O in Boost.Corosio, prefer Corosio's built-in timed operations, which schedule deadlines directly on the OS event loop without a separate timer thread.)
+
+== Next
+
+You now have the complete concurrency toolkit: `strand`, `async_mutex`, `async_event`, `async_waker`, `when_all`, and `when_any`.
+Next, explore Capy's zero-copy buffer sequences and stream concepts in xref:3.guide/3e.buffers-and-streams.adoc[Buffers and Streams].

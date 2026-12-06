@@ -1,0 +1,127 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Tutorial 4: Asynchronous Echo with Streams
+
+In the first three tutorials, every coroutine computed values in memory or slept briefly to simulate work.
+Real services spend most of their time moving bytes across streams - reading partial chunks from a connection, writing replies back, and shutting down cleanly when the peer closes.
+
+In this final tutorial, you will build and run an asynchronous echo client and server talking to each other in memory, with zero sockets or network setup required.
+
+== The Complete Program
+
+Here is the full runnable program.
+Look over the pieces once - the server loop, the client helper, the `when_all` session, and `main` - then we will walk through each one:
+
+[source,cpp]
+----
+include::example$programs/tutorial_echo_streams.cpp[tag=full]
+----
+
+Output:
+
+[role=output]
+----
+  server read 7 byte(s)
+  server read 7 byte(s)
+  server read 7 byte(s)
+  server read 7 byte(s)
+Server echoed 28 byte(s)
+Client received: Hello, asynchronous streams!
+----
+
+== Setting Up In-Memory Async I/O in `main`
+
+Capy is the coroutine and stream-abstraction layer: it defines stream concepts and buffer algorithms without tying them to a particular operating-system socket or event loop (those live in a separate I/O layer such as Boost.Corosio).
+To let you write and test real streaming protocols without opening a socket, Capy includes an in-memory stream test double and a single-threaded blocking runner under `<boost/capy/test/...>`:
+
+[source,cpp]
+----
+include::example$programs/tutorial_echo_streams.cpp[tag=main]
+----
+
+Four tools work together in those ten lines:
+
+* cpp:test::make_stream_pair[] creates two connected cpp:test::stream[] endpoints (`client_end` and `server_end`). Anything written to `client_end` lands in `server_end`'s incoming buffer, and vice versa.
+* `set_max_read_size(7)` caps each `read_some` call on both ends at 7 bytes. Real TCP connections split payloads across arbitrary packet boundaries; forcing 7-byte chunks turns our 28-byte message (`"Hello, asynchronous streams!"`) into four partial reads so we actually exercise chunked looping and end-of-stream handling.
+* cpp:any_stream[] wraps `&client_end` and `&server_end` in a type-erased handle satisfying cpp:Stream[]. Because `echo_server` and `echo_client` take `capy::any_stream&`, they are ordinary non-template coroutines compiled once - the exact same functions work with a real TCP or TLS socket later. (Passing pointers constructs non-owning wrappers, so `client_end` and `server_end` in `main` must outlive `client` and `server`.)
+* cpp:test::run_blocking[] creates a single-threaded test execution context and pumps it on the calling thread until `run_echo` and its children finish, saving us from setting up a `thread_pool` and `std::latch` in a self-contained test or demo.
+
+== Writing the Server with `read_some` and `write`
+
+An echo server does not know ahead of time how many bytes the client will send, so it reads whatever arrives into a fixed stack buffer (`char buf[16]`), writes those bytes back, and repeats until the client closes its end:
+
+[source,cpp]
+----
+include::example$programs/tutorial_echo_streams.cpp[tag=echo_server]
+----
+
+Three details here apply to almost every stream loop you will write in Capy:
+
+* *Zero-copy buffer views.* cpp:make_buffer[] wraps `buf` in a lightweight `mutable_buffer` view pointing directly at the array inside the coroutine frame - no allocation, no copy. `capy::const_buffer(buf, n)` creates a read-only slice covering only the `n` bytes just received (rather than all 16 bytes of `buf`).
+* *Partial reads vs. composed writes.* `stream.read_some(...)` is a *primitive* operation: it transfers anywhere from 1 byte up to the buffer capacity (here 7 bytes per call because of `set_max_read_size(7)`). By contrast, cpp:write[] is a *composed* algorithm: it loops `write_some` internally until all `n` bytes are written or an error occurs.
+* *Always process `n > 0` before checking `ec`.* A stream read can deliver final trailing bytes alongside an error condition or end-of-stream marker. Checking `if (n > 0)` first ensures those bytes are echoed before inspecting `if (ec == capy::cond::eof)`. Once all buffered bytes have been drained and `read_some` returns `capy::cond::eof` with `n == 0`, `echo_server` returns `{std::error_code{}, total}`.
+
+== Writing the Client with Composed `write` and `read`
+
+Unlike the server, the client knows the exact size of the reply it expects: it sent `wn` bytes, so it should receive `wn` bytes back.
+Instead of writing a manual read loop, it uses the composed cpp:read[] algorithm:
+
+[source,cpp]
+----
+include::example$programs/tutorial_echo_streams.cpp[tag=echo_client]
+----
+
+`capy::write` sends the entire 28-byte `message` and reports `wn == 28`.
+The client then pre-sizes `std::string reply(wn, '\0')` and passes `capy::make_buffer(reply)` to `capy::read`.
+Even though `client_end` limits every `read_some` to 7 bytes, `capy::read` loops four times under the hood until all 28 bytes fill `reply` (or an error stops it early).
+Calling `reply.resize(rn)` preserves whatever partial prefix arrived if `rec` is set, and returns the completed string when `rec` is clear.
+
+== Running Both Sides Together and Closing Cleanly
+
+`run_echo` launches the server and client side by side with `capy::when_all`:
+
+[source,cpp]
+----
+include::example$programs/tutorial_echo_streams.cpp[tag=session]
+----
+
+Notice the helper `client_session` passed to `when_all`:
+
+[source,cpp]
+----
+auto r = co_await echo_client(client, message);
+raw_client.close();
+co_return r;
+----
+
+Why is `raw_client.close()` essential?
+Look back at `echo_server`: it runs an infinite `for (;;)` loop.
+After echoing all 28 bytes, `echo_server` calls `read_some` a fifth time, waiting for either more data or end-of-stream.
+Without `raw_client.close()`, `server_end`'s buffer is empty and the connection is still open, so `echo_server` would suspend forever and `when_all` would deadlock waiting for both children to finish.
+
+Calling `raw_client.close()` marks the server's read side as closed and wakes the suspended `echo_server` with `capy::cond::eof`.
+`echo_server` exits its loop cleanly and returns `28`, `when_all` completes with `[ec, echoed, reply]`, and `run_echo` prints the summary.
+
+== Try It Yourself
+
+1. Increase `char buf[16]` or lower `set_max_read_size(7)` to `set_max_read_size(3)` on `server_end`, and watch the number of `"server read ... byte(s)"` lines change while `Server echoed 28 byte(s)` stays identical.
+2. Remove `raw_client.close()`? Actually, do not - notice what would happen if you did! Instead, try sending an empty string `""` from `main` and trace why `echo_server` still exits cleanly as soon as `raw_client.close()` runs.
+3. Swap `echo_server(capy::any_stream& stream)` to a function template `template<capy::Stream S> capy::task<capy::results<std::size_t>> echo_server(S& stream)` and pass `server_end` directly without `any_stream`. Both models work with the exact same coroutine body.
+
+== Next: The Step-by-Step User Guide
+
+Across these four tutorials, you have built and run every core piece of Capy:
+
+* Lazy `task<T>` coroutines, `thread_pool`, and `run_async`
+* Expected error handling with `results<T>` and portable `cond` values alongside exceptions
+* Concurrent composition with `when_all` and `when_any`, and cooperative cancellation with `std::stop_source` and `this_coro::stop_token`
+* Buffered asynchronous I/O with `any_stream`, `make_buffer`, `read_some`, `read`, `write`, and `test::make_stream_pair`
+
+Continue to the Step-by-Step User Guide, starting with xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results], to explore each topic in depth.

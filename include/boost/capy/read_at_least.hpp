@@ -38,7 +38,7 @@ namespace capy {
     must be met or exceeded. The subsequent capacity of `buffers` is then
     optional, and filling it should not block.
 
-    @par Await-effects
+    @par Effects when awaited
 
     If `n > buffer_size(buffers)` the request is impossible to satisfy
     and the operation fails immediately with
@@ -48,24 +48,24 @@ namespace capy {
     repeatedly until:
 
     @li either at least `n` bytes have been read,
-    @li or a contingency occurs on `stream.read_some`.
+    @li or an I/O error (including EOF or cancellation) occurs on `stream.read_some`.
 
-    If `n == 0` then no awaiting `stream.read_some` is performed. This is
-    not a contingency.
+    If `n == 0` then `stream.read_some` is not awaited; the operation
+    succeeds with `count == 0`.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<std::size_t>` destructuring as
     `[ec, count]`.
 
-    Upon a contingency, `count` represents the number of bytes read so
+    Upon an error, `count` represents the number of bytes read so
     far, inclusive of the last partial read.
 
-    Contingencies:
+    Error reporting:
 
-    @li The first contingency reported from awaiting `stream.read_some`
-        while fewer than `n` bytes have been read. A contingency that
-        accompanies the read which reaches `n` is not reported: a
-        satisfied request is a success.
+    @li The first error reported from awaiting `stream.read_some`
+        while fewer than `n` bytes have been read. An error (including
+        EOF) that accompanies the read which reaches `n` is not
+        reported: a satisfied request is a success.
 
     Notable conditions:
 
@@ -75,7 +75,7 @@ namespace capy {
     @li `cond::eof`: the stream reached its end before `n` bytes were
         read.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     On success the returned count is greater than or equal to `n` and
     less than or equal to `buffer_size(buffers)`, and `ec` is success.
     Otherwise `ec` is set.
@@ -131,7 +131,7 @@ read_at_least(S& stream, MB buffers, std::size_t n) ->
         BOOST_CAPY_ASSERT(m <= total_size - total_read);
         consuming.consume(m);
         total_read += m;
-        // A contingency that still satisfied the request is a success:
+        // An error that still satisfied the request is a success:
         // report it only when fewer than n bytes were read.
         if(ec && total_read < n)
             co_return {ec, total_read};

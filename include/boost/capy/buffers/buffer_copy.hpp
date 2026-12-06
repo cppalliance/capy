@@ -41,6 +41,8 @@ constexpr struct
         available.
 
         @return The number of bytes copied.
+
+        @see @ref buffer_size, @ref ConstBufferSequence, @ref MutableBufferSequence
     */
     template<
         MutableBufferSequence MB,

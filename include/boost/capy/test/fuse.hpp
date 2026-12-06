@@ -71,11 +71,9 @@ namespace test {
     multiple concurrent coroutines causes non-deterministic
     test behavior.
 
-    @note A fuse supports a single @ref armed or @ref inert run.
-    Copies share the same state. A second run on the same state
-    may skip error-code injection. After any @ref fail call, every
-    later run on that state reports failure. Construct a new fuse
-    for each run.
+    @note Copies share the same underlying state. Construct a new
+    `fuse` for each test run; in particular, @ref inert does not
+    clear failure state recorded by a prior @ref fail call.
 
     @par Basic Inline Usage
 
@@ -182,9 +180,9 @@ public:
 
         /** Exception associated with the failure, or null if none.
 
-            Holds the exception passed to @ref fail. Under @ref inert
-            it also holds an exception that escaped the test function.
-            Under @ref armed an escaping exception is not stored.
+            Holds the exception passed to @ref fail, or an exception
+            that escaped the test function under either @ref armed
+            or @ref inert.
         */
         std::exception_ptr ep = nullptr;
 
@@ -474,7 +472,7 @@ public:
         encountering a failure. First runs the complete loop
         using error codes, then runs using exceptions.
 
-        This overload handles lambdas that return an @ref ContextRunnable
+        This overload handles lambdas that return a @ref ContextRunnable
         (such as `task<void>`), executing them synchronously via
         @ref run_blocking.
 
@@ -482,8 +480,8 @@ public:
         run with a failed @ref result. In the exception phase, a
         `std::system_error` carrying the fuse's error code counts as an
         injected failure, and the next round starts. Any other
-        exception ends the run with a failed @ref result. An exception
-        escaping `fn` is not stored in `result::ep`.
+        exception ends the run with a failed @ref result and stores it
+        in `result::ep`.
 
         On failure, `result::loc` holds the location of the last
         triggered @ref maybe_fail or of the @ref fail call.

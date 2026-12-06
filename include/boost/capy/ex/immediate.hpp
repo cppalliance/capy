@@ -134,6 +134,7 @@ ready() noexcept
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the result value.
     @param t1 The result value.
 
     @return An immediate awaitable containing `results<T1>{std::error_code(), t1}`.
@@ -150,6 +151,8 @@ ready(T1 t1)
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the first result value.
+    @tparam T2 The type of the second result value.
     @param t1 The first result value.
     @param t2 The second result value.
 
@@ -167,6 +170,9 @@ ready(T1 t1, T2 t2)
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the first result value.
+    @tparam T2 The type of the second result value.
+    @tparam T3 The type of the third result value.
     @param t1 The first result value.
     @param t2 The second result value.
     @param t3 The third result value.
@@ -207,6 +213,7 @@ ready(std::error_code ec) noexcept
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the result value.
     @param ec The error code.
     @param t1 The result value.
 
@@ -224,6 +231,8 @@ ready(std::error_code ec, T1 t1)
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the first result value.
+    @tparam T2 The type of the second result value.
     @param ec The error code.
     @param t1 The first result value.
     @param t2 The second result value.
@@ -242,6 +251,9 @@ ready(std::error_code ec, T1 t1, T2 t2)
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
+    @tparam T1 The type of the first result value.
+    @tparam T2 The type of the second result value.
+    @tparam T3 The type of the third result value.
     @param ec The error code.
     @param t1 The first result value.
     @param t2 The second result value.

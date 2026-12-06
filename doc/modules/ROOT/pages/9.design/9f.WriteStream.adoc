@@ -1,56 +1,28 @@
 = WriteStream Concept Design
-:page-mode: explanation
 
-== Overview
+cpp:WriteStream[] defines `write_some`, the single partial-write primitive among Capy's stream concepts. Its `requires` clause checks `write_some` against cpp:const_buffer_archetype[] and cpp:const_buffer_sequence_archetype[] because a {cpp} concept cannot quantify over every possible xref:glossary.adoc#buffer-sequence[buffer sequence]; semantically, a conforming stream must accept any cpp:ConstBufferSequence[].
 
-cpp:WriteStream[] is the fundamental partial-write primitive among Capy's stream concepts.
+== Composed Complete-Write Algorithms
 
-== Definition
+Two facilities build complete-write semantics on top of `write_some`:
 
-The formal definition lives in the reference at cpp:WriteStream[]. Its `requires` clause checks `write_some` against two representative archetypes, cpp:const_buffer_archetype[] (single buffer) and cpp:const_buffer_sequence_archetype[] (range of buffers), because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:WriteStream[] must accept *any* cpp:ConstBufferSequence[] (a single buffer or a range of them), and the archetypes stand in for that universally-quantified requirement.
-
-A cpp:WriteStream[] provides a single operation:
-
-=== `write_some(buffers)` -- Partial Write
-
-See cpp:WriteStream[] for the full syntactic and semantic contract: return-value semantics, error reporting, throws, buffer lifetime, and conforming signatures.
-
-== Composed Algorithms
-
-Two composed algorithms build complete-write behavior on top of `write_some`:
-
-=== `write` (free function)
-
-[source,cpp]
-----
-include::example$snippets/9f_write_stream.cpp[tag=write_signature]
-----
-
-Loops `write_some` until the entire buffer sequence is consumed. Always suspends (returns cpp:task[]). No frame caching.
-
-=== `write_now` (class template)
+* *cpp:write[]* (free function): loops `write_some` until the buffer sequence is exhausted, allocating a cpp:task[] frame with no caching.
+* *cpp:write_now[]* (class template): loops `write_some` to completion with two optimizations - if every `write_some` returns `true` from `await_ready`, the whole write finishes synchronously without suspending; otherwise it reuses a single cached xref:glossary.adoc#coroutine-frame[coroutine frame] across calls.
 
 [source,cpp]
 ----
 include::example$snippets/9f_write_stream.cpp[tag=write_now_sketch]
 ----
 
-Loops `write_some` until the entire buffer sequence is consumed, with two advantages over the free function:
+== Buffer Top-Up: Why `write_some` Outperforms `write_now`
 
-1. **Eager completion**: if every `write_some` returns synchronously (its `await_ready` returns `true`), the entire operation completes in `await_ready` with zero coroutine suspensions.
-2. **Frame caching**: the internal xref:glossary.adoc#coroutine-frame[coroutine frame] is allocated once and reused across calls.
+The key reason `write_some` exists as the primitive is caller control between partial writes, which enables *buffer top-up*: when the kernel accepts only part of a buffer, the caller refills the freed space from its source before the next syscall so each write carries a full payload.
 
-== Buffer Top-Up: Why `write_some` Can Outperform `write_now`
+A composed operation like `write_now` cannot top up. It drains a fixed buffer sequence to completion, so any leftover bytes from a partial write are sent in a small follow-up syscall before the caller gets control back.
 
-The critical design insight behind `write_some` as a primitive is that the caller retains control after each partial write. This enables a pattern called _buffer top-up_: after a partial write consumes some data, the caller refills the buffer before the next write, keeping the buffer as full as possible. This maximizes the payload of each system call.
+Consider relaying 100KB from a cpp:ReadStream[] into a TCP socket whose kernel send buffer accepts at most 40KB per call:
 
-A composed algorithm like `write_now` cannot do this. It receives a fixed buffer sequence and drains it to completion. When the kernel accepts only part of the data, `write_now` must send the remainder in a second call -- even though the remainder may be small. The caller has no opportunity to read more data from the source between iterations.
-
-=== Diagram: Relaying 100KB from a ReadStream through a TCP Socket
-
-Consider relaying 100KB from a cpp:ReadStream[] to a TCP socket. The kernel's send buffer accepts at most 40KB per call.
-
-==== Approach A: `write_some` with Top-Up (3 syscalls)
+=== Approach A: `write_some` with Top-Up (3 syscalls)
 
 [role=figure]
 ----
@@ -61,7 +33,7 @@ Step 3:   [== 20KB ==]             write_some --> 20KB
           done. 100KB in 3 syscalls, only the final call undersized.
 ----
 
-==== Approach B: `write_now` Without Top-Up (4 syscalls)
+=== Approach B: `write_now` Without Top-Up (4 syscalls)
 
 [role=figure]
 ----
@@ -73,68 +45,21 @@ Step 4:   [== 16KB ==]             write_some --> 16KB  (write_now, small payloa
           done. 100KB in 4 syscalls, two calls undersized.
 ----
 
-=== Code: `write_now` Without Top-Up
-
-Each chunk is drained to completion before the caller can read more from the source.
-
-[source,cpp]
-----
-include::example$snippets/9f_write_stream.cpp[tag=relay_with_write_now]
-----
-
-== When to Use Each Approach
+== Choosing Between `write_some` and `write_now`
 
 [cols="1,2,2"]
 |===
 | Approach | Best For | Trade-off
 
 | `write_some` directly
-| High-throughput relays, producer-consumer loops where the
-  caller has more data available and can top up after partial writes.
-| Caller manages the loop and buffer refill.
+| High-throughput relays and producer-consumer loops that can refill buffers between partial writes.
+| Caller manages the write loop and buffer refill.
 
 | `write_now`
-| Writing discrete complete payloads (a single HTTP header, a
-  serialized message) where there is no additional data to top up with,
-  or where the write is expected to complete in one call.
-| Cannot top up between iterations. Small remainders
-  waste syscall payloads.
+| Discrete payloads (headers, serialized messages) with no extra data to top up, or writes expected to finish in one call.
+| Drains the current buffer before returning; partial remainders produce smaller syscalls.
 |===
 
-If the caller has a discrete, bounded payload and wants zero-fuss complete-write semantics, use `write_now`.
+Conforming cpp:WriteStream[] types include TCP sockets (`send` / `WSASend`), TLS streams (encrypting and writing a record), buffered write streams, QUIC streams, and test xref:glossary.adoc#mock-stream[mock streams].
 
-== Conforming Types
-
-Examples of types that satisfy cpp:WriteStream[]:
-
-- **TCP sockets**: `write_some` maps to a single `send()` or `WSASend()` call. Partial writes are normal under load.
-- **TLS streams**: `write_some` encrypts and sends one TLS record.
-- **Buffered write streams**: `write_some` appends to an internal buffer and returns immediately when space is available, or drains to the underlying stream when full.
-- **QUIC streams**: `write_some` sends one or more QUIC frames.
-- **Test xref:glossary.adoc#mock-stream[mock streams]**: `write_some` records data and returns configurable results for testing.
-
-== Relationship to `ReadStream`
-
-The read-side counterpart is cpp:ReadStream[], which requires `read_some`. The same partial-transfer / composed-algorithm decomposition applies:
-
-[cols="1,1"]
-|===
-| Write Side | Read Side
-
-| cpp:WriteStream::write_some[write_some]
-| cpp:ReadStream::read_some[read_some]
-
-| `write_now` (composed)
-| cpp:read[] free function (composed)
-|===
-
-The asymmetry is that the read side does not have a `read_now` with eager completion, because reads depend on data arriving from the network, so the synchronous fast path is less reliably useful than for writes into a buffered stream.
-
-== Summary
-
-cpp:WriteStream[] provides `write_some` as the single partial-write primitive. This is deliberately minimal:
-
-- Algorithms that need complete-write semantics use `write_now` or cpp:write[], both built on `write_some`.
-- Algorithms that need maximum throughput use `write_some` directly with buffer top-up, achieving fewer syscalls than composed algorithms by keeping the buffer full between iterations.
-
-The choice between `write_some` and `write_now` is a throughput-versus-convenience trade-off. `write_some` gives the caller maximum control. `write_now` gives the caller maximum simplicity.
+The read side has no `read_now` counterpart with eager completion: network reads usually wait for arriving data, so a synchronous fast path is far less effective than writing into a buffered stream.

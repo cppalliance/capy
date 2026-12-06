@@ -1,0 +1,349 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Buffers and Streams
+
+Real I/O rarely deals in `std::string` objects alone.
+Network headers, payload slices, memory-mapped regions, and stack scratch arrays all live in different places, and copying them into a single `std::vector` before every socket write wastes CPU cycles and heap allocations.
+
+Capy separates *what memory holds the bytes* from *what device reads or writes them*:
+
+* *Buffer handles and sequences* describe existing memory without owning or copying it, and let one I/O call scatter into or gather from many regions at once.
+* *Stream concepts and composed algorithms* turn single-chunk `read_some` and `write_some` operations into clean, cancellation-aware transfers.
+* *Type-erased stream wrappers* let you move stream logic out of header templates and into `.cpp` files without sacrificing zero-allocation steady-state I/O.
+
+== Buffers: Non-Owning Views of Memory
+
+At the bottom of Capy's I/O stack sit two tiny, trivially copyable descriptors from `<boost/capy/buffers.hpp>`:
+
+* cpp:mutable_buffer[] - a `(void*, std::size_t)` pair naming writable storage that an operation can fill.
+* cpp:const_buffer[] - a `(void const*, std::size_t)` pair naming read-only storage that an operation can read from.
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=construct,indent=0]
+----
+<1> Store the starting address and byte count; no memory is allocated or copied.
+<2> Copying a buffer copies only the pointer and size.
+
+Both types are `constexpr`-constructible, default-construct to `(nullptr, 0)`, and expose `data()`, `size()`, and `operator+=(std::size_t n)` to advance past `n` consumed bytes (clamping `n` to `size()` so advancing past the end yields an empty buffer rather than out-of-bounds pointer arithmetic).
+
+Permission flows in one direction only: cpp:mutable_buffer[] converts implicitly to cpp:const_buffer[] so you can write out of a buffer you just read into, while passing a `const_buffer` to a read operation fails to compile.
+
+=== Constructing Buffers with `make_buffer`
+
+Raw pointers and byte counts are error-prone when working with containers, especially when element types are larger than `char`.
+cpp:make_buffer[] (`<boost/capy/buffers/make_buffer.hpp>`) converts standard contiguous storage into a `mutable_buffer` or `const_buffer` with the byte count computed for you:
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=buf_from_carray,indent=0]
+
+include::example$snippets/5a_contiguous_buffers.cpp[tag=buf_from_vec,indent=0]
+
+include::example$snippets/5a_contiguous_buffers.cpp[tag=buf_from_strv,indent=0]
+----
+
+`make_buffer` accepts raw `(pointer, size)` pairs, `std::basic_string_view`, C arrays, `std::array`, `std::vector`, `std::span`, and any sized contiguous range of trivially-copyable, non-volatile elements.
+An optional `max_size` parameter clamps the resulting byte count.
+Empty ranges yield `(nullptr, 0)`.
+
+NOTE: A string literal such as `"hello"` has type `char const[6]`, so `capy::make_buffer("hello")` includes the trailing null byte (`size() == 6`). Wrap string literals in `std::string_view` (or `"hello"sv`) when you want only the characters without `'\0'`.
+
+=== The Storage Lifetime Contract
+
+Because `const_buffer` and `mutable_buffer` never own, allocate, or copy bytes, your program owns the underlying memory and must keep it alive until every asynchronous operation using the buffer finishes.
+Inside a coroutine, declaring storage as a local variable keeps it alive in the coroutine frame across `co_await`:
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=good_management,indent=0]
+----
+<1> `storage` lives in the coroutine frame until `read_some` completes.
+
+Never return an unawaited I/O awaitable that points to a local array in a synchronous function:
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=bad_management,indent=0]
+----
+<1> `storage` is destroyed as soon as `badManagement` returns, leaving the awaitable pointing at dead stack memory.
+
+As we saw in xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation], if a coroutine accepts a buffer or container by value and is awaited later, remember that copying the buffer descriptor copies only the pointer and size - the backing storage itself must still outlive the entire asynchronous call.
+
+=== Scatter/Gather I/O with `ConstBufferSequence` and `MutableBufferSequence`
+
+Sending an HTTP response often means combining headers, a body, and a checksum that already live in three separate strings.
+Concatenating them into a temporary buffer wastes an allocation and a copy; sending them in three separate writes wastes system calls (and on datagram sockets, breaks message boundaries).
+
+Capy solves this with *buffer sequences* (`<boost/capy/buffers.hpp>`):
+
+* cpp:ConstBufferSequence[] matches either a single cpp:ConstBuffer[] (`const_buffer`, `mutable_buffer`, or a type convertible to `const_buffer`) or any copy-constructible bidirectional range whose elements model `ConstBuffer`.
+* cpp:MutableBufferSequence[] refines `ConstBufferSequence`, matching either a single cpp:MutableBuffer[] or any copy-constructible bidirectional range of `MutableBuffer`.
+
+[source,cpp]
+----
+include::example$snippets/5b_composite_buffers.cpp[tag=range_of_units,indent=0]
+----
+
+Notice the unification: a single `const_buffer` or `mutable_buffer` already models a one-element sequence.
+Every stream operation and buffer algorithm accepts a sequence concept, so callers can pass a lone buffer, a `std::array`, a `std::vector`, a `std::span`, or a custom lazy range without extra overloads.
+
+Because `MutableBufferSequence` refines `ConstBufferSequence`, function overloads constrained on both resolve cleanly without ambiguity.
+If you define your own buffer type that models `MutableBuffer`, provide conversions to *both* `mutable_buffer` and `const_buffer` - a type with only `operator mutable_buffer() const` cannot reach `const_buffer` in one implicit conversion and is rejected by the concepts.
+
+TIP: Stream operations take buffer sequences by value so descriptors stay inside the awaitable or coroutine frame across suspension. If you hold a large `std::vector<const_buffer>`, pass `std::views::all(vec)` to copy a two-pointer view in O(1) while keeping `vec` alive until `co_await` completes.
+
+=== Inspecting, Copying, and Iterating Buffer Sequences
+
+Capy includes a small set of `constexpr` algorithms for working across arbitrary sequences without allocating:
+
+[cols="1,2"]
+|===
+| Utility | What It Does
+
+| cpp:buffer_size[]`(bs)`
+| Returns the total byte count across all buffers in `bs`.
+
+| cpp:buffers_count[]`(bs)`
+| Returns the number of buffer elements in `bs` (`1` for a single buffer).
+
+| cpp:buffers_empty[]`(bs)`
+| Returns `true` if `bs` has no buffers or every buffer has `size() == 0`.
+
+| cpp:buffers_front[]`(bs)`
+| Returns the first buffer element (`mutable_buffer` or `const_buffer`), or `(nullptr, 0)` if the sequence has zero elements. Does not skip leading zero-size buffers.
+
+| cpp:buffer_copy[]`(dest, src)` or cpp:buffer_copy[]`(dest, src, at_most)`
+| Copies up to `min(buffer_size(dest), buffer_size(src))` bytes (or at most `at_most` when given) from `src` to `dest` across arbitrary buffer boundaries (`dest` and `src` must not overlap).
+
+| cpp:buffers_begin[]`(bs)` / cpp:buffers_end[]`(bs)`
+| Returns cpp:buffers_iterator[] presenting a const-iterable sequence as one flat range of bytes, skipping zero-size buffers.
+|===
+
+`buffer_copy` handles mismatched buffer shapes automatically - for instance, copying three small source buffers into two differently sized destination buffers:
+
+[source,cpp]
+----
+include::example$snippets/5d_buffer_algo.cpp[tag=buffer_copy_cross,indent=0]
+----
+
+And when you need to scan across chunk boundaries - such as finding `"\r\n\r\n"` at the end of HTTP headers split across two buffers - `buffers_begin` and `buffers_end` plug straight into standard algorithms like `std::search`:
+
+[source,cpp]
+----
+include::example$snippets/5b_composite_buffers.cpp[tag=iterate_bytes,indent=0]
+----
+
+Both `buffers_begin` and `buffers_end` delete rvalue `BufferSequence const&&` overloads at compile time so you cannot create dangling iterators into a temporary sequence; keep both the sequence and its underlying byte storage alive while iterating.
+
+=== System I/O Layout and Asio Interop
+
+Capy itself makes no OS calls - I/O backends such as Boost.Corosio translate Capy buffer sequences into native kernel scatter/gather arrays right at the system-call boundary:
+
+* On POSIX (`readv`, `writev`, `sendmsg`), `iovec` stores `(void* iov_base, size_t iov_len)` - the exact field order and width of Capy's descriptors.
+* On Windows (`WSARecv`, `WSASend`), `WSABUF` reverses the order and narrows the length (`ULONG len, CHAR* buf`), so Windows backends translate descriptors into a `WSABUF` array before calling Winsock.
+
+If you are integrating Capy code with Boost.Asio, `<boost/capy/buffers/asio.hpp>` provides zero-copy adapters in both directions:
+
+[source,cpp]
+----
+// Adapt a Capy sequence for an Asio socket or stream:
+asio::async_write(sock, capy::to_asio(bufs), token);
+
+// Adapt an Asio sequence for a Capy stream or buffer algorithm:
+co_await capy::write(stream, capy::from_asio(asio_bufs));
+----
+
+cpp:to_asio[] and cpp:from_asio[] store their own copy of the sequence wrapper (so passing a temporary sequence is fine), preserving mutability and iterator category while leaving all byte storage in place.
+Any buffer array referenced by a non-owning view such as `std::span` and the underlying byte regions must outlive the returned adaptor.
+
+== Streams: Partial I/O and Composed Algorithms
+
+A network socket or pipe rarely reads or writes all the bytes you asked for in a single system call.
+The kernel returns whatever bytes have arrived in the receive buffer or whatever space is free in the send buffer, and lets you call again for the rest.
+
+Capy captures that fundamental behavior in three concepts:
+
+* cpp:ReadStream[] (`<boost/capy/concept/read_stream.hpp>`): provides `read_some(buffers)` for any cpp:MutableBufferSequence[].
+* cpp:WriteStream[] (`<boost/capy/concept/write_stream.hpp>`): provides `write_some(buffers)` for any cpp:ConstBufferSequence[].
+* cpp:Stream[] (`<boost/capy/concept/stream.hpp>`): refines `ReadStream && WriteStream`.
+
+Both `read_some` and `write_some` take their buffer sequence by value and return a cpp:ContextAwaitable[] whose result decomposes via structured bindings to `[ec, n]` (for instance, `results<std::size_t>`):
+
+[source,cpp]
+----
+include::example$snippets/6a_concepts.cpp[tag=read_some_demo,indent=0]
+----
+
+Buffers in a multi-buffer sequence are filled (`read_some`) or drained (`write_some`) strictly in order.
+
+=== The Partial-I/O and Exact-Fill Contract
+
+Every `ReadStream` and `WriteStream` in Capy obeys one tight invariant that makes generic streaming loops both simple and lossless.
+
+For any non-empty buffer sequence (`buffer_size(buffers) > 0`), one of two outcomes holds:
+
+* *No error (`!ec`):* at least one byte and at most the full buffer transferred (`1 <= n && n <= buffer_size(buffers)`). A stream never completes with `{ {}, 0 }` on a non-empty buffer. Returning `{ {}, 17 }` on a 1024-byte buffer is completely normal when only 17 bytes have arrived so far - there is no error, and more bytes may follow on the next call.
+* *Error set (`ec`):* strictly fewer bytes transferred than the buffer capacity (`0 <= n && n < buffer_size(buffers)`).
+
+Equivalently, *`n == buffer_size(buffers)` implies `!ec`.*
+Why does that rule matter so much?
+Suppose a peer sends the final 100 bytes of a response and closes the TCP connection immediately after, and your `read_some` passes a 100-byte buffer.
+If the OS reports both "100 bytes read" and EOF in the same completion, the stream reports `{ {}, 100 }` on that call - your transfer succeeded in full - and defers the `eof` error to the *next* `read_some` call.
+
+Conversely, when `ec` is set with `n < buffer_size(buffers)`, those `n` bytes are valid data already placed in (or sent from) your buffer.
+Always process or advance by `n` *before* handling `ec`:
+
+[source,cpp]
+----
+include::example$snippets/6a_concepts.cpp[tag=read_some_pattern,indent=0]
+----
+
+Two edge cases complete the contract:
+
+* *Empty buffers:* when `buffers_empty(buffers)` is `true`, `n == 0`. Passing a zero-size buffer is not an error in itself, though `ec` may reflect stream state.
+* *Subsequent calls:* calling `read_some` or `write_some` again after an error is permitted by the concept.
+
+=== Composed Algorithms: `read`, `write`, `read_at_least`, `write_at_least`, and `write_now`
+
+Writing a manual `read_some` / `write_some` loop every time you need an exact header size or a complete message quickly gets repetitive.
+Capy provides five composed operations that drive `read_some` and `write_some` in a loop for you, tracking partially consumed buffer sequences and honoring the caller's `stop_token` automatically:
+
+[cols="1,2"]
+|===
+| Algorithm | Behavior
+
+| cpp:read[]`(stream, buffers)` (`<boost/capy/read.hpp>`)
+| Loops `read_some` until all `buffer_size(buffers)` bytes are read or an error occurs before completion.
+
+| cpp:read_at_least[]`(stream, buffers, n)` (`<boost/capy/read_at_least.hpp>`)
+| Loops `read_some` until at least `n` bytes are read (keeping any extra bytes delivered in the final `read_some`, up to `buffer_size(buffers)`).
+
+| cpp:write[]`(stream, buffers)` (`<boost/capy/write.hpp>`)
+| Loops `write_some` until all `buffer_size(buffers)` bytes are written or an error occurs before completion.
+
+| cpp:write_at_least[]`(stream, buffers, n)` (`<boost/capy/write_at_least.hpp>`)
+| Loops `write_some` until at least `n` bytes are written (including any extra bytes sent by the final `write_some`).
+
+| cpp:write_now[]`<Stream>` (`<boost/capy/io/write_now.hpp>`)
+| Reusable writer with a one-slot coroutine frame cache that tries to finish synchronously when `write_some` is immediately ready, suspending only if the underlying stream cannot complete inline.
+|===
+
+All five follow the exact-fill contract:
+
+* If `buffer_size(buffers) == 0` (or `n == 0` in `*_at_least`), they return `{ {}, 0 }` immediately without touching the stream.
+* In `read_at_least` and `write_at_least`, requesting `n > buffer_size(buffers)` fails immediately with `{std::errc::invalid_argument, 0}` without calling the stream.
+* If the final `read_some` or `write_some` reaches the target count (`buffer_size(buffers)` or `n`) alongside an error or EOF, the composed algorithm discards that trailing `ec` and returns success (`!ec`), leaving the condition for the next call.
+
+A classic echo loop pairs raw `read_some` (to grab whatever chunk arrives right now) with `capy::write` (to send every byte of that chunk before reading again):
+
+[source,cpp]
+----
+include::example$snippets/6a_concepts.cpp[tag=write_loop,indent=0]
+----
+<1> Loop until read or write hits EOF or an error.
+<2> Accept any non-empty chunk up to 1024 bytes.
+<3> Send all `n` bytes before checking `ec` or starting the next read (so any bytes delivered alongside EOF are still echoed before exiting).
+
+When you write hot loops that issue many small writes on a stream that is usually ready immediately (such as a buffered or non-blocking socket), cpp:write_now[] avoids allocating a fresh `task` frame on every call:
+
+[source,cpp]
+----
+capy::write_now wn(stream);
+auto [ec, n] = co_await wn(capy::make_buffer(header));
+----
+
+`write_now` caches its internal coroutine frame across calls and tries an inline fast path while `write_some(...).await_ready()` returns `true` (on GCC, a compiler workaround always enters the coroutine on the caller's thread without an executor hop).
+Keep two rules in mind when using `write_now`: destroy the returned awaitable before invoking `wn(...)` again, and keep `wn` alive until that awaitable is destroyed.
+
+=== Checking Stream Conditions with `cond`
+
+Different platforms and stream types use different underlying error codes (POSIX `ECANCELED`, Windows `ERROR_OPERATION_ABORTED`, Capy `error::eof`, OpenSSL `stream_truncated`).
+Compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<boost/capy/cond.hpp>`) rather than raw codes:
+
+[cols="1,3"]
+|===
+| Condition | Meaning
+
+| cpp:cond::eof[cond::eof]
+| The stream reached its natural end (such as a peer sending TCP FIN or reaching the end of a file).
+
+| cpp:cond::canceled[cond::canceled]
+| The operation was canceled via a `stop_token`, an I/O object's `cancel()`, or an OS cancellation error.
+
+| cpp:cond::stream_truncated[cond::stream_truncated]
+| A TLS peer closed the transport without sending a clean shutdown alert.
+
+| cpp:cond::timeout[cond::timeout]
+| An operation exceeded its allowed deadline.
+|===
+
+[source,cpp]
+----
+include::example$snippets/6a_concepts.cpp[tag=conditions,indent=0]
+----
+<1> Matches `capy::error::eof` and equivalent backend EOF codes portably.
+
+On write streams, watch as well for `std::errc::broken_pipe` when a peer closes the connection mid-write.
+
+== Type-Erased Stream Wrappers
+
+Templates constrained on `ReadStream` or `WriteStream` work great for small helpers, but forcing every protocol parser, HTTP session, and application service to live in header files slows down compiles and prevents swapping transports (such as plain TCP vs. TLS) at runtime.
+
+Capy gives you three type-erased wrappers that act as a *compilation firewall* while keeping steady-state I/O free of heap allocations:
+
+* cpp:any_read_stream[] (`<boost/capy/io/any_read_stream.hpp>`) - models `ReadStream`.
+* cpp:any_write_stream[] (`<boost/capy/io/any_write_stream.hpp>`) - models `WriteStream`.
+* cpp:any_stream[] (`<boost/capy/io/any_stream.hpp>`) - inherits from both, modeling `ReadStream`, `WriteStream`, and `Stream`.
+
+[source,cpp]
+----
+include::example$snippets/6b_wrappers.cpp[tag=reading_template,indent=0]
+
+include::example$snippets/6b_wrappers.cpp[tag=reading_function,indent=0]
+----
+<1> Template: instantiated in every translation unit for each concrete stream type.
+<2> Type-erased: compiled once in a `.cpp` file and works with any `ReadStream`.
+
+=== Owning vs. Non-Owning Construction and Steady-State Allocation
+
+You choose whether the wrapper owns the underlying stream at the point you construct it:
+
+[source,cpp]
+----
+include::example$snippets/6b_wrappers.cpp[tag=caller_decides,indent=0]
+----
+
+* *By value (`any_stream{std::move(client)}`):* moves the concrete stream into the wrapper, performing *one* aligned allocation holding both the stream and the cached awaitable slot(s).
+* *By pointer (`any_stream{&server}`):* non-owning reference semantics; allocates only the cached awaitable slot(s), and you must keep `server` alive as long as `s2` (and any pending operation on it) lives.
+
+Once constructed, `read_some` and `write_some` placement-construct the concrete stream's inner awaitable directly inside that preallocated slot - **zero heap allocations per I/O call**.
+To pass buffer sequences across the virtual boundary without allocating either, each wrapper copies up to the first 16 non-empty buffers into a small stack array inside its awaitable.
+Longer sequences simply leave excess buffers beyond the first 16 for subsequent calls in `capy::read` or `capy::write`.
+
+Note one small edge-case difference: `any_write_stream::write_some` short-circuits an empty span immediately in `await_ready()` without touching the wrapped stream, whereas `any_read_stream::read_some` always forwards to the wrapped stream even on an empty buffer sequence.
+
+All three wrappers are move-only, default-construct to an empty state (`has_value() == false`, `static_cast<bool>(w) == false`), and must not have `read_some` or `write_some` called while empty.
+Because `any_stream` converts implicitly to `any_read_stream&` and `any_write_stream&`, avoid moving out of only one base reference of an `any_stream` - doing so leaves `any_stream::has_value()` false and tears the wrapper's two halves apart.
+
+=== The Concurrent One-Read Plus One-Write Rule
+
+The type-erased wrappers have a strict concurrency contract:
+
+* `any_read_stream` and `any_write_stream` are *not thread-safe* and support only one operation in flight at a time.
+* `any_stream` uses separate cached awaitable slots for its read half and write half, so **one read and one write may be in flight concurrently** (provided the wrapped concrete stream allows concurrent read and write, such as a full-duplex socket), **but never two reads or two writes at the same time**.
+
+Full-duplex protocols (such as WebSockets or multiplexed framing) can safely run a reader task and a writer task side by side on one `any_stream` via `when_all` or a shared `strand`, as long as each direction runs at most one operation at a time.
+
+== Next
+
+You now know how Capy represents memory with zero-copy buffer sequences, defines partial and composed stream transfers, and hides concrete stream types behind zero-steady-state-allocation wrappers.
+Next, learn how to test your coroutines, streams, error paths, and chunk-boundary logic deterministically without touching the network in xref:3.guide/3f.testing.adoc[Testing Asynchronous Code].

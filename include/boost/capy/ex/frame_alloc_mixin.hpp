@@ -41,6 +41,20 @@ namespace capy {
     promise type does not need the full environment and continuation
     support that `context_awaitable_promise_base` provides.
 
+    Because C++20 coroutine `operator new` runs before the coroutine
+    body begins, the caller or launcher must establish the desired
+    thread-local frame allocator via @ref set_current_frame_allocator
+    before invoking the coroutine function. This mixin does not save
+    or restore the thread-local slot on suspension or resumption;
+    resuming machinery such as @ref safe_resume or @ref coro_chain
+    handles TLS restoration.
+
+    Frames are requested at the library's default frame alignment
+    (`max(__STDCPP_DEFAULT_NEW_ALIGNMENT__, alignof(std::max_align_t))`)
+    with a trailing `std::pmr::memory_resource*` pointer appended, so
+    any custom memory resource installed in TLS must support that
+    alignment.
+
     @pre The resource that allocated a frame outlives that frame. Setting
     a different current frame allocator does not extend this lifetime.
 

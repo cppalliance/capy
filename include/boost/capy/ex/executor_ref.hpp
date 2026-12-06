@@ -143,7 +143,7 @@ public:
         temporary leaves a dangling reference once the full expression
         ends.
 
-        @param ex The executor to wrap. Must satisfy the `Executor`
+        @param ex The executor to wrap. Must satisfy the @ref Executor
                   concept. A pointer to this object is stored
                   internally; the executor must outlive this wrapper.
     */
@@ -273,7 +273,8 @@ public:
         Performs a type check against the stored executor and
         returns a typed pointer when the types match, or
         `nullptr` otherwise. Analogous to
-        `std::any_cast< Executor >( &a )`.
+        `std::any_cast< Executor >( &a )`. Top-level cv-qualifiers
+        on `Executor` are ignored when matching.
 
         @tparam Executor The executor type to retrieve.
 

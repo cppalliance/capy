@@ -18,9 +18,10 @@
 namespace boost {
 namespace capy {
 
-/** Identify failures reported by capy algorithms and I/O operations.
+/** Error codes reported by capy algorithms and I/O operations.
 
-    Capy algorithms and I/O operations produce these codes.
+    Capy algorithms and I/O operations produce these codes in the
+    `"boost.capy"` error category.
 
     @warning Callers must never compare received `error_code` values
     directly against this enum. Always compare against the portable
@@ -29,7 +30,7 @@ namespace capy {
     `test_failure`, which has no @ref cond equivalent and is compared
     directly.
 
-    @see @ref cond
+    @see @ref cond, @ref make_error_code
 */
 enum class error
 {
@@ -71,11 +72,13 @@ error_cat() noexcept;
 
 } // detail
 
-/** Return an error_code from an error value.
+/** Return a `std::error_code` from an @ref error value.
+
+    This function does not throw.
 
     @param ev The library error value.
 
-    @return An `std::error_code` holding `ev` in the library's
+    @return A `std::error_code` holding `ev` in the library's
         error category.
 
     @see @ref error

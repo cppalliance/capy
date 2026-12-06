@@ -1,0 +1,385 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+// Copyright (c) 2026 Steve Gerbino
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Custom Tasks, Generators, and Non-Coroutine Roots
+
+You saw in xref:4.extending/4b.executors-and-allocators.adoc[Custom Executors, Chain Ownership, and Frame Allocators] how cpp:frame_alloc_mixin[], cpp:work_node[], and cpp:chain_state[] handle frame allocation and chain teardown.
+Capy's cpp:task[task<T>] covers most asynchronous functions, yet three situations call for building directly on those primitives: synchronous `co_yield` generators, task types with custom cancellation or error policies, and non-coroutine callers (such as callbacks or `std::execution` operation states) that still need to launch a cpp:ContextAwaitable[] chain cleanly.
+
+This page walks through standard {cpp}20 promise machinery, shows how to plug a custom task into Capy's protocol, and introduces cpp:root_promise_base[], cpp:root_work_base[], and cpp:work_node[] for building root boundaries.
+
+== {cpp}20 Promise Machinery
+
+Every {cpp}20 coroutine return type exposes a *promise type* that acts as the coroutine's controller.
+When a function returns `R` and uses `co_await`, `co_yield`, or `co_return`, the compiler looks up `std::coroutine_traits<R, Args...>::promise_type` (which defaults to `R::promise_type`; for a non-static member function, the implicit object parameter comes first in `Args`).
+
+=== Required Promise Methods
+
+A `promise_type` defines five lifecycle hooks:
+
+`get_return_object()`::
+Creates the object returned to the caller when the coroutine starts. Inside this method, you obtain the typed handle via:
++
+[source,cpp]
+----
+include::example$snippets/2c_machinery.cpp[tag=from_promise,indent=0]
+----
+
+`initial_suspend()`::
+Runs right after `get_return_object()`. Return `std::suspend_never{}` to enter the body immediately, or `std::suspend_always{}` to start suspended before the first statement.
+
+`final_suspend()`::
+Runs when the coroutine finishes, either normally or via an exception. Declare `final_suspend()` and the awaiter it returns `noexcept` because `co_await promise.final_suspend()` must not throw. Returning `std::suspend_always{}` (or a symmetric-transfer awaiter) keeps the frame alive until the owner destroys it; returning `std::suspend_never{}` destroys the frame automatically.
+
+`return_void()` or `return_value(v)`::
+`co_return v;` calls `return_value(v)`. `co_return;` and falling off the end of the body call `return_void()`. Declare only the one your coroutine uses; declaring both is ill-formed, and falling off the end of a coroutine whose promise lacks `return_void()` is undefined behavior.
+
+`unhandled_exception()`::
+Called when an exception escapes the coroutine body. Typical choices are storing `std::current_exception()`, rethrowing, or calling `std::terminate()`.
+
+=== The Compiler Transformation
+
+The compiler lowers a coroutine body into code equivalent to this structure:
+
+[source,cpp,role=pseudocode]
+----
+{
+    promise_type promise;
+    auto return_object = promise.get_return_object();
+
+    try {
+        co_await promise.initial_suspend();  // <1>
+        // user coroutine body runs here
+    }
+    catch (...) {
+        if (!initial_await_resume_called)    // <2>
+            throw;
+        promise.unhandled_exception();
+    }
+
+final_suspend:                               // <3>
+    co_await promise.final_suspend();        // <4>
+}
+----
+<1> If `initial_suspend()` suspends, the coroutine pauses here and returns `return_object` to its caller.
+<2> Exceptions thrown before `initial_await_resume_called` becomes `true` (from frame allocation, parameter copies, promise construction, `get_return_object()`, `initial_suspend()`, or the initial awaiter's `await_ready`/`await_suspend`) propagate directly to the caller instead of reaching `unhandled_exception()`.
+<3> Every `co_return` jumps here after calling `return_void()` or `return_value()`.
+<4> If `final_suspend()` keeps the coroutine suspended, the owner must later destroy the handle.
+
+To resume a caller without growing the call stack across nested coroutines, `final_suspend()` returns a symmetric-transfer awaiter whose `await_suspend` yields the continuation handle (or `std::noop_coroutine()` when the coroutine is at the top level):
+
+[source,cpp]
+----
+include::example$snippets/2d_advanced.cpp[tag=task_final_suspend,indent=0]
+----
+
+=== Storing and Rethrowing Exceptions
+
+Tasks and generators usually store any escaped exception inside the promise and rethrow it when the caller asks for the result:
+
+[source,cpp]
+----
+include::example$snippets/2d_advanced.cpp[tag=store_and_rethrow,indent=0]
+----
+
+Here is a complete minimal task that captures an exception and rethrows it to `main`:
+
+[source,cpp]
+----
+include::example$programs/2d_advanced_exception.cpp[tag=full]
+----
+
+*Output:*
+
+[role=output]
+----
+Starting risky operation
+Operation failed: Something went wrong
+----
+
+== Building a `co_yield` Generator
+
+A generator produces values lazily on demand.
+The compiler rewrites `co_yield value` into `co_await promise.yield_value(value)`, where `yield_value` stores the value and returns `std::suspend_always{}` so control returns to the consumer after each element.
+
+Unlike tasks, generators are driven directly by a caller (such as a `while` loop or range iterator), so both `initial_suspend()` and `final_suspend()` return `std::suspend_always{}`:
+
+[source,cpp]
+----
+include::example$programs/2c_machinery_generator.cpp[tag=full]
+----
+
+*Output:*
+
+[role=output]
+----
+1
+2
+3
+4
+5
+----
+
+Because local variables live inside the coroutine frame rather than on the caller's stack, a generator can maintain infinite state across yields and stop as soon as the caller stops asking:
+
+[source,cpp]
+----
+include::example$programs/2c_machinery_fibonacci.cpp[tag=full]
+----
+
+*Output:*
+
+[role=output]
+----
+0 1 1 2 3 5 8 13 21 34 
+----
+
+For range-based `for` loops and `std::ranges` algorithms, wrap the handle in an input iterator, delete `await_transform` so the generator remains synchronous, and store any thrown exception in `promise_type`:
+
+.Generic input-iterator generator
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$snippets/2d_advanced.cpp[tag=production_generator]
+----
+====
+
+== Integrating a Custom Task with Capy
+
+To build an asynchronous task type that composes with cpp:task[], cpp:run_async[], cpp:run[], cpp:when_all[], and cpp:when_any[], your promise and task type participate in Capy's context-propagation and lifetime rules.
+
+=== `context_awaitable_promise_base`
+
+Inherit your `promise_type` from cpp:context_awaitable_promise_base[] (`<boost/capy/ex/context_awaitable_promise_base.hpp>`) instead of reinventing frame allocation and environment forwarding:
+
+* *Frame allocation*: inherits cpp:frame_alloc_mixin[] (covered in xref:4.extending/4b.executors-and-allocators.adoc#_frame_allocators_and_frame_alloc_mixin[Frame Allocators and `frame_alloc_mixin`]) so `operator new` and `operator delete` read the thread-local frame allocator and return memory to the exact resource that allocated it.
+* *Environment storage and `this_coro`*: stores `await_context const*` via `set_environment(env)` and intercepts `co_await this_coro::environment`, `this_coro::executor`, `this_coro::stop_token`, and `this_coro::frame_allocator` in `await_transform` with zero suspension.
+* *Forward propagation*: delegates every other `co_await` expression to `Derived::transform_awaitable`, whose default wraps any cpp:ContextAwaitable[] in an awaiter that passes `env_` to `await_suspend(h, env)` and reinstalls `env_->frame_allocator` into TLS when the coroutine resumes. (Note that the wrapper stores `std::decay_t<A>` by value, so lvalues are copied and move-only awaitables must be passed as rvalues; exceptions escaping a wrapped awaitable's `await_ready` or `await_suspend` call `std::terminate()`.)
+* *Continuation tracking*: stores the awaiting handle via `set_continuation(h)` and consumes it once in `continuation()`, resetting it to `std::noop_coroutine()`.
+* *Lent-frame protection*: once a task lends its frame to an awaiting parent or launcher, destroying that task prematurely while `!env_ || !env_->is_unwinding()` calls `destroy_coro_lent`, which terminates immediately instead of leaving dangling continuations or leaking frames.
+
+=== The `ContextRunnable` Concept
+
+Any coroutine type that satisfies cpp:ContextAwaitable[] can be awaited inside another coroutine.
+To also be launchable from non-coroutine code via cpp:run_async[] or cpp:run[], it must satisfy cpp:ContextRunnable[] (`<boost/capy/concept/context_runnable.hpp>`):
+
+[source,cpp]
+----
+include::example$include/boost/capy/concept/context_runnable.hpp[tag=context_runnable_concept]
+----
+
+Launcher trampolines cannot `co_await` an arbitrary task directly because the trampoline is allocated before the task starts.
+Instead, `run_async` and `run` use `handle()` to call `set_continuation` and `set_environment` on the promise, call `release()` to transfer ownership, and inspect `exception()` and `result()` when the task completes.
+
+=== Case Study: `early::quitter`
+
+`example/early-quitter/` builds a complete second cpp:ContextRunnable[] task type outside the library (source in https://github.com/cppalliance/capy/tree/develop/example/early-quitter[example/early-quitter/]).
+Whereas cpp:task[] delivers cancellation as a `std::error_code` value that each coroutine body checks explicitly, `early::quitter` stops the whole nested chain of quitters without resuming any body once a stop takes effect - leaving the frames to run their RAII destructors from the innermost frame outward when the owner destroys the top quitter.
+
+[NOTE]
+====
+`early::quitter` lives in `example/early-quitter/` as a copy-and-adapt example rather than a library type.
+====
+
+In `quitter.hpp`, `quitter<T>::promise_type` derives from `capy::context_awaitable_promise_base<promise_type>` and overrides `transform_awaitable` so every awaited operation passes a small gate coroutine handle instead of the body's handle.
+When a stop is pending at completion and the operation returned `canceled` (or a result type that cannot carry a stop), the gate walks `parent_` pointers to the topmost quitter, stores `capy::error::canceled` as its result, and transfers directly to the non-quitter awaiter's continuation without resuming any quitter body:
+
+[source,cpp]
+----
+include::example$early-quitter/main.cpp[]
+----
+
+.`quitter.hpp`
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$early-quitter/quitter.hpp[]
+----
+====
+
+.`shutdown.cpp`
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$early-quitter/shutdown.cpp[]
+----
+====
+
+Because `run_async` invokes its completion handler before destroying a stopped task's frame, `shutdown.cpp` waits for `pool.join()` after the completion latch before reading counters updated by `resource_guard` destructors.
+
+== Root Coroutine Promises: `root_promise_base`
+
+If you write a custom *root* coroutine (for example, an acceptor loop or launcher wrapper that owns a coroutine segment rather than being awaited as a child), derive its promise from cpp:root_promise_base[] (`<boost/capy/ex/root_promise_base.hpp>`).
+
+`root_promise_base<Derived>` inherits `context_awaitable_promise_base<Derived>` and embeds both the segment's cpp:chain_state[] (`chain_`) and cpp:await_context[] (`env_`).
+Inside `get_return_object()` or the promise constructor, call:
+
+[source,cpp,role=pseudocode]
+----
+this->bind_chain(self, ex, st, alloc);
+----
+
+When the root coroutine awaits a cpp:ContextAwaitable[], `root_promise_base::transform_awaitable` stores `std::decay_t<A>` by value (so move-only awaitables must be passed as rvalues with `co_await std::move(child)`) and wraps it in a `root_awaiter` that checks `chain_unwound()` on resumption:
+
+* On normal completion, `void` awaitables yield `true`, lvalue references `T&` yield `std::optional<std::reference_wrapper<T>>`, and value results yield `std::optional<std::remove_cvref_t<R>>`.
+* When the segment is resumed to unwind after abandonment, the child never completed, so `root_awaiter` skips the child's `await_resume()`, restores `env_.frame_allocator` into TLS, and returns `false` or `std::nullopt`. The root coroutine simply checks that result (for example, `if (!co_await std::move(child)) co_return;`) and exits cleanly so its frame unwinds.
+
+== Non-Coroutine Roots: `root_work_base` and `work_node`
+
+Non-coroutine code - C callbacks, Bloomberg BDE arenas, or `std::execution` operation states - often needs either to post work to a Capy executor or to start a cpp:ContextAwaitable[] chain without allocating a coroutine trampoline frame.
+
+=== Posting Non-Coroutine Work with `work_node`
+
+`<boost/capy/ex/work.hpp>` defines cpp:frame_cb[], cpp:work_node[], cpp:work_item[], and cpp:work_queue[] with zero `<coroutine>` dependency, so {cpp}17 and non-coroutine translation units can include it directly.
+Any operation state or arena-allocated callback that derives from `capy::work_node` and installs `resume` and `destroy` function pointers can be submitted to any Capy executor via `ex.post(capy::work_item{node})`:
+
+[source,cpp,role=pseudocode]
+----
+template<class F>
+struct callback_work final : capy::work_node
+{
+    std::pmr::memory_resource* mr_;
+    F fn_;
+
+    callback_work(std::pmr::memory_resource* mr, F&& fn)
+        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        , mr_(mr)
+        , fn_(std::forward<F>(fn))
+    {
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p)
+    {
+        auto* self = static_cast<callback_work*>(p);
+        struct guard
+        {
+            callback_work* ptr;
+            ~guard()
+            {
+                std::pmr::polymorphic_allocator<callback_work>(
+                    ptr->mr_).delete_object(ptr);
+            }
+        } g{self};
+        F local(std::move(self->fn_));
+        local();
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    {
+        auto* self = static_cast<callback_work*>(p);
+        auto* mr = self->mr_;
+        std::pmr::polymorphic_allocator<callback_work>(mr).delete_object(self);
+    }
+};
+----
+
+`work_item` queues in FIFO order right alongside coroutine chains and I/O ops: if executed, `do_resume` moves `fn_` onto the stack and frees the node back to `mr_` even if `local()` throws; if the execution context shuts down before running it, `do_destroy` destroys `fn_` and frees the node without calling it.
+
+=== Starting a `ContextAwaitable` from Non-Coroutine Code: `root_work_base`
+
+When non-coroutine code wants to *start and await* any cpp:ContextAwaitable[] (such as a cpp:task[] or a socket operation) and receive completion in a callback or receiver, derive the operation state from cpp:root_work_base[] (`<boost/capy/ex/root_promise_base.hpp>`).
+
+`root_work_base<Derived>` derives privately from `frame_cb`, embeds `chain_` and `env_`, and uses cpp:to_coroutine_handle[] to present `*this` as a synthetic `std::coroutine_handle<>` without allocating a coroutine frame.
+Follow these five contract rules when implementing `Derived`:
+
+1. *Keep `*this` pinned at a stable address* (disable copies and moves - `root_work_base` deletes copy operations, suppressing implicit moves) and keep the awaited child alive (for instance in `std::optional<Awaitable> aw_`) until `on_resume()` or `on_abandon()` runs.
+2. *Bind the synthetic root handle* with `auto h = this->bind_chain(ex, st, alloc);`.
+3. *Drive `await_suspend` manually*: if `aw_->await_ready()` returns `true`, handle completion immediately (for example, call `on_resume()`). Otherwise invoke `aw_->await_suspend(h, &this->env_)` (handling `void`, `bool`, or `std::coroutine_handle<>` return types); if `await_suspend` returns `false`, call `on_resume()`, and if it returns a non-noop `std::coroutine_handle<>`, call `.resume()` on it explicitly because non-coroutine code cannot use symmetric transfer.
+4. *Implement `void on_resume()` and `void on_abandon() noexcept`*: `root_work_base` checks `chain_.abandoned()` in its `do_resume` hook and dispatches normal completions to `on_resume()`, while routing abandoned chains or `do_destroy` calls to `on_abandon()`.
+5. *Destroy the child before destroying `*this`*: `on_abandon()` must reset or destroy the child awaitable (unwinding `c -> b -> a`) *before* deleting or destroying `*this`, because unwinding reads `chain_` and `env_` inside `root_work_base`.
+
+[source,cpp,role=pseudocode]
+----
+template<class Awaitable, class Callback>
+struct async_callback_op final
+    : capy::root_work_base<async_callback_op<Awaitable, Callback>>
+{
+    std::pmr::memory_resource* mr_;
+    std::optional<Awaitable> aw_;
+    Callback cb_;
+
+    async_callback_op(async_callback_op const&) = delete;
+    async_callback_op& operator=(async_callback_op const&) = delete;
+
+    void start(capy::executor_ref ex, std::stop_token st = {})
+    {
+        auto h = this->bind_chain(ex, std::move(st), mr_);
+        if (aw_->await_ready())
+        {
+            on_resume();
+            return;
+        }
+        using S = decltype(aw_->await_suspend(h, &this->env_));
+        if constexpr (std::is_void_v<S>)
+        {
+            aw_->await_suspend(h, &this->env_);
+        }
+        else if constexpr (std::is_same_v<S, bool>)
+        {
+            if (!aw_->await_suspend(h, &this->env_))
+                on_resume();
+        }
+        else
+        {
+            auto next = aw_->await_suspend(h, &this->env_);
+            if (next != std::noop_coroutine())
+                next.resume();
+        }
+    }
+
+    void on_resume()
+    {
+        struct guard
+        {
+            async_callback_op* ptr;
+            std::pmr::memory_resource* mr;
+            ~guard()
+            {
+                if (ptr)
+                    std::pmr::polymorphic_allocator<async_callback_op>(
+                        mr).delete_object(ptr);
+            }
+        } g{this, mr_};
+        Callback cb(std::move(cb_));
+        using R = decltype(aw_->await_resume());
+        if constexpr (std::is_void_v<R>)
+        {
+            aw_->await_resume();
+            aw_.reset();
+            std::pmr::polymorphic_allocator<async_callback_op>(
+                g.mr).delete_object(std::exchange(g.ptr, nullptr));
+            cb();
+        }
+        else
+        {
+            auto result = aw_->await_resume();
+            aw_.reset();
+            std::pmr::polymorphic_allocator<async_callback_op>(
+                g.mr).delete_object(std::exchange(g.ptr, nullptr));
+            cb(std::move(result));
+        }
+    }
+
+    void on_abandon() noexcept
+    {
+        auto* mr = mr_;
+        aw_.reset();  // unwinds c -> b -> a while chain_ and env_ are still live
+        std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
+    }
+};
+----
+
+== Next
+
+Now that you have seen custom task promises, `root_promise_base`, `root_work_base`, and `work_node`, explore how those same primitives bridge Capy to external runtimes, starting with xref:4.extending/4d.asio-interop.adoc[Boost.Asio Interop].

@@ -1,0 +1,135 @@
+//
+// Copyright (c) 2025 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Getting Started
+
+This page covers what you need to build with Capy, the header and namespace conventions used throughout these docs, and how to compile and run your first coroutine program.
+
+== Requirements
+
+=== Assumed Knowledge
+
+* {cpp}20 fundamentals (RAII, templates, move semantics, lambdas)
+* Basic familiarity with concurrent programming
+
+=== Compiler Support
+
+Capy requires {cpp}20. CI tests these compilers:
+
+* GCC 13+
+* Clang 17+
+* Apple-Clang (macOS 15+)
+* MSVC 14.44+
+* MinGW Clang (MSYS2)
+* clang-cl
+* Clang on FreeBSD 14.3 and 15.0
+
+=== Dependencies
+
+Capy is self-contained and builds with only a {cpp}20 compiler and standard library.
+The only header that uses another library is the optional Asio interop header, `<boost/capy/buffers/asio.hpp>`, which requires Boost.Asio.
+
+NOTE: On macOS and FreeBSD, Clang's `libc++` requires `-fexperimental-library` for `std::stop_token`. Capy's CMake build adds this flag automatically when compiling and linking; if you pass compiler flags manually, include `-fexperimental-library` as well.
+
+== Library Conventions
+
+Every component in Capy lives in its own header under `<boost/capy/...>` (such as `<boost/capy/task.hpp>` or `<boost/capy/ex/run_async.hpp>`), and the library also provides an umbrella header:
+
+[source,cpp]
+----
+include::example$snippets/conventions.cpp[tag=include_umbrella]
+----
+
+The umbrella header includes core tasks, results, error codes, algorithms, buffers, concepts, execution utilities, and type-erased streams (leaving out `<boost/capy/test.hpp>` and `<boost/capy/buffers/asio.hpp>`).
+It is great for learning and small experiments, while production code typically includes only the targeted headers it uses to keep compile times low.
+
+All public declarations reside in `namespace boost::capy`.
+Unless noted otherwise, examples in this documentation assume the following preamble:
+
+[source,cpp]
+----
+include::example$snippets/conventions.cpp[tag=convention]
+----
+
+NOTE: Examples sometimes leave returned results or xref:glossary.adoc#structured-bindings[structured bindings] unused so the surrounding prose can focus on one concept at a time. Expect unused-variable or unused-parameter warnings if you compile copied snippets with `-Wall -Wextra`, and build them without `-Werror`.
+
+== Build and Run Your First Program
+
+Create a file named `hello_coro.cpp`:
+
+[source,cpp]
+----
+include::example$programs/quick_start_hello.cpp[tag=full]
+----
+
+=== Using CMake (`add_subdirectory` or `FetchContent`)
+
+If your project already uses CMake, add Capy with `add_subdirectory` or `FetchContent` and link against `Boost::capy`:
+
+[source,cmake,role=external]
+----
+include(FetchContent)
+FetchContent_Declare(
+    capy
+    GIT_REPOSITORY https://github.com/cppalliance/capy.git
+    GIT_TAG master
+)
+set(BOOST_CAPY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BOOST_CAPY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BOOST_CAPY_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(capy)
+
+add_executable(hello_coro hello_coro.cpp)
+target_link_libraries(hello_coro PRIVATE Boost::capy)
+----
+
+The `Boost::capy` target sets `-std=c++20` (and `-fexperimental-library` on macOS/FreeBSD Clang) and links platform thread support automatically.
+
+=== Building Standalone
+
+To build Capy once and link it from the command line, disable tests, examples, and benchmarks for a fast first build:
+
+[source,bash,role=external]
+----
+cmake -B build -DBOOST_CAPY_BUILD_TESTS=OFF \
+    -DBOOST_CAPY_BUILD_EXAMPLES=OFF -DBOOST_CAPY_BUILD_BENCH=OFF
+cmake --build build
+----
+
+Then compile `hello_coro.cpp` against the Capy headers and static library (on macOS or FreeBSD Clang, add `-fexperimental-library`):
+
+[source,bash,role=external]
+----
+g++ -std=c++20 -Ipath/to/capy/include -o hello_coro hello_coro.cpp \
+    path/to/capy/build/libboost_capy.a -pthread
+----
+
+Run the program:
+
+[source,bash,role=external]
+----
+./hello_coro
+----
+
+Expected output:
+
+[role=output]
+----
+The answer is 42
+----
+
+== What Just Happened?
+
+1. `capy::thread_pool pool(1)` creates a single-worker execution context. Its worker thread starts lazily when the first task is posted.
+2. cpp:run_async[]`(pool.get_executor())(greet())` launches `greet()` on the pool from non-coroutine code. The two-call syntax passes the executor first and the coroutine second so Capy sets up the execution environment (executor, frame allocator, and work tracking) before constructing the task.
+3. Inside that second call, `greet()` constructs a suspended `capy::task<void>` coroutine without running its body yet, and `run_async` dispatches it onto the pool. Because `main()` is outside the pool, `dispatch` posts `greet()` to the pool's queue and wakes the worker thread.
+4. On the worker thread, `greet()` runs until `co_await answer()`. That `co_await` constructs `answer()`, passes `greet()`'s environment to it, and transfers control straight into `answer()` on the same thread without re-queuing.
+5. `answer()` finishes with `co_return 42;` and transfers control right back to `greet()`, which receives `42`, prints `The answer is 42`, and returns.
+6. `pool.join()` blocks `main()` until every tracked task on the pool completes - including the work started by `run_async`. Calling `pool.join()` before `pool` goes out of scope ensures `greet()` finishes cleanly; if `pool` were destroyed while work remained queued or suspended, `~thread_pool()` would signal a stop immediately instead of waiting, abandoning and unwinding any unfinished work.

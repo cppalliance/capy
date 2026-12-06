@@ -183,6 +183,7 @@ public:
     */
     stream& operator=(stream&& other) = default;
 
+    /// Destroy the stream end, signalling end-of-stream to the peer.
     ~stream()
     {
         if(state_)
@@ -215,7 +216,7 @@ public:
 
         Limits how many bytes @ref read_some returns in
         a single call, simulating chunked network delivery.
-        The default is unlimited.
+        A value of 0 is treated as 1. The default is unlimited.
 
         @param n Maximum bytes per read.
     */
@@ -259,7 +260,7 @@ public:
 
         @param buffers The mutable buffer sequence to receive data.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable that completes with `(error_code, std::size_t)`.
 
         @see @ref fuse, @ref close
     */
@@ -486,7 +487,7 @@ public:
         @param buffers The const buffer sequence containing
             data to write.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable that completes with `(error_code, std::size_t)`.
 
         @see @ref fuse, @ref close
     */
@@ -582,13 +583,13 @@ public:
         through the normal path including the fuse. The call
         blocks the calling thread until the read completes.
 
-        The error code is set if a read error occurs, for example
-        a fuse injection. The bool is true if the data matches.
+        If the pair is still open and fewer than `expected.size()`
+        bytes are buffered, returns `{error::eof, false}` immediately
+        without blocking or consulting the fuse.
 
-        @pre At least `expected.size()` bytes are buffered, or the
-        pair is closed, or the peer called @ref close. Otherwise
-        the read waits for a write that cannot happen on the
-        blocked thread, and the call never returns.
+        The error code is set if a read error occurs, for example
+        a fuse injection or end-of-stream. The bool is true if the
+        data matches.
 
         @throws std::system_error When the attached @ref fuse is in
         exception mode and reaches its failure point.

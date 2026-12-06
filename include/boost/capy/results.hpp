@@ -33,7 +33,7 @@ namespace capy {
         set is defined by the operation that produced the result.
         Many I/O operations report a meaningful partial result
         alongside the error (for example, the number of bytes
-        transferred before the condition, as with EOF). Others
+        transferred before the error, as with EOF). Others
         leave it unspecified.
 
     @par Example
@@ -47,6 +47,8 @@ namespace capy {
 
     @tparam Ts Ordered payload types following the leading
         `std::error_code`.
+
+    @see @ref cond, @ref error
 */
 template<class... Ts>
 using results = std::tuple<std::error_code, Ts...>;

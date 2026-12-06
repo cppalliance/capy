@@ -175,6 +175,8 @@ make_buffer(
 /** Return a buffer from a `std::basic_string_view`.
 
     The result's size, in bytes, is `data.size() * sizeof(CharT)`.
+    When `data` is empty, the returned buffer has `data() == nullptr`
+    and `size() == 0`.
 
     @param data The view whose characters are referenced. The
         underlying storage must outlive the returned buffer.
@@ -244,11 +246,13 @@ concept const_contiguous_range =
 /** Return a buffer from a mutable contiguous range.
 
     Accepts any sized, contiguous range of trivially-copyable,
-    non-const elements, whether passed as an lvalue or a temporary.
-    That includes `std::vector`, `std::array`, `std::string`,
-    `std::span`, `boost::span`, and built-in arrays. The returned buffer
-    refers to the range's storage, which must outlive the buffer.
-    Its size, in bytes, is `size() * sizeof(element)`.
+    non-const, non-volatile elements, whether passed as an lvalue or
+    a temporary. That includes `std::vector`, `std::array`,
+    `std::string`, `std::span`, `boost::span`, and built-in arrays.
+    The returned buffer refers to the range's storage, which must
+    outlive the buffer. Its size, in bytes, is
+    `size() * sizeof(element)`. When the range is empty, the returned
+    buffer has `data() == nullptr` and `size() == 0`.
 
     A temporary container's storage ends with the full-expression; keep
     a buffer made from one only within that expression. A temporary
@@ -296,12 +300,13 @@ make_buffer(
 
 /** Return a buffer from a const contiguous range.
 
-    Accepts any sized, contiguous range of trivially copyable
-    elements with const access, including const `std::vector`,
-    `std::array`, `std::string`, `std::span`, `boost::span`, and
-    string literals. The returned buffer refers to the range's
-    storage, which must outlive the buffer. Its size, in bytes,
-    is `size() * sizeof(element)`.
+    Accepts any sized, contiguous range of trivially copyable,
+    non-volatile elements with const access, including const
+    `std::vector`, `std::array`, `std::string`, `std::span`,
+    `boost::span`, and string literals. The returned buffer refers to
+    the range's storage, which must outlive the buffer. Its size, in
+    bytes, is `size() * sizeof(element)`. When the range is empty, the
+    returned buffer has `data() == nullptr` and `size() == 0`.
 
     For a string literal the buffer includes the terminating null
     character. Use `std::string_view` to exclude it.

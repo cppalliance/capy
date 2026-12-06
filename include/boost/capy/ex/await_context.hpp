@@ -66,15 +66,17 @@ struct await_context
     /** The shared chain state for the segment running in this environment.
 
         Set by whatever started the segment (`run_async`, `run` on
-        another executor, a `when_all` or `when_any` branch, or
-        @ref root_promise_base). An awaitable that parks or queues a
-        coroutine calls @ref park to obtain an owning @ref coro_chain.
+        another executor, a `when_all` or `when_any` branch,
+        @ref root_promise_base, or @ref root_work_base). An awaitable
+        that parks or queues a coroutine calls @ref park to obtain an
+        owning @ref coro_chain.
     */
     chain_state* chain = nullptr;
 
     /** Record `h` as the parked leaf coroutine and return an owning `coro_chain`.
 
-        @pre `chain != nullptr`
+        @pre `chain != nullptr` and `chain` does not already hold an
+            unconsumed parked handle (`!is_parked()` in debug builds).
         @param h The suspended leaf coroutine handle.
         @return An armed @ref coro_chain owning the suspended chain.
     */

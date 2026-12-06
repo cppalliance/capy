@@ -52,9 +52,9 @@ namespace capy {
     the first call, subsequent calls reuse the cached frame memory,
     avoiding repeated allocation for the internal coroutine.
 
-    @pre Only one operation may be outstanding at a time. A new call to
-    `operator()` must not be made until the previous operation has
-    completed (i.e., the returned awaitable is fully consumed).
+    @pre Only one operation may be alive at a time. A new call to
+    `operator()` must not be made until the previous returned awaitable
+    has been destroyed.
 
     Destroying the returned operation object while it is being awaited
     calls `std::terminate`, except while its chain is unwound after
@@ -86,7 +86,7 @@ namespace capy {
 
     @tparam Stream The stream type, must satisfy @ref WriteStream.
 
-    @see @ref write, @ref write_some, @ref WriteStream, @ref ConstBufferSequence
+    @see @ref write, @ref WriteStream, @ref ConstBufferSequence
 */
 template<class Stream>
     requires WriteStream<Stream>
@@ -353,11 +353,13 @@ public:
         is cached and reused across calls.
 
         On success, `n` equals `buffer_size(buffers)`. On error, `n`
-        counts the bytes written before the error. A contingency that
-        accompanies the write which transfers the final bytes is not
-        reported: a completed transfer is a success. Compare error
-        codes to conditions:
-        @li `cond::canceled`: the operation was cancelled.
+        counts the bytes written before the error (`n < buffer_size(buffers)`).
+        An error that accompanies the write which transfers the final bytes
+        is not reported: a completed transfer is a success, so
+        `n == buffer_size(buffers)` implies `!ec`. If `buffer_size(buffers) == 0`,
+        `write_some` is not called and the operation completes immediately
+        with `{std::error_code{}, 0}`. Compare error codes to conditions:
+        @li `cond::canceled`: the operation was canceled.
         @li `std::errc::broken_pipe`: the peer closed the connection.
 
         @pre This object outlives the returned awaitable, including
@@ -384,9 +386,10 @@ public:
             is not copied and must remain valid until the operation
             completes.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable yielding `results<std::size_t>`
+            (`(std::error_code, std::size_t)`).
 
-        @see @ref write, @ref write_some, @ref WriteStream
+        @see @ref write, @ref WriteStream
     */
 // GCC falsely warns that the coroutine promise's
 // placement operator new(size_t, write_now&, auto&)

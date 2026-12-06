@@ -1,0 +1,117 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Tutorial 1: Your First Task
+
+In xref:1.foundations/1b.coroutines.adoc[What Is a {cpp}20 Coroutine?], you saw how a coroutine pauses and resumes through a raw awaiter and `std::coroutine_handle<>`.
+In practice, you never want to manage coroutine handles or frame destruction by hand.
+
+Capy gives you three building blocks for everyday asynchronous code: a lazy coroutine type (cpp:task[]), a place for work to run (cpp:thread_pool[]), and a bridge from normal functions into coroutines (cpp:run_async[]).
+Let's put them together in a complete, runnable program.
+
+== The Complete Program
+
+This program defines one coroutine, starts it on a thread pool from `main`, and waits for it to finish (see xref:getting-started.adoc[Getting Started] for CMake and compiler flags):
+
+[source,cpp]
+----
+include::example$hello-task/hello_task.cpp[tag=full]
+----
+
+Output:
+
+[role=output]
+----
+Hello from Capy!
+----
+
+== Walking Through Each Piece
+
+=== 1. Defining a Task
+
+[source,cpp]
+----
+include::example$hello-task/hello_task.cpp[tag=say_hello]
+----
+
+cpp:task[capy::task<>] is shorthand for `capy::task<void>` - a coroutine that performs work and completes without returning a value.
+Because `say_hello` uses `co_return`, the compiler compiles it as a coroutine rather than a regular function.
+
+Notice that calling `say_hello()` by itself does *not* print anything.
+Capy tasks are *lazy*: the coroutine pauses immediately at its initial suspension point, before the first line of its body runs.
+
+Why pause before starting?
+A coroutine needs to know two things before it runs: which executor will schedule its completions, and which allocator owns its frame.
+Starting paused lets the caller attach both cleanly, with no risk of a background thread running the coroutine before the caller is ready.
+That is also why cpp:task[] is marked `\[[nodiscard]]` - creating a task and dropping it does nothing.
+
+=== 2. Creating an Execution Context
+
+[source,cpp]
+----
+include::example$hello-task/hello_task.cpp[tag=pool,indent=0]
+----
+
+A task describes *what* to do; an execution context decides *where* to do it.
+cpp:thread_pool[] manages a pool of worker threads (one per hardware thread by default).
+It starts its worker threads lazily the first time work is posted to it.
+
+At the end of `main`, `pool.join()` blocks until all tracked work on the pool completes.
+Always call `pool.join()` before the pool goes out of scope: the destructor `~thread_pool()` deliberately does *not* wait for queued work.
+Instead, `~thread_pool()` signals workers to stop and abandons any tasks that have not started yet, so tearing down a pool cannot hang forever on forgotten work.
+Without `pool.join()`, `main` could destroy `pool` and exit before `say_hello` ever prints.
+
+=== 3. Launching from `main`
+
+[source,cpp]
+----
+include::example$hello-task/hello_task.cpp[tag=launch,indent=0]
+----
+
+`main` is a regular function, so it cannot use `co_await`.
+cpp:run_async[] is the bridge from non-coroutine code into coroutine code.
+
+You might wonder why this takes two pairs of parentheses - `run_async(ex)(task)` - instead of `run_async(ex, task)`.
+The two-call shape uses {cpp}17's guaranteed left-to-right evaluation order for `f(a)(b)`:
+
+1. `capy::run_async(pool.get_executor())` runs first, recording the executor, registering work tracking with the pool (so `pool.join()` waits for it), and setting up the frame allocator in thread-local state.
+2. `say_hello()` runs second, allocating its coroutine frame using the allocator prepared in step 1.
+3. The wrapper returned by step 1 immediately dispatches `say_hello()` onto the pool's queue.
+
+As a rule of thumb, always construct the task directly inside the second pair of parentheses rather than storing `auto t = say_hello();` in a local variable beforehand.
+
+== Receiving a Value on Completion
+
+What if your top-level task computes a value (`capy::task<int>`) instead of returning `void`?
+Pass a completion handler as a second argument to cpp:run_async[]:
+
+[source,cpp]
+----
+capy::run_async(pool.get_executor(), [](int answer) {
+    std::cout << "Got: " << answer << "\n";
+})(compute_answer());
+----
+
+When `compute_answer()` finishes with `co_return 42;`, the completion handler runs on the pool's worker thread with `42`.
+If you omit the handler, the return value is simply discarded.
+
+NOTE: If an uncaught exception escapes a task started with `run_async` and you did not supply an exception handler, `std::terminate()` is called. In the next tutorial, you will see how Capy handles both expected errors and exceptions cleanly.
+
+== Try It Yourself
+
+Experiment with `hello_task.cpp` before moving on:
+
+1. Change `say_hello` to accept a `std::string` parameter by value and print a personalized greeting. (Prefer passing owning values like `std::string` over `std::string_view` when a task might outlive a temporary in the caller.)
+2. Launch two `say_hello` calls on the same `pool` before calling `pool.join()`. Notice that their output can interleave across worker threads.
+3. Change `say_hello` to return `capy::task<int>` with `co_return 42;` and print the result from a completion handler passed to `capy::run_async`.
+
+== Next
+
+Launching one top-level task gets you into coroutine land, but real programs break work into smaller tasks that `co_await` one another and report failures cleanly.
+Continue to xref:2.tutorials/2b.chaining-and-errors.adoc[Tutorial 2: Chaining Tasks and Handling Errors].

@@ -1,0 +1,235 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Launching Tasks and Executors
+
+In xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results], we saw that `task<T>` is lazy - it stays suspended until awaited or started.
+Inside a coroutine, `co_await` drives child tasks.
+At the boundary where ordinary, non-coroutine code (`main()`, a callback, or a GUI event) starts a root coroutine, you hand the task to cpp:run_async[] along with an *executor* that decides where and when it runs.
+
+Here is a complete program that creates a thread pool, launches a task onto it, and waits for completion:
+
+[source,cpp]
+----
+include::example$programs/4c_launching_run_async.cpp[tag=full]
+----
+
+== Starting from Non-Coroutine Code with `run_async`
+
+cpp:run_async[] (`<boost/capy/ex/run_async.hpp>`) bridges synchronous code and asynchronous coroutines.
+It sets up the coroutine's execution environment, dispatches the root task onto the executor you pass, and returns `void` without blocking the caller.
+
+=== Completion and Exception Handlers
+
+Because `run_async` returns immediately, you observe the task's outcome by passing optional completion handlers:
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=handlers,indent=0]
+----
+
+cpp:run_async[] accepts zero, one, or two handlers:
+
+* *No handlers*: the task's return value is discarded.
+* *One handler `h1`*: receives the task's return value (`h1(result)` for non-void tasks, `h1()` for `task<void>`). If `h1` is also invocable with `std::exception_ptr` (such as an overloaded functor or generic lambda), it receives exceptions too.
+* *Two handlers `(h1, h2)`*: `h1` receives the result, and `h2` receives `std::exception_ptr` if an exception escapes the task.
+
+WARNING: If the task throws an unhandled exception and no handler accepts `std::exception_ptr` - or if an exception escapes out of `h1` or `h2` - Capy calls `std::terminate()`. Handle exceptions inside `h2` in place, or `co_await` the work inside a parent coroutine with `try`/`catch`.
+
+If a task is abandoned during execution-context teardown before finishing, neither handler runs; the handlers are destroyed along with the launch trampoline.
+Completion handlers run on whatever thread the executor schedules for the task:
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=handler_thread,indent=0]
+----
+
+=== Why the Two-Call `()()` Syntax?
+
+Notice the shape `capy::run_async(ex)(my_task())` - two function calls in one expression rather than `capy::run_async(ex, my_task())`.
+That syntax exists for a concrete mechanical reason: a coroutine's `operator new` allocates its frame *before* the coroutine body starts running.
+
+By {cpp}17 postfix evaluation rules, in `run_async(ex)(my_task())`:
+
+1. `run_async(ex)` evaluates first, allocates the launch trampoline, and installs the frame allocator and execution environment in thread-local storage (TLS).
+2. `my_task()` evaluates second, so its `operator new` reads that TLS allocator and allocates the frame from the right memory resource.
+3. `operator()` takes ownership of the task, dispatches it onto `ex`, and the wrapper's destructor restores the previous TLS state at the semicolon.
+
+Always construct the task directly inside the second call of the single expression:
+
+[source,cpp,role=pseudocode]
+----
+// Good: wrapper sets TLS before my_task() allocates its frame
+capy::run_async(ex)(my_task());
+
+// Compile error: operator() is &&-qualified
+auto w = capy::run_async(ex);
+w(my_task());
+
+// Silent bug: my_task() already allocated its frame before run_async ran!
+auto t = my_task();
+capy::run_async(ex)(std::move(t));
+----
+
+Splitting the calls - either by preconstructing `t` in a variable or forwarding `my_task()` through a helper function `submit(ex, my_task())` - compiles without warning, but allocates `my_task()`'s frame using whatever TLS allocator happened to be active beforehand.
+For readers curious about the full design tradeoffs and comparison with `std::execution`, see xref:9.design/9l.RunApi.adoc[Run API Design].
+
+== Thread Pools and Work Counting
+
+To run coroutines concurrently across background threads, Capy provides cpp:thread_pool[] (`<boost/capy/ex/thread_pool.hpp>`):
+
+[source,cpp]
+----
+include::example$programs/4d_executors_thread_pool.cpp[tag=full]
+----
+
+`thread_pool` derives from cpp:execution_context[].
+Its constructor `thread_pool(std::size_t num_threads = 0, std::string_view thread_name_prefix = "capy-pool-")` defaults to `std::max(std::thread::hardware_concurrency(), 1u)` threads when `num_threads` is `0`.
+Worker threads start lazily on the first `post()`, so constructing an unused pool spawns zero threads.
+
+=== `get_system_context()`
+
+When a small program or library needs a shared pool without creating and owning one explicitly, `<boost/capy/ex/system_context.hpp>` provides cpp:get_system_context[]:
+
+[source,cpp]
+----
+auto ex = capy::get_system_context().get_executor();
+capy::run_async(ex)(my_task());
+----
+
+`get_system_context()` returns a reference to a process-wide static `thread_pool` sized to hardware concurrency, created safely on first use and destroyed at program exit.
+Nothing in Capy uses it implicitly.
+Wait for any tasks launched onto it before `main()` returns, and never post work during or after static destruction.
+
+=== Keeping a Pool Alive with `work_guard`
+
+`thread_pool::join()` blocks until the pool's *outstanding work count* reaches zero (or `stop()` is called).
+Every cpp:run_async[] call holds a work guard automatically until its task finishes, whereas a low-level `ex.post(...)` call does not increment the work count on its own.
+
+When you have work happening outside Capy (such as an external timer or callback loop) and want to keep `join()` waiting across gaps when no coroutine is queued, hold a cpp:work_guard[] (`<boost/capy/ex/work_guard.hpp>`):
+
+[source,cpp]
+----
+auto ex = pool.get_executor();
+auto guard = capy::make_work_guard(ex);  // calls ex.on_work_started()
+// ... schedule external callbacks that will eventually post to ex ...
+guard.reset();                           // calls ex.on_work_finished()
+----
+
+`work_guard` calls `ex.on_work_started()` on construction and `ex.on_work_finished()` when destroyed or `reset()`.
+It is copyable (incrementing the work count on copy) and movable (transferring ownership without changing the count), with assignment disabled.
+
+=== `join()` vs. `~thread_pool()` Teardown
+
+Understanding the difference between `join()` and the pool's destructor prevents shutdown bugs:
+
+* *`pool.join()`* blocks until all tracked outstanding work finishes (`outstanding_work_ == 0`) or `pool.stop()` is called, then signals workers to exit and joins every thread. Subsequent `join()` calls return immediately. Never call `join()` from inside one of the pool's own worker threads.
+* *`pool.stop()`* is thread-safe from any thread (including pool workers). It tells workers to exit after their current item finishes and unblocks `join()`.
+* *`~thread_pool()`* calls `stop()`, joins worker threads, shuts down registered services, and drains queued unstarted items by unwinding abandoned coroutine chains. *It does not wait for work to finish normally.* Always call `pool.join()` explicitly before `pool` goes out of scope if you want tasks to run to completion, and ensure no external thread calls `post()` or `dispatch()` concurrently with or after destruction.
+
+== Executors and Affinity
+
+An *executor* (modeling cpp:Executor[]) is a lightweight, nothrow-copyable handle representing a place where coroutines run.
+Understanding how executors interact with `co_await` is the key to writing race-free concurrent code in Capy.
+
+=== The Same-Executor Rule
+
+Capy enforces one central invariant:
+
+*A coroutine always resumes on the executor that started it.*
+
+Consider a connection handler started on a single-threaded executor or a strand:
+
+[source,cpp]
+----
+include::example$snippets/4d_executors.cpp[tag=handle_client]
+----
+
+Even if `conn.read()` or `conn.write()` completes inside an OS I/O thread (`io_uring`, IOCP, or a background pool), `handle_client` resumes on the executor where it began.
+Every local variable, socket, and `conn.stats.requests++` executes on that same logical context without extra locks or manual resume calls after every `co_await`.
+
+Because affinity flows downward from parent to child, awaiting a child `task` keeps both on the same executor.
+Awaiting a plain foreign awaitable that ignores the executor is rejected at compile time so affinity cannot be broken silently (see xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol] if you ever need to bridge a third-party awaitable).
+
+=== `dispatch` vs. `post`
+
+Every executor provides two scheduling operations:
+
+`dispatch(coro_chain&&)`::
+Returns a `std::coroutine_handle<>`.
+If it is safe to run inline - for example, the caller is already executing on a worker thread of that pool or inside that strand - `dispatch` returns the handle so the caller resumes directly via symmetric transfer with zero queuing overhead.
+Otherwise it posts the chain and returns `std::noop_coroutine()`.
+
+`post(work_item&&)`::
+Always queues the work item for later execution and returns `void`.
+It never runs inline, making it the right choice when you need guaranteed asynchrony (for example, to break recursion or exit the current stack frame).
+Because `coro_chain` derives publicly from `work_item`, you can pass `std::move(chain)` straight to `post()`.
+
+=== Switching Executors with `run`
+
+Sometimes you *want* a child task to run somewhere else - for example, offloading CPU-heavy parsing from an I/O thread onto a worker pool, or marshaling a UI update onto a GUI thread.
+Inside a coroutine, use `co_await` cpp:run[]`(other_ex)(child())` (`<boost/capy/ex/run.hpp>`):
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=run_hop]
+----
+
+`run` binds `expensive_computation()` to `pool.get_executor()` while inheriting the caller's stop token and frame allocator (unless you pass overrides).
+When `expensive_computation()` finishes, `run` automatically posts the parent coroutine's resumption back onto the parent's original executor.
+
+NOTE: Just like `run_async`, always construct the child task inside the `run(...)(...)` call and `co_await` it in the same full-expression so any temporary frame allocator wrapper stays alive across `my_task()`'s frame allocation.
+
+=== Serializing Shared State with `strand`
+
+When multiple coroutines on a multi-threaded `thread_pool` need to touch shared state, wrapping the pool's executor in a cpp:strand[] (`<boost/capy/ex/strand.hpp>`) serializes their execution without a mutex:
+
+[source,cpp]
+----
+include::example$snippets/4d_executors.cpp[tag=shared_resource]
+----
+
+A `strand<Ex>` guarantees that no two coroutines dispatched or posted through it execute concurrently, and posted work runs in strict FIFO order.
+Copying a `strand` produces another handle to the same underlying serialization queue (`s1 == s2`), `dispatch` symmetric-transfers inline whenever `s.running_in_this_thread()` is true, and `post`/`dispatch` perform zero heap allocations.
+(Wrapping a strand inside another strand is disabled at compile time.)
+
+A common pattern is keeping independent work on `pool.get_executor()` so it scales across all cores, while routing shared-state updates through a `strand` using `co_await capy::run(strand_)(...)` or launching each stateful connection directly onto its own per-connection `strand`.
+
+=== Type Erasure: `executor_ref` vs. `any_executor`
+
+Writing every function or interface as a template on `Executor` drags coroutine code into headers and slows down compilation.
+Capy offers two type-erased executor wrappers, both satisfying cpp:Executor[]:
+
+* *cpp:executor_ref[] (`<boost/capy/ex/executor_ref.hpp>`)* is a lightweight, non-owning reference (two pointers, trivially copyable).
+  Use it for function parameters when the caller's executor outlives the call:
+
+[source,cpp]
+----
+include::example$programs/4d_executors_executor_ref.cpp[tag=full]
+----
+
+WARNING: Because `executor_ref` stores a pointer to the original executor object, initializing an `executor_ref` variable from a temporary (such as `capy::executor_ref ex = pool.get_executor();`) creates a dangling pointer at the semicolon. Bind `executor_ref` to a named lvalue (`auto pool_ex = pool.get_executor(); capy::executor_ref ex = pool_ex;`) or pass a temporary directly into a function parameter (`schedule_work(pool.get_executor(), ...)`).
+
+* *cpp:any_executor[] (`<boost/capy/ex/any_executor.hpp>`)* is a shared-owning wrapper (`std::shared_ptr` internally) that stores a copy of any copyable `Executor` other than a `strand<E>`.
+  Use `any_executor` when you need to store an executor in a long-lived struct or return one by value from a factory without requiring the caller to keep the original executor variable alive:
+
+[source,cpp]
+----
+capy::any_executor ex = pool.get_executor();  // safely owns the executor handle
+auto copy = ex;                               // shares ownership; both remain valid
+----
+
+Both `executor_ref` and `any_executor` still require the underlying `execution_context` (such as `pool`) to outlive any work submitted through them.
+When you need a type-erased view of a `strand`, pass `executor_ref` bound to a named `strand` lvalue, because `any_executor` rejects `strand<E>` at compile time.
+
+== Next
+
+You can now launch tasks, manage thread pools, hop across executors, and serialize access with strands.
+Next, learn how coroutine chains stay alive, how structured cancellation flows with stop tokens, and how teardown unwinds suspended work in xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation].

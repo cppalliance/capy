@@ -79,34 +79,34 @@ struct BOOST_CAPY_DECL blocking_executor
     blocking_context&
     context() const noexcept;
 
-    /// Called when work is submitted (no-op).
+    /// Notify the owning context that work has started.
     void on_work_started() const noexcept;
 
-    /// Called when work completes (no-op).
+    /// Notify the owning context that work has finished.
     void on_work_finished() const noexcept;
 
     /** Dispatch work, running it inline when already in the loop.
 
         Called from within the context's event loop, returns the
-        handle for the caller to resume by symmetric transfer.
+        leaf handle for the caller to resume by symmetric transfer.
         Called from anywhere else, including while the context is
-        shutting down, queues the continuation as @ref post does.
+        shutting down, queues the chain as @ref post does.
 
-        @param c The continuation to execute.
+        @param c The continuation chain to execute.
 
-        @return `c.h` for symmetric transfer, or
-            `std::noop_coroutine()` if the continuation was queued.
+        @return `c.release_handle()` for symmetric transfer, or
+            `std::noop_coroutine()` if `c` is empty or was queued.
     */
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const;
 
     /** Post work for deferred execution.
 
-        Enqueues the coroutine chain into the context's work
-        queue. The chain is resumed when the blocking event
+        Enqueues the work item into the context's work
+        queue. The item is resumed when the blocking event
         loop processes it.
 
-        @param c The chain to enqueue.
+        @param w The work item to enqueue.
     */
     void
     post(work_item&& w) const;
@@ -127,7 +127,7 @@ private:
     Users do not interact with it directly.
 
     Coroutines still queued when the context is destroyed are
-    unwound via @ref coro_chain::reset rather than resumed.
+    unwound via @ref work_item::reset rather than resumed.
 
     @par Thread Safety
     The event loop runs on the thread that calls `run()`.
@@ -192,24 +192,27 @@ public:
     /** Run the event loop until done.
 
         Blocks the calling thread, processing posted
-        coroutine handles until @ref signal_done or
-        @ref signal_abandoned is called.
-        After draining remaining work, rethrows any stored
-        exception.
+        work items until @ref signal_done or
+        @ref signal_abandoned is called and all outstanding
+        work completes. After draining remaining work, rethrows
+        any stored exception or throws `std::system_error` with
+        `error::canceled` if abandoned.
 
         @par Exception Safety
         Basic guarantee. If the completed task stored an
-        exception via `signal_done(ep)`, it is rethrown.
+        exception via `signal_done(ep)`, it is rethrown. If
+        abandoned without an exception, throws `std::system_error`
+        with `error::canceled`.
     */
     void
     run();
 
-    /** Enqueue a chain for processing.
+    /** Enqueue a work item for processing.
 
-        The moved-in @ref coro_chain unwinds the chain if the context is
-        destroyed first.
+        The moved-in @ref work_item is reset (unwinding any held
+        coroutine chain) if the context is destroyed first.
 
-        @param c The chain to enqueue.
+        @param w The work item to enqueue.
     */
     void
     enqueue(work_item&& w);

@@ -71,6 +71,9 @@ namespace capy {
     without consulting the stop token. Otherwise a pending stop request
     completes the wait with `error::canceled`. When a stop request races
     with `set()`, whichever reaches the waiter first decides the result.
+    If the event is destroyed while waiters are suspended, those waiters
+    complete with `error::canceled` instead (or are abandoned if their
+    executor can no longer run them).
 
     @par Zero Allocation
 
@@ -81,8 +84,12 @@ namespace capy {
     Distinct objects: Safe.@n
     Shared objects: Unsafe.
 
-    The event operations are designed for single-threaded use on one
-    executor. The stop callback may fire from any thread.
+    All operations on a shared `async_event` (`wait()`, `set()`,
+    `clear()`, `is_set()`, and destruction), as well as destroying a
+    suspended waiter, must run on a single-threaded executor or a shared
+    @ref strand. Awaiting `wait()` directly on a multi-threaded executor
+    without a shared strand is undefined behavior. The waiter's stop
+    callback may fire from any thread.
 
     This type is non-copyable and non-movable because suspended
     waiters hold intrusive pointers into the event's internal list.
@@ -90,6 +97,7 @@ namespace capy {
     @par Example
     @par !example example
 
+    @see @ref async_mutex, @ref async_waker, @ref strand
 */
 class async_event
 {
@@ -164,6 +172,11 @@ public:
             Both are necessary when the coroutine frame is torn down while
             suspended, so that neither `set()` nor the stop callback can
             reach a destroyed awaiter.
+
+            @pre If the awaiter is currently linked in a wait list,
+                destruction must run serialized with the event's
+                operations (on the same single-threaded executor or
+                shared @ref strand).
         */
         ~wait_awaiter()
         {
@@ -264,7 +277,8 @@ public:
             enqueuing it. A returned `std::noop_coroutine()` leaves the
             coroutine suspended and returns control to the resumer.
 
-            @return `h` if stop was already requested, else `noop_coroutine()`.
+            @return `h` if stop was already requested; otherwise
+                `std::noop_coroutine()`.
         */
         std::coroutine_handle<>
         await_suspend(
@@ -291,7 +305,8 @@ public:
             Destroys the stop callback if one is registered, and leaves
             the awaiter unlinked from the event's wait queue.
 
-            @return Empty on set, else `error::canceled` (stop or destruction).
+            @return `results<>` - empty if the event was set, or
+                `error::canceled` if canceled or the event was destroyed.
         */
         [[nodiscard]] results<> await_resume() noexcept
         {
@@ -352,6 +367,9 @@ public:
         executor that can no longer run it abandons it instead, possibly
         before this destructor returns. Either way the waiter no longer
         refers to the event.
+
+        @note If posting a waiter's resumption throws, `std::terminate`
+        is called.
     */
     ~async_event()
     {
@@ -368,9 +386,12 @@ public:
 
     /** Return an awaiter that waits until the event is set.
 
-        If the event is already set, completes immediately.
+        If the event is already set, completes immediately without
+        consulting the stop token.
 
-        @return An awaitable that await-returns `(error_code)`.
+        @return An awaitable yielding `results<>` (`std::tuple<std::error_code>`),
+            empty when the event is set or `error::canceled` if canceled
+            or the event is destroyed.
     */
     wait_awaiter wait() noexcept
     {

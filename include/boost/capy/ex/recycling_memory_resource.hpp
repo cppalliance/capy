@@ -31,6 +31,9 @@ namespace capy {
 
     Size classes: 64, 128, 256, 512, 1024, 2048 bytes.
     Allocations larger than 2048 bytes bypass the pools entirely.
+    Requested alignments are ignored: every block comes from
+    unaligned `::operator new` and carries only the implementation's
+    default `new` alignment (`__STDCPP_DEFAULT_NEW_ALIGNMENT__`).
 
     Each pool caches at most 256 KiB of blocks per size class:
     4096 blocks of the smallest class, 128 of the largest. A freed

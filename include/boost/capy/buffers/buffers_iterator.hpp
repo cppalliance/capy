@@ -59,7 +59,8 @@ concept byte_like =
     not meet the constant time requirement of a random access iterator.
 
     The iterator dereferences to `ByteType&` for a
-    @ref MutableBufferSequence and to `ByteType const&` otherwise.
+    @ref MutableBufferSequence when `ByteType` is non-const, and to
+    `std::remove_const_t<ByteType> const&` otherwise.
 
     Moving by `n` bytes walks the underlying buffers. The operators that
     move by an integer are linear in the number of buffers crossed.
@@ -90,8 +91,10 @@ concept byte_like =
     @tparam BufferSequence The buffer sequence type. It must be a single
     buffer, or a range of buffers whose begin and end have the same type.
 
-    @tparam ByteType The byte type presented by the iterator. Its size
-    must be 1.
+    @tparam ByteType The byte type presented by the iterator. Must be
+    non-volatile and, after removing `const`, one of `char`,
+    `unsigned char`, `signed char`, `std::byte`, or `char8_t` (when
+    available).
 
     @see @ref buffers_begin, @ref buffers_end,
     @ref buffer_sequence_begin
@@ -254,7 +257,9 @@ public:
 
     /** Return a reference to the current byte.
 
-        @pre The iterator is not the end iterator.
+        @pre The iterator is not singular and is not the end iterator.
+
+        @return A reference to the current byte.
     */
     reference
     operator*() const noexcept
@@ -265,7 +270,9 @@ public:
 
     /** Return a pointer to the current byte.
 
-        @pre The iterator is not the end iterator.
+        @pre The iterator is not singular and is not the end iterator.
+
+        @return A pointer to the current byte.
     */
     pointer
     operator->() const noexcept
@@ -278,6 +285,8 @@ public:
         @par Complexity
         Linear in the number of buffers crossed.
 
+        @pre `*this + n` is within `[begin, end)` of the sequence.
+
         @param n The offset from this iterator, in bytes.
 
         @return A reference to the byte at `*this + n`.
@@ -288,7 +297,12 @@ public:
         return *(*this + n);
     }
 
-    /// Advance to the next byte.
+    /** Advance to the next byte.
+
+        @pre The iterator is not singular and is not the end iterator.
+
+        @return A reference to `*this`.
+    */
     buffers_iterator&
     operator++() noexcept
     {
@@ -301,7 +315,12 @@ public:
         return *this;
     }
 
-    /// Advance to the next byte, returning the previous position.
+    /** Advance to the next byte, returning the previous position.
+
+        @pre The iterator is not singular and is not the end iterator.
+
+        @return A copy of the iterator before advancing.
+    */
     buffers_iterator
     operator++(int) noexcept
     {
@@ -310,7 +329,12 @@ public:
         return tmp;
     }
 
-    /// Move back to the previous byte.
+    /** Move back to the previous byte.
+
+        @pre The iterator is not singular and does not equal `begin`.
+
+        @return A reference to `*this`.
+    */
     buffers_iterator&
     operator--() noexcept
     {
@@ -318,7 +342,12 @@ public:
         return *this;
     }
 
-    /// Move back to the previous byte, returning the previous position.
+    /** Move back to the previous byte, returning the previous position.
+
+        @pre The iterator is not singular and does not equal `begin`.
+
+        @return A copy of the iterator before moving back.
+    */
     buffers_iterator
     operator--(int) noexcept
     {
@@ -331,6 +360,9 @@ public:
 
         @par Complexity
         Linear in the number of buffers crossed.
+
+        @pre The iterator is not singular and `*this + n` lies within
+        `[begin, end]` of the sequence.
 
         @param n The number of bytes to move; negative moves backward.
 
@@ -347,6 +379,9 @@ public:
 
         @par Complexity
         Linear in the number of buffers crossed.
+
+        @pre The iterator is not singular and `*this - n` lies within
+        `[begin, end]` of the sequence.
 
         @param n The number of bytes to move back.
 

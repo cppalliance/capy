@@ -141,8 +141,9 @@ using awaitable_return_t = decltype(
     with matching element types.
 
     Only types with one to four elements are recognized. Element types
-    are compared after `std::decay_t`. A type that does not decompose
-    satisfies `DecomposesTo<T>` with an empty `Types`.
+    are compared after `std::decay_t`. Zero-element types (such as
+    `std::tuple<>` or empty aggregates) and types that do not decompose
+    satisfy `DecomposesTo<T>` with an empty `Types`.
 
     @par Example
     @par !example example

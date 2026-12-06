@@ -27,29 +27,29 @@ namespace capy {
 
 /** Asynchronously read data from a stream until the buffer sequence is full.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Reads data from `stream` via awaiting `stream.read_some` repeatedly
     until:
 
     @li either the entire buffer sequence `buffers` is filled,
-    @li or a contingency occurs on `stream.read_some`.
+    @li or an I/O error (including EOF or cancellation) occurs on `stream.read_some`.
 
-    If `buffer_size(buffers) == 0` then no awaiting `stream.read_some`
-    is performed. This is not a contingency.
+    If `buffer_size(buffers) == 0` then `stream.read_some` is not
+    awaited; the operation succeeds with `n == 0`.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<std::size_t>` destructuring as `[ec, n]`.
 
-    Upon a contingency, `n` represents the number of bytes read so far,
+    Upon an error, `n` represents the number of bytes read so far,
     inclusive of the last partial read.
 
-    Contingencies:
+    Error reporting:
 
-    @li The first contingency reported from awaiting `stream.read_some`
-        while `buffers` is not yet filled. A contingency that accompanies
-        the read which fills `buffers` is not reported: a completed
-        transfer is a success.
+    @li The first error reported from awaiting `stream.read_some`
+        while `buffers` is not yet filled. An error (including EOF)
+        that accompanies the read which fills `buffers` is not
+        reported: a completed transfer is a success.
 
     Notable conditions:
 
@@ -57,7 +57,7 @@ namespace capy {
     @li `cond::eof`: the stream reached its end before `buffers` was
         filled.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     If `n == buffer_size(buffers)` the transfer completed and `ec` is
     success; otherwise `ec` is set.
 
@@ -104,7 +104,7 @@ read(S& stream, MB buffers) ->
         BOOST_CAPY_ASSERT(n <= total_size - total_read);
         consuming.consume(n);
         total_read += n;
-        // A contingency that still completed the transfer is a success:
+        // An error that still completed the transfer is a success:
         // report it only when the buffer was not filled.
         if(ec && total_read < total_size)
             co_return {ec, total_read};

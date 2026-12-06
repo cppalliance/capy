@@ -1,453 +1,95 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
 = Capy and TooManyCooks: A Comparison
-:page-mode: explanation
 
-Two libraries exist: Capy and TooManyCooks (TMC). Both let you write `co_await`. Both run on multiple threads.
+Capy and TooManyCooks (TMC) both provide multi-threaded {cpp}20 coroutine execution, yet they target different layers of an application.
+TMC is a work-stealing compute scheduler built for CPU-bound parallelism with 16 priority levels and mid-coroutine executor switching, relying on Asio integration headers (`ex_asio.hpp`, `aw_asio.hpp`) for networking.
+Capy is a coroutine-native I/O foundation with buffer sequences, type-erased streams, automatic cancellation, and per-task frame allocation, paired with Corosio for native OS networking.
 
-One was designed for network I/O. The other was designed for compute tasks. Choosing the wrong one creates friction.
+== Workload Focus and Executor Mobility
 
-== The Simple Version
+TMC lets a coroutine migrate between executors mid-body via `tmc::resume_on()` or scoped `tmc::enter()`/`exit()`, which fits compute pipelines balancing work across thread pools.
 
-*Capy:*
+Capy binds a coroutine to one executor for its lifetime; child work can still run elsewhere via `co_await` cpp:run[]`(other_ex)(child())`, but the parent always resumes where it started.
+I/O objects carry executor affinity - sockets tied to an `io_context`, Windows IOCP handles, and timer state cannot safely hop threads mid-operation.
+Keeping each coroutine on its bound executor preserves those invariants automatically.
 
-* Built for waiting on things (network, files, timers)
-* When data arrives, your code wakes up in the right place automatically
-* xref:glossary.adoc#cancellation[Cancellation] works - if you stop waiting, pending operations stop too
-* Handles data buffers natively - the bytes flowing through your program
+== Context Propagation and Protocol Strictness
 
-*TMC:*
+TMC propagates continuation and executor context through external `tmc::detail::awaitable_traits<T>` specializations plus thread-local `this_thread::executor` and `this_task.prio`.
+When a coroutine awaits an unadapted third-party awaitable, TMC's `await_transform` wraps it in `tmc::detail::safe_wrap()`, allowing incremental adoption at the cost of silently losing context propagation on the wrapped call.
 
-* Built for doing things (calculations, parallel work)
-* Multi-threaded work pool that keeps CPUs busy
-* Priority levels so important work runs first (16 of them, to be precise)
-* Mid-coroutine xref:glossary.adoc#executor[executor] switching for flexible work migration
-* No built-in I/O - you add that separately (via Asio integration)
-
-If you're building a network server, one of these is built for the job and the other is not.
-
-NOTE: *On priorities:* Capy defines executors using a concept. Nothing stops you from implementing a priority-enforcing executor.
-
-== Where Does Your Code Run?
-
-When async code finishes waiting, it needs to resume somewhere. Where?
-
-*Capy's answer:* The same place it started. Automatically.
-
-* Context flows forward through `await_suspend(h, env)` where `env` is an `await_context`
-* Your coroutine started on executor X? It resumes on executor X.
-
-*TMC's answer:* Where you tell it, with flexibility to change mid-execution.
-
-* Context flows via `tmc::detail::awaitable_traits` - a traits-based injection mechanism
-* Coroutines can hop executors mid-body via `resume_on()` and `enter()`/`exit()`
-* Works fine within TMC's ecosystem; integrating external I/O requires the coordination headers (`ex_asio.hpp`, `aw_asio.hpp`)
-
-Both libraries propagate executor context.
-
-== Executor Mobility
-
-TMC allows a coroutine to switch executors mid-body:
-
-[source,cpp,role=external]
-----
-tmc::task<void> example() {
-    // Running on executor A
-    co_await tmc::resume_on(executor_b);
-    // Now running on executor B - same coroutine!
-    
-    // Or scoped:
-    auto scope = co_await tmc::enter(io_exec);
-    // Temporarily on io_exec
-    co_await scope.exit();
-    // Back to original
-}
-----
-
-This is powerful for compute workloads where work can migrate between thread pools.
-
-*Capy's design choice:* A coroutine stays on its bound executor for its entire lifetime. Child tasks can run on different executors via cpp:run[]`(other_ex)(child_task())`, but the parent never moves.
-
-*Why Capy prevents this:* I/O objects often have invariants tied to their executor:
-
-* A socket may only be accessed from threads associated with a specific `io_context`
-* File handles on Windows IOCP must complete on the same context they were initiated
-* Timer state is executor-specific
-
-Allowing a coroutine holding I/O objects to hop executors mid-body would break these invariants. TMC doesn't face this constraint because it's a compute scheduler - work items don't carry I/O state with executor xref:glossary.adoc#affinity[affinity].
-
-== Stopping Things
-
-What happens when you need to cancel an operation?
-
-*Capy:* xref:glossary.adoc#stop-token[Stop tokens] propagate automatically through the call chain.
-
-* Cancel at the top, everything below receives the signal
-* The I/O backend cancels pending operations at the OS level (Corosio issues `CancelIoEx` on Windows, or `IORING_OP_ASYNC_CANCEL` with its io_uring backend)
-* Clean shutdown, no leaked resources
-
-*TMC:* You manage cancellation yourself.
-
-* Stop tokens exist in {cpp}20 but TMC doesn't propagate them automatically
-* This is intentional: TMC is designed to work with various external libraries
-* Pending work completes, or you wait for it
-
-The TMC author has called automatic cancellation propagation a strong feature for an integrated I/O stack like Capy.
-
-== Keeping Things Orderly
-
-Sometimes you need guarantees: "these operations must not overlap."
-
-*Capy's xref:glossary.adoc#strand[strand]:*
-
-* Wraps any executor
-* Coroutines dispatched through a strand never run concurrently
-* When a coroutine suspends, other coroutines on the strand may run. cpp:async_mutex[] holds exclusion across suspension
-
-*TMC's ex_braid:*
-
-* Also serializes execution
-* When a coroutine suspends, the lock is released
-* Another coroutine may enter and begin executing
-* When you resume, the state may have changed
-
-TMC's documentation describes this as "optimized for higher throughput with many serialized tasks." Whether it matches your mental model is a separate question.
-
-NOTE: Neither library prevents the caller from initiating multiple concurrent I/O operations on the same object - that's always the caller's responsibility. Both provide mutual exclusion for coroutine/handler execution only, not I/O operation queuing.
-
-== Working with Data
-
-*Capy provides:*
-
-* xref:glossary.adoc#buffer-sequence[Buffer sequences] (xref:glossary.adoc#scatter-gather-io[scatter/gather I/O] without copying)
-* Algorithms: copy, count, and inspect buffer sequences
-* xref:glossary.adoc#type-erased[Type-erased] streams: write code once, use with any stream type
-
-*TMC provides:*
-
-* Nothing. TMC is not an I/O library.
-* You use Asio's buffers through the integration layer.
-
-== Memory Allocation Control
-
-HALO (Heap Allocation Lowering Optimization) lets compilers eliminate xref:glossary.adoc#coroutine-frame[coroutine frame] allocations when the frame's lifetime doesn't escape the caller. But I/O operations always escape - the xref:glossary.adoc#awaitable[awaitable] must live until the kernel/reactor completes the operation.
-
-*Capy provides:*
-
-* Custom allocator propagation via cpp:run_async[]`(ex, allocator)` and cpp:run[]`(allocator)`
-* Per-connection arena allocation
-* Memory isolation between connections
-* Instant reclamation on connection close
-
-[source,cpp]
-----
-include::example$snippets/9p_why_not_tmc.cpp[tag=arena,indent=0]
-----
-
-The arena must outlive the task. `std::pmr::monotonic_buffer_resource` is not thread-safe, so the connection's coroutines must not allocate from it concurrently.
-
-*TMC provides:*
-
-* Global `::operator new` (with cache-line padding)
-* Recommends tcmalloc for improved performance
-* No per-operation allocator control
-
-For I/O workloads where HALO cannot apply, allocator control is essential, not optional.
-
-== Getting Technical: The ContextAwaitable Protocol
-
-When you write `co_await something`, what happens?
-
-*Standard {cpp}20:*
-
-[source,cpp]
-----
-include::example$snippets/9p_why_not_tmc.cpp[tags=std_suspend_void;std_suspend_bool;std_suspend_handle,indent=0]
-----
-
-The awaitable receives a handle to resume. That's all. No information about where to resume, no cancellation mechanism.
-
-*Capy extends this:*
-
-[source,cpp]
-----
-include::example$snippets/9p_why_not_tmc.cpp[tag=await_suspend_env,indent=0]
-----
-
-The awaitable receives:
-
-* `h` — The handle (for resumption)
-* `env` — The xref:glossary.adoc#environment[execution environment] containing:
-** cpp:await_context::executor[env->executor] — The executor (where to resume)
-** cpp:await_context::stop_token[env->stop_token] — A stop token (for cancellation)
-** cpp:await_context::frame_allocator[env->frame_allocator] — An optional `std::pmr::memory_resource*` for coroutine frame allocation (null selects the default allocator)
-
-*TMC's approach:*
-
-Standard signature, plus traits-based context injection:
-
-[source,cpp,role=external]
-----
-// TMC propagates context via awaitable_traits<T>
-awaitable_traits<T>::set_continuation(awaitable, continuation);
-awaitable_traits<T>::set_continuation_executor(awaitable, executor);
-----
-
-TMC also tracks `this_thread::executor` and `this_task.prio` in thread-local variables for quick access.
-
-Neither approach is compatible with arbitrary third-party awaitables without explicit support.
-
-== Protocol Strictness
-
-What happens when you `co_await` an awaitable that doesn't implement the extended protocol?
-
-*Capy:* Compile-time error.
+Capy passes the execution environment (`executor`, `stop_token`, and `frame_allocator`) forward through `await_suspend(h, env)` and enforces the protocol at compile time:
 
 [source,cpp]
 ----
 include::example$snippets/9p_why_not_tmc.cpp[tag=strict_static_assert,indent=0]
 ----
 
-*TMC:* Wrap in a trampoline that captures current context.
+Rejecting plain one-argument awaitables prevents silent bugs where executor affinity or cancellation stops working across a `co_await`.
+Integrating a third-party awaitable requires an explicit bridge wrapper rather than a traits specialization.
 
-[source,cpp,role=external]
+== Cancellation, Serialization, and Buffers
+
+* *Cancellation*: Capy propagates `std::stop_token` automatically in cpp:await_context[], driving OS-level cancellation (`CancelIoEx` on Windows, `IORING_OP_ASYNC_CANCEL` on io_uring) in Corosio. TMC leaves cancellation to user code and external libraries.
+* *Serialization*: Capy's cpp:strand[] serializes execution on any executor and cpp:async_mutex[] holds exclusion across suspension points. TMC's `ex_braid` serializes execution but releases its lock across suspensions to maximize throughput. Neither library queues concurrent I/O operations on the same socket.
+* *Buffers and streams*: Capy defines cpp:ConstBufferSequence[], cpp:MutableBufferSequence[], buffer algorithms, stream concepts, and cpp:any_stream[] wrappers. TMC delegates I/O types to Asio.
+
+== Frame Allocation and I/O Path
+
+Compilers can apply HALO when a coroutine frame does not escape its caller, but I/O awaitables always escape until the kernel completes the operation.
+TMC uses global `::operator new` with cache-line padding and recommends `tcmalloc`, offering no per-operation allocator control.
+Capy propagates a `std::pmr::memory_resource*` per task via cpp:run_async[] and cpp:run[], enabling per-connection arenas whose memory is reclaimed together on disconnect:
+
+[source,cpp]
 ----
-// From task.hpp await_transform()
-return tmc::detail::safe_wrap(std::forward<Awaitable>(awaitable));
+include::example$snippets/9p_why_not_tmc.cpp[tag=arena,indent=0]
 ----
 
-*Trade-offs:*
+On the I/O hot path, Corosio's native `read_some` issues one virtual call to the platform implementation and resumes via `ex.dispatch(c)` inline when already on the `io_context` thread.
+TMC's `aw_asio` bridge packs initiation arguments into a `std::tuple`, type-erases the Asio completion handler, and dispatches completions through `resume_continuation()`, which checks executor and priority before posting.
 
-[cols="1,1,1"]
-|===
-| Aspect | Capy | TMC
+== Choosing Between Them
 
-| Unknown awaitables
-| Compilation failure
-| `safe_wrap()` trampoline
-
-| Context propagation
-| Required by protocol
-| Lost for wrapped awaitables
-
-| Integration flexibility
-| Requires protocol adoption
-| More permissive interop
-|===
-
-Capy makes the conscious decision that *silent degradation is worse than compilation failure*. This prevents subtle bugs where cancellation or executor affinity silently stops working.
-
-TMC's approach is more flexible for incremental adoption but risks silent context loss when mixing TMC with non-TMC awaitables.
-
-== Integration Approaches
-
-[cols="1,1,1"]
-|===
-| Aspect | Capy | TMC
-
-| External adapter
-| Member function (intrusive)
-| Traits specialization (non-intrusive)
-
-| Unknown awaitables
-| `static_assert` failure
-| `safe_wrap()` trampoline
-
-| Context mechanism
-| Parameter passing
-| Traits + TLS capture
-|===
-
-TMC's traits are external specializations, making it theoretically easier to build adapters for third-party libraries without modifying them. Capy's member function signature requires the awaitable itself to implement the protocol.
-
-Practically, both require cooperation from awaitable authors for full functionality.
-
-== I/O Performance: Native vs Integration
-
-Corosio provides native I/O objects built on Capy's protocol. TMC integrates with Asio via `aw_asio.hpp`/`ex_asio.hpp`.
-
-*Corosio native call chain for `socket.read_some(buf)`:*
-
-. Returns `read_some_awaitable`, which lives in the coroutine frame across the suspension
-. `await_suspend(h, env)` calls `impl_.read_some()`: a virtual call to the platform impl
-. Platform impl issues direct syscall (`recv`/`WSARecv`)
-. Registers with reactor
-. On completion: `ex.dispatch(c)` with the coroutine's continuation, which resumes inline when on the io_context executor
-
-*TMC + Asio call chain for `socket.async_read_some(buf, tmc::aw_asio)`:*
-
-. `async_result<aw_asio_t>::initiate()` - creates awaitable, stores initiation + args in `std::tuple`
-. `operator co_await()` returns `aw_asio_impl`
-. `await_suspend()` calls `async_initiate()` -> `initiate_await(callback)` - virtual call
-. `std::apply` unpacks tuple, invokes Asio initiation
-. Asio type-erases handler into internal storage
-. On completion: callback stores result, calls `resume_continuation()`
-. `resume_continuation()` checks executor/priority, posts if different
-
-*Overhead comparison:*
-
-[cols="1,1,1"]
-|===
-| Aspect | Corosio Native | TMC + Asio
-
-| Virtual calls
-| 1 (platform impl)
-| 1 (`initiate_await`)
-
-| Type erasure
-| cpp:executor_ref[] only
-| Asio handler + `ex_any`
-
-| Tuple packing
-| No
-| Yes (init args)
-
-| Handler storage
-| Operation slot in socket
-| Asio internal (likely heap)
-
-| Completion dispatch
-| `dispatch()` call, inline resume on io_context
-| Checks executor/priority, posts if different
-
-| Lambda wrapper
-| No
-| Yes (`ex_asio::post`)
-|===
-
-The critical path difference is completion. TMC+Asio goes through `resume_continuation()` which checks executor/priority and often posts via `asio::post()`. Corosio's `dispatch()` can resume the coroutine inline when already on the io_context executor, avoiding the post overhead.
-
-== Type Erasure
-
-*Capy:*
-
-* cpp:any_stream[], cpp:any_read_stream[], cpp:any_write_stream[]
-* Write a function taking `any_stream&` - it compiles once
-* Up to five vtable calls per I/O operation (four when synchronous), not one per xref:glossary.adoc#continuation[continuation]
-* Clean ABI boundaries
-
-*TMC:*
-
-* Traits-based: `executor_traits<T>` specializations
-* Type-erased executor: `ex_any` (function pointers, not virtuals)
-* No stream abstractions (not an I/O library)
-
-== Different Positions in the Tree of Need
-
-Rather than competing, TMC and Capy serve different needs:
-
-*TMC sits above I/O:*
-
-* Compute scheduler designed for CPU-bound parallel work
-* Integrates with existing I/O solutions (Asio)
-* Flexible executor mobility for work migration
-* Permissive interop via `safe_wrap()` for gradual adoption
-
-*Capy sits below compute:*
-
-* I/O foundation designed for network/file operations
-* Strict protocol enforcement prevents silent failures
-* Executor stability protects I/O object invariants
-* Allocator control where HALO cannot apply
-
-Neither is "more fundamental." If you're building a network server, Capy's constraints exist to protect you. If you're parallelizing CPU work, TMC's flexibility is valuable.
-
-== Corosio: Proof It Works
-
-Corosio builds real networking on Capy:
-
-* TCP sockets, acceptors
-* TLS streams (OpenSSL, WolfSSL)
-* Timers, DNS resolution, signal handling
-* Native backends: epoll and io_uring (Linux), kqueue (BSD/macOS), IOCP (Windows), select (portable fallback)
-
-All built on Capy's ContextAwaitable protocol. Coroutines only. No callbacks.
-
-== When to Use Each
-
-*Choose TMC if:*
-
-* CPU-bound parallel algorithms
-* Compute workloads needing work-stealing or priority scheduling (1-16 levels)
-* Work that benefits from mid-coroutine executor migration
-* You're already using Asio and want a scheduler on top
-* Gradual adoption with mixed awaitable sources
-
-*Choose Capy if:*
-
-* Network servers or clients
-* Protocol implementations
-* I/O-bound workloads
-* You want cancellation that propagates automatically
-* You want buffers and streams as first-class concepts
-* You need per-connection allocator control
-* You prefer strict compile-time protocol enforcement
-
-*Or use both:*
-
-TMC for compute scheduling, Capy/Corosio for I/O.
+Use TMC when your primary problem is CPU-bound parallelism needing work-stealing, 16-level priority scheduling, or mid-coroutine executor migration.
+Use Capy when you are building network servers or I/O protocols that benefit from first-class buffer sequences, type-erased streams, automatic stop-token propagation, per-connection frame allocators, and compile-time protocol checking.
+The two also complement each other: Capy and Corosio at the I/O boundary, with TMC scheduling compute-heavy tasks.
 
 == Summary
 
-[cols="1,1,1"]
+[cols="1,2,2"]
 |===
-| Aspect | Capy | TMC
+| Aspect | Capy | TooManyCooks
 
-| Primary purpose
-| I/O foundation
-| Compute scheduling
-
-| Threading
-| Multi-threaded (cpp:thread_pool[])
-| Multi-threaded (work-stealing)
+| Primary focus
+| Network & I/O foundation
+| Work-stealing compute scheduler (1-16 priorities)
 
 | Executor mobility
-| Fixed per coroutine
-| Mid-body switching (`resume_on`)
+| Fixed per coroutine (`run` for child subtrees)
+| Mid-body switching (`resume_on`, `enter`/`exit`)
 
-| Serialization
-| cpp:strand[] (no concurrent execution, released on suspend)
-| `ex_braid` (lock released on suspend)
-
-| Context propagation
-| `await_suspend(h, env)`
-| `awaitable_traits` + TLS
-
-| Unknown awaitables
-| `static_assert` failure
-| `safe_wrap()` trampoline
+| Context & unknown awaitables
+| `await_suspend(h, env)`; `static_assert` failure
+| `awaitable_traits` + TLS; `safe_wrap()` trampoline
 
 | Cancellation
-| Automatic propagation
+| Automatic `std::stop_token` + OS cancellation
 | Manual
 
 | Allocator control
-| Per-task (`std::pmr`)
-| Global (`::operator new`)
+| Per-task `std::pmr` via `run_async` / `run`
+| Global `::operator new`
 
-| Buffer sequences
-| Yes
-| No (use Asio)
-
-| Stream concepts
-| Yes (cpp:ReadStream[], cpp:WriteStream[], etc.)
-| No
-
-| Type-erased streams
-| Yes (cpp:any_stream[])
-| No
-
-| I/O support
-| Via Corosio (native IOCP/epoll/io_uring)
-| Via Asio integration headers
-
-| Priority scheduling
-| Implement your own
-| Built-in (1-16 levels)
-
-| Work-stealing
-| No
-| Yes
-
-| Executor model
-| Concept-based (user-extensible)
-| Traits-based (`executor_traits<T>`)
+| Buffers, streams & I/O
+| Native concepts, cpp:any_stream[], Corosio
+| Asio integration (`aw_asio.hpp`, `ex_asio.hpp`)
 |===

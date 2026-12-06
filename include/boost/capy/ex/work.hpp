@@ -66,10 +66,10 @@ struct frame_cb
     or enqueue them in a @ref work_queue.
 
     When owned by a @ref work_item or @ref work_queue, both `resume`
-    and `destroy` must be non-null (unless the node is only popped raw),
-    `destroy` must not throw, and the node must have no other owner or
-    active queue link when enqueued. Sentinels needing no cleanup may
-    install a no-op `destroy` hook.
+    and `destroy` must be non-null, `destroy` must not throw, and the
+    node must have no other owner or active queue link when enqueued.
+    Sentinels needing no cleanup may install no-op `resume` and
+    `destroy` hooks.
 
     @see @ref frame_cb, @ref work_item, @ref work_queue, @ref chain_state
 */
@@ -97,6 +97,7 @@ struct work_node : frame_cb
 class [[nodiscard]] work_item
 {
 protected:
+    /// Pointer to the owned work node, or `nullptr` if empty.
     work_node* node_ = nullptr;
 
     friend class work_queue;
@@ -148,7 +149,10 @@ public:
         reset();
     }
 
+    /// Copy construction is disabled.
     work_item(work_item const&) = delete;
+
+    /// Copy assignment is disabled.
     work_item& operator=(work_item const&) = delete;
 
     /** Check whether this handle owns a work node.
@@ -284,7 +288,10 @@ public:
         clear();
     }
 
+    /// Copy construction is disabled.
     work_queue(work_queue const&) = delete;
+
+    /// Copy assignment is disabled.
     work_queue& operator=(work_queue const&) = delete;
 
     /// Check whether the queue contains no items.
@@ -313,6 +320,8 @@ public:
     }
 
     /** Re-insert a `work_item` at the front of the queue.
+
+        If `w` is empty, this call has no effect.
 
         @param w The item to push to the front.
     */

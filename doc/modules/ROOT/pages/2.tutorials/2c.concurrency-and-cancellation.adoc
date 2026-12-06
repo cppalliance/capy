@@ -1,0 +1,140 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Tutorial 3: Concurrency and Cancellation
+
+In xref:2.tutorials/2b.chaining-and-errors.adoc[Tutorial 2: Chaining Tasks and Handling Errors], every `co_await` ran one child task from start to finish before moving to the next line.
+Real asynchronous services often have independent tasks that should run side by side, redundant requests where the fastest reply wins, or long-running work that must stop cleanly when a caller disconnects.
+
+In this tutorial, you will use Capy's two concurrency combinators - cpp:when_all[] and cpp:when_any[] - and see how cooperative cancellation with `std::stop_source` and cpp:this_coro::stop_token[] flows automatically through a coroutine tree.
+
+== The Complete Program
+
+Here is the full runnable program.
+Read through it once to see how all three patterns fit together, then we will examine each section in turn:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=full]
+----
+
+Output (the exact step count on the final line depends on thread scheduling):
+
+[role=output]
+----
+Dashboard: user-42 (5 unread)
+Winner: replica-a
+Batch stopped after 1 step(s)
+----
+
+== Running Tasks Together with `when_all`
+
+Suppose a dashboard handler needs both a user's display name and their unread message count.
+If those two lookups are independent, awaiting them one after another forces the caller to wait for the sum of both latencies instead of the slower of the two.
+
+Here are the two leaf tasks:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=when_all_tasks]
+----
+
+To run them concurrently, pass both tasks into cpp:when_all[] and `co_await` the result:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=when_all_call]
+----
+
+Notice how `co_await capy::when_all(...)` works:
+
+* Every child passed to `when_all` must return a cpp:results[].
+* `when_all` launches all children on the caller's executor, waits until *every* child has finished, and combines their results into a single flattened `results<std::string, int>`.
+* Structured binding unpacks `[ec, name, unread]` directly - one error code in front, followed by each child's payload in argument order.
+
+What if one child fails?
+As soon as any child returns a non-zero `ec`, `when_all` requests stop on the remaining siblings so they can wrap up early, waits for all children to complete, and reports the first error code in `ec`.
+If any child throws an exception instead, that exception is rethrown after all children finish, taking precedence over any `error_code` from another branch.
+Always check `if (ec)` before using `name` or `unread`: variadic `when_all` still leaves whatever each child returned in those variables even when `ec` is set (whereas if you pass a dynamic range `when_all(vec)`, the returned vector comes back empty on error).
+
+== Racing Tasks with `when_any`
+
+Sometimes you do not want every task to finish - you want the first *successful* one.
+You might query two read replicas at once and use whichever responds first, or race a network request against a deadline.
+
+Here is a task that simulates querying a fast or slow replica:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=when_any_replica]
+----
+
+Notice `co_await capy::this_coro::stop_token` at the top of `query_replica`.
+Inside a loop, the slow branch checks `token.stop_requested()` and returns cpp:error::canceled[capy::error::canceled] if asked to stop.
+
+Now look at how `race_replicas` runs both queries together:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=when_any_call]
+----
+
+cpp:when_any[] returns a `std::variant<std::error_code, std::string, std::string>` - index `0` is for failure, and indices `1` through `N` correspond to each child in argument order.
+
+Three rules govern how `when_any` behaves:
+
+1. *Only success wins.* A child that returns a non-zero `ec` (or throws) does not win and does not stop its siblings; `when_any` keeps waiting for another child to succeed. Index `0` is selected only when *every* child fails.
+2. *The winner cancels the losers.* The moment `"replica-a"` returns a zero `error_code`, `when_any` claims it as the winner and signals its internal `std::stop_source`. That signal arrives on `"replica-b"`'s stop token, causing the slow loop to exit early with `capy::error::canceled`.
+3. *The parent still waits for cleanup.* `when_any` does not return until `"replica-b"` finishes unwinding, so no background task can outlive `race_replicas` or touch dangling references.
+
+Notice also why `race_replicas` inspects `result.index()` and calls `std::get<1>(result)` or `std::get<2>(result)`.
+Because both replicas have the same payload type (`std::string`), calling `std::get<std::string>(result)` would be ambiguous at compile time.
+Checking `index()` and indexing by position always works, even when multiple branches share a type.
+
+== Explicit Cancellation with `std::stop_source`
+
+In `when_all` and `when_any`, the combinator creates and triggers the stop signal for its children.
+Often, though, cancellation comes from outside the coroutine tree: a user clicks Cancel, a shutdown signal arrives, or a request handler times out.
+
+Rather than adding a `std::stop_token` parameter to every coroutine in your call stack, Capy stores the caller's stop token in the coroutine's execution environment and passes it down every `co_await`.
+Any coroutine in the chain can read it with `co_await capy::this_coro::stop_token`:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=stop_source_task]
+----
+
+From `main`, pass a token from `std::stop_source` directly into cpp:run_async[] as its second argument, between the executor and the completion handler:
+
+[source,cpp]
+----
+include::example$programs/tutorial_concurrency_cancel.cpp[tag=stop_source_launch,indent=0]
+----
+
+Let's trace what happens step by step:
+
+1. `main` creates `std::stop_source source` and passes `source.get_token()` to `run_async`.
+2. `run_async` attaches that token to `batch_process`'s environment before starting it on the thread pool.
+3. Inside `batch_process`, `co_await capy::this_coro::stop_token` reads the token from the environment without suspending.
+4. Once `batch_process` counts down `started`, `main` calls `source.request_stop()`.
+5. On its next iteration, `batch_process` sees `token.stop_requested() == true` and returns `{capy::error::canceled, completed}` - preserving the count of steps completed before stopping.
+6. The completion handler checks `ec == capy::cond::canceled` (matching `capy::error::canceled` through the portable condition from Tutorial 2) and prints how far the batch got.
+
+Because stop tokens flow forward through every `co_await` and every combinator automatically, child tasks, nested calls, and stream operations all respond to the same `source.request_stop()` with zero plumbing in function signatures.
+
+== Try It Yourself
+
+1. Change `query_replica("replica-a", false)` to return an error instead of succeeding (for example, `std::errc::connection_refused`) while leaving `"replica-b"` slow. Watch `when_any` ignore `"replica-a"`'s failure and wait for `"replica-b"` to win with index `2`.
+2. Comment out `source.request_stop()` in `main`. Confirm that `batch_process` runs all 500 steps to completion and hits the final `else` branch in the completion handler.
+3. Make `fetch_user_name` return `capy::error::canceled` or another error, and check that `load_dashboard` takes the `if (ec)` branch.
+
+== Next
+
+You now have the full coroutine toolkit: tasks, error handling, concurrent composition, and cancellation.
+Next, put those pieces to work on real chunked I/O in xref:2.tutorials/2d.echo-with-streams.adoc[Tutorial 4: Asynchronous Echo with Streams].

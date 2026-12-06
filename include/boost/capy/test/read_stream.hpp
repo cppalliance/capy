@@ -63,7 +63,8 @@ public:
         @param f The fuse used to inject errors during reads.
 
         @param max_read_size Maximum bytes returned per read.
-        Use to simulate chunked network delivery.
+        A value of 0 is treated as 1. Use to simulate chunked
+        network delivery.
     */
     explicit read_stream(
         fuse f = {},
@@ -136,7 +137,7 @@ public:
 
         @param buffers The mutable buffer sequence to receive data.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable that completes with `(error_code, std::size_t)`.
 
         @see @ref fuse
     */

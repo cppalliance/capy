@@ -1,136 +1,44 @@
 = ReadStream Concept Design
-:page-mode: explanation
 
-== Overview
+cpp:ReadStream[] defines `read_some`, the single partial-read primitive among Capy's stream concepts. Its `requires` clause checks `read_some` against cpp:mutable_buffer_archetype[] and cpp:mutable_buffer_sequence_archetype[] because a {cpp} concept cannot quantify over every possible xref:glossary.adoc#buffer-sequence[buffer sequence]; semantically, a conforming stream must accept any cpp:MutableBufferSequence[].
 
-cpp:ReadStream[] is the fundamental partial-read primitive among Capy's stream concepts.
+== Why a Full Buffer Is Always Success
 
-== Definition
+The `read_some` contract treats a completion that fills the buffer sequence as success: `n == buffer_size(buffers)` implies `!ec`. An error or stopping condition is reported only alongside an incomplete transfer (`n < buffer_size(buffers)`), and any condition that coincides with an exact fill is deferred to the next read.
 
-The formal definition lives in the reference at cpp:ReadStream[]. Its `requires` clause checks `read_some` against two representative archetypes, cpp:mutable_buffer_archetype[] (single buffer) and cpp:mutable_buffer_sequence_archetype[] (range of buffers), because a {cpp} concept cannot quantify over "every xref:glossary.adoc#buffer-sequence[buffer sequence]." The contract is stronger than what the compiler verifies: a cpp:ReadStream[] must accept *any* cpp:MutableBufferSequence[] (a single buffer or a range of them), and the archetypes stand in for that universally-quantified requirement.
-
-A cpp:ReadStream[] provides a single operation:
-
-=== `read_some(buffers)` -- Partial Read
-
-See cpp:ReadStream[] for the full syntactic and semantic contract: return-value semantics, behavior after an error, error reporting, throws, buffer lifetime, and conforming signatures.
-
-== Composed Algorithms
-
-=== `read(stream, buffers)` -- Fill a Buffer Sequence
-
-[source,cpp]
-----
-include::example$snippets/9c_read_stream.cpp[tag=read_signature,indent=0]
-----
-
-Loops `read_some` until the entire buffer sequence is filled or an error (including EOF) occurs. On success, `n == buffer_size(buffers)`.
-
-[source,cpp]
-----
-include::example$snippets/9c_read_stream.cpp[tag=read_header,indent=0]
-----
-
-== Use Cases
-
-=== Incremental Processing with `read_some`
-
-When processing data as it arrives without waiting for a full buffer, `read_some` is the right choice.
-
-[source,cpp]
-----
-include::example$snippets/9c_read_stream.cpp[tag=echo,indent=0]
-----
-
-== Relationship to the Write Side
-
-[cols="1,1"]
-|===
-| Read Side | Write Side
-
-| cpp:ReadStream::read_some[read_some]
-| cpp:WriteStream::write_some[WriteStream::write_some]
-
-| cpp:read[] free function (composed)
-| cpp:write[] free function (composed)
-|===
-
-== Design Foundations: Why a Full Buffer Is Always Success
-
-The `read_some` contract treats a completion that fills the buffer sequence as a success: `n == buffer_size(buffers)` implies `!ec`. An error is reported only when the transfer was incomplete, in which case `n \< buffer_size(buffers)`. A pending condition, such as end-of-stream, is never delivered alongside a full buffer; it is deferred to the next read. This is the most consequential design decision in the cpp:ReadStream[] concept, with implications for every consumer of `read_some` in the library.
-
-=== The Return Type's Purpose
-
-The `(error_code, size_t)` return type carries both a byte count and a condition, but the contract assigns them disjoint roles. A nonzero `ec` describes only a transfer that fell short of the requested size; it never qualifies a complete transfer. This gives every consumer a single, unambiguous test: if `n == buffer_size(buffers)` the operation succeeded and the bytes are valid, full stop.
+This single rule resolves an ambiguity in the `(error_code, size_t)` return type. Because a nonzero `ec` never qualifies a complete transfer, callers and combinators like cpp:when_all[] and cpp:when_any[] have an unambiguous test: if `n == buffer_size(buffers)` the bytes are valid and no error occurred.
 
 === Deferring Conditions to the Next Read
 
-A condition such as end-of-stream is a property of the stream, not of the bytes that were just delivered. If a read happens to fill the buffer exactly as the stream reaches its end, the bytes are still good and the read still succeeded. Reporting EOF on that same completion would force every caller to reconcile "I got all my bytes" with "but there was also an error," which is precisely the ambiguity the contract removes. Instead the condition surfaces on the next read, when `n` is necessarily less than the buffer size, and the caller observes it cleanly.
+End-of-stream is a property of the stream, not of the bytes just delivered. If a read happens to fill the buffer at the exact byte where the stream ends, reporting EOF alongside the full buffer would force every caller to reconcile "I got all my bytes" with "an error was reported." Deferring that EOF to the following read lets the full transfer succeed cleanly and surfaces EOF when `n < buffer_size(buffers)`.
 
-This lets generic composition algorithms such as cpp:when_all[] and cpp:when_any[] distinguish a completed transfer from a failure by testing `ec` alone. A full transfer never carries an error.
+Deferral is required only at that exact-fill boundary. Whenever a stream produces fewer bytes than requested and then hits a stopping condition, it returns both `(ec, n)` immediately with no internal replay buffer or discarded data. Keeping the rare exact-fill bookkeeping inside the stream avoids pushing error-plus-full-buffer ambiguity onto every caller.
 
-=== The Implementation Burden Is Internal
+=== The Empty-Buffer Rule and Why EOF Is an Error
 
-Deferral is forced only at the boundary, when the final bytes exactly fill the buffer. Because `(ec, buffer_size(buffers))` is not a permitted result, a stream that fills the buffer and simultaneously reaches a stopping condition reports `(!ec, buffer_size(buffers))` now and surfaces the condition on the next call. When the buffer is not filled, no deferral is required: the stream may report the condition directly alongside the partial count. The bookkeeping for the rare exact-fill case lives inside the stream, where it already has the context, rather than being pushed onto every caller.
+When `buffers_empty(buffers)` is true, `n` is `0`. Passing an empty buffer is not itself an error, though an implementation may either short-circuit with `(!ec, 0)` or forward a zero-length read to the OS as a probe (such as broken-pipe detection) and report whatever condition arises.
 
-=== The Empty-Buffer Rule
+EOF is reported as cpp:cond::eof[cond::eof] rather than `{success, 0}` for two reasons:
 
-When `buffers_empty(buffers)` is true, `n` is 0. The empty buffer is not itself a cause for error, but `ec` may reflect the state of the stream.
+* *Composed termination*: cpp:read[]`(stream, buf)` promises to fill `buf`. Stopping at 50 of 100 bytes did not fulfill that contract, so returning `{eof, 50}` communicates both the partial count and why reading stopped.
+* *Disambiguating zero-byte reads*: Without EOF-as-error, `read_some(empty_buffer)` on a live stream and `read_some(non_empty_buffer)` on an exhausted stream would both return `{success, 0}`.
 
-Whether the implementation performs a system call for a zero-length buffer is unspecified. A concrete type that short-circuits with `(!ec, 0)` conforms. A concrete type that forwards the zero-length call to the OS and reports whatever condition arises also conforms.
+== The Canonical Advance-Then-Check Loop
 
-This flexibility permits zero-length operations to serve as probes (fd validation, broken pipe detection) on implementations that support it, without the concept forbidding the resulting error.
-
-=== Why EOF Is an Error
-
-EOF is reported as an error code (cpp:cond::eof[cond::eof]) rather than as a success with `n == 0`, for two reasons:
-
-*xref:glossary.adoc#composed-operation[Composed operations] need EOF-as-error to report early termination.* The composed cpp:read[]`(stream, make_buffer(buf, 100))` promises to fill exactly 100 bytes. If the stream ends after 50, the operation did not fulfill its contract. Reporting `{success, 50}` would be misleading. Reporting `{eof, 50}` tells the caller both what happened (50 bytes landed in the buffer) and why the operation stopped (the stream ended).
-
-*EOF-as-error disambiguates the empty-buffer case from the end of a stream.* Without EOF-as-error, both `read_some(empty_buffer)` on a live stream and `read_some(non_empty_buffer)` on an exhausted stream could produce `{success, 0}`. The caller could not distinguish "I passed no buffer" from "the stream is done."
-
-=== The Canonical I/O Loop
-
-Every composed read algorithm that accumulates progress follows the same pattern:
+Composed read algorithms accumulate progress using the advance-then-check pattern:
 
 [source,cpp]
 ----
 include::example$snippets/9c_read_stream.cpp[tag=canonical_loop,indent=0]
 ----
 
-The advance-then-check ordering is the only correct pattern. It is required for any operation that can report partial progress alongside an error, and cpp:read[] returning `(eof, 47)` is the canonical example. If the check precedes the advance, the 47 bytes are silently dropped. On a clean completion the same code advances by the full amount.
+Because `read_some` (and composed cpp:read[]) can deliver partial bytes alongside an error such as `(eof, 47)`, advancing `total += n` before checking `if (ec)` ensures those bytes are never dropped. Both layers share the same `(ec, n)` shape and keep `n` a reliable indicator of completion.
 
-=== Implementer Freedom
+== Conforming Implementations
 
-When a stream produces some bytes and then observes a stopping condition before the buffer is full, it reports both at once: `(ec, k)` with `k \< buffer_size(buffers)`. There is no deferred state, no discarded data, and no internal replay buffer. A stream that decrypts or decompresses into the caller's buffer and then hits a terminal marker returns the bytes and the condition together.
+Concrete cpp:ReadStream[] implementations report whichever `(ec, n)` shape is natural to their transport:
 
-The one case that requires deferral is the exact-fill boundary, where the final bytes leave no free space.
-
-=== Consistency from Primitives Through Composed Operations
-
-`read_some` and the composed cpp:read[] report progress with the same shape: `(ec, n)`, where `n` counts the bytes transferred before the condition. The composed `read` returns `(eof, m)` with `m` short of the requested total when the stream ends early; the primitive `read_some` likewise returns `(ec, n)` with `n` short of the buffer size. The single refinement at the primitive level, that an exactly full buffer is reported as success, keeps `n` a reliable proxy for completion at every layer.
-
-=== Conforming Sources
-
-Concrete cpp:ReadStream[] implementations are free to report `n == 0` or `n > 0` on error, whichever is natural:
-
-- **TCP sockets**: `read_some` maps to a single `recv()` or `WSARecv()` call. POSIX and Windows enforce binary outcomes, so these naturally produce `(ec, 0)` on error.
-- **TLS streams**: `read_some` decrypts application data. If a fatal alert arrives after decrypting a partial record, the implementation may report `(ec, n)` with the bytes that were decrypted.
-- **HTTP content-length body**: delivers bytes up to the content-length limit. Once the limit is reached, the next `read_some` returns EOF.
-- **HTTP chunked body**: the unchunker delivers decoded data from chunks. The terminal `0\r\n\r\n` is parsed on a separate pass that returns EOF.
-- **Compression (inflate)**: the decompressor delivers output bytes. `Z_STREAM_END` may arrive alongside the final output, allowing `(eof, n)` with the last bytes.
-- **Memory source**: returns `min(requested, remaining)` bytes. May report `(eof, n)` on the final call when remaining is known, or `(eof, 0)` on a subsequent call.
-- **QUIC streams**: `read_some` returns data from received QUIC frames. Stream FIN may arrive with the last data, allowing `(eof, n)`.
-- **Buffered read streams**: `read_some` returns data from an internal buffer. EOF propagates from the underlying stream.
-- **Test xref:glossary.adoc#mock-stream[mock streams]**: `read_some` returns configurable data and error sequences for testing.
-
-No source is forced into an unnatural pattern.
-
-== Summary
-
-cpp:ReadStream[] provides `read_some` as the single partial-read primitive. This is deliberately minimal:
-
-- Algorithms that need to fill a buffer completely use the cpp:read[] composed algorithm.
-- Algorithms that need to process data as it arrives use `read_some` directly.
-
-The contract permits errors to accompany partial data, with one rule: a completely filled buffer is always reported as success, and any condition that coincides with it is deferred to the next call. This uses the `(error_code, size_t)` return type to its full potential, keeps a stream from deferring in the common partial case, and keeps `n` a reliable proxy for completion from `read_some` through composed operations. The canonical advance-then-check loop handles every case correctly with no additional call-site cost.
+* *TCP sockets* (`recv` / `WSARecv`): Binary OS outcomes naturally produce `(ec, 0)` on error.
+* *TLS and decompression streams*: May decrypt or inflate partial output before hitting an alert or `Z_STREAM_END`, returning `(ec, n)` with `n > 0` in one call.
+* *HTTP content-length or chunked bodies*: Deliver payload bytes up to the framing boundary, then report EOF on the next pass.
+* *Memory, QUIC, buffered, and xref:glossary.adoc#mock-stream[mock streams]*: Report `(eof, n)` on the final partial read or `(eof, 0)` on the following call.

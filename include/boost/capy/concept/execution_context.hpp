@@ -29,7 +29,7 @@ namespace capy {
 
     @par Syntactic Requirements
 
-    @li `X` must be publicly derived from `execution_context`.
+    @li `X` must be publicly derived from @ref execution_context.
     @li `X::executor_type` must be a type satisfying @ref Executor.
     @li `x.get_executor()` must return `X::executor_type` and be `noexcept`.
 
@@ -42,8 +42,8 @@ namespace capy {
     @li Executors referencing the context may be used only while the
         context exists.
     @li Destroying the context unwinds work submitted via associated
-        executors that has not started running, through @ref coro_chain
-        destruction.
+        executors that has not started running, through @ref work_item
+        destruction (which unwinds queued @ref coro_chain objects).
 
     @par Conforming Signatures
 
@@ -52,8 +52,9 @@ namespace capy {
 
     @par Example
 
-    `post` takes a `coro_chain&&`, which no closure converts to; ordinary
-    callers reach it indirectly through `run_async` or similar combinators:
+    `post` takes a `work_item&&`, which no closure converts to; ordinary
+    callers reach it indirectly through `run_async`, similar combinators,
+    or intrusive `work_node` operations:
 
     @par !example example_2
 

@@ -1,0 +1,129 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Tutorial 2: Chaining Tasks and Handling Errors
+
+In xref:2.tutorials/2a.first-task.adoc[Tutorial 1: Your First Task], you launched a single coroutine from `main`.
+Real asynchronous code is built from small tasks that `co_await` each other, pass values up the chain, and handle failures without burying the happy path in boilerplate.
+
+In this tutorial, you will build a small configuration loader that chains tasks together and uses both of Capy's error paths: expected errors returned as values and unexpected failures propagated as exceptions.
+
+== The Complete Program
+
+Here is the full runnable program.
+Read through it once to see the overall shape, then we will walk through each piece in detail:
+
+[source,cpp]
+----
+include::example$programs/tutorial_chaining_errors.cpp[tag=full]
+----
+
+Output:
+
+[role=output]
+----
+[port] port = 8080
+[empty] end of config; using default 80
+[empty] port = 80
+[missing] not configured
+[corrupt] exception: corrupt configuration store
+----
+
+== Chaining Child Tasks with `co_await`
+
+In `hello_task`, the root task returned `void`.
+More often, a helper coroutine computes a value and hands it back to its caller:
+
+[source,cpp]
+----
+include::example$programs/tutorial_chaining_errors.cpp[tag=child_task]
+----
+
+Calling `parse_port(raw)` returns a `capy::task<int>`.
+Inside another coroutine, `co_await parse_port(raw)` pauses the caller, transfers execution straight into `parse_port` on the same thread (symmetric transfer - no extra thread-pool post), and evaluates to the `int` passed to `co_return`.
+
+Notice that cpp:task[] is move-only.
+You can `co_await` a temporary directly as shown above, or move a named task with `co_await std::move(t)`.
+Once awaited or moved from, a task object is empty and must not be awaited a second time.
+
+== Expected Errors as Values: `results<T>`
+
+In asynchronous I/O and networking, many failures are ordinary parts of control flow: a peer closes a stream (end of file), a lookup finds no entry, or an operation is canceled.
+Throwing an exception for every end-of-file or missing entry would clutter normal logic with `try`/`catch` blocks and pay stack-unwinding overhead on routine paths.
+
+Capy separates those two worlds:
+
+* *Expected failures* are returned as values using cpp:results[capy::results<Ts...>].
+* *Unexpected failures* (such as a failed allocation or a violated invariant) still propagate as C++ exceptions.
+
+A `capy::results<Ts...>` is a `std::tuple<std::error_code, Ts...>`.
+The `std::error_code` always comes first, followed by zero or more payload values.
+Here is a coroutine that produces `capy::results<std::string>`:
+
+[source,cpp]
+----
+include::example$programs/tutorial_chaining_errors.cpp[tag=produce_results]
+----
+
+Look at the four branches:
+
+* For `"empty"`, `read_config` returns `capy::error::eof` alongside an empty string. Both `capy::error` and `std::errc` convert implicitly to `std::error_code`.
+* For `"missing"`, it returns `std::errc::no_such_file_or_directory`.
+* For `"corrupt"`, something genuinely broken happened, so it throws `std::runtime_error`.
+* For `"port"`, it returns a default-constructed (falsy) `std::error_code{}` and `"8080"`.
+
+== Unpacking `results<T>` and Checking Conditions
+
+When you `co_await` a task returning `results<T>`, unpack the tuple with structured bindings and test `ec` before using the payload:
+
+[source,cpp]
+----
+include::example$programs/tutorial_chaining_errors.cpp[tag=consume_results]
+----
+
+Two details matter here:
+
+First, `co_await` on any `results`-returning operation is marked `\[[nodiscard]]`, so the compiler catches it if you accidentally ignore the `std::error_code`.
+(Inside a loop where you want to reuse existing variables instead of declaring new ones every iteration, use `std::tie(ec, raw) = co_await ...;`.)
+
+Second, compare `ec` against `capy::cond::eof`, *not* `capy::error::eof`.
+Why?
+cpp:cond[] is a portable `std::error_condition` enum.
+Comparing against `capy::cond::eof`, `capy::cond::canceled`, or `capy::cond::timeout` matches Capy's own error codes as well as equivalent platform or third-party codes (for example, `ECANCELED` matches `capy::cond::canceled`).
+Use cpp:error[] values when *producing* an error, and compare received `std::error_code` values against cpp:cond[] or `std::errc` (the one exception is `capy::error::test_failure`, which has no `cond` equivalent).
+
+In `load_port`, seeing `capy::cond::eof` lets the function recover cleanly with a default port of `80`.
+Any other error code is forwarded up to `load_port`'s caller via `co_return {ec, 0};`, and on success `load_port` awaits `parse_port(raw)` and returns `{std::error_code{}, port}`.
+
+== Expected Errors vs. Exceptions Across `co_await`
+
+Finally, look at how `inspect_configs` handles both channels together:
+
+[source,cpp]
+----
+include::example$programs/tutorial_chaining_errors.cpp[tag=handle_both]
+----
+
+Routine outcomes (`"port"`, `"empty"`, and `"missing"`) are handled with ordinary `if`/`else` checks on `ec`, including comparing `ec == std::errc::no_such_file_or_directory`.
+When `"corrupt"` throws `std::runtime_error` inside `read_config`, `load_port` never catches it - `task`'s promise captures the exception and rethrows it when `inspect_configs` evaluates `co_await load_port(key)`.
+Inside a coroutine chain, `try`/`catch` works across `co_await` just like synchronous {cpp}.
+
+Remember the boundary at the top of the chain: if an unhandled exception escapes the root task passed to `run_async`, there is no `co_await` caller left to catch it.
+Either catch unexpected exceptions inside your root coroutine as shown here, or pass an exception handler `(std::exception_ptr ep)` to `run_async` - otherwise `std::terminate()` is called.
+
+== Try It Yourself
+
+1. Add a `"bad_number"` key to `read_config` that returns `{std::error_code{}, "abc"}`. Run the program and observe what happens when `std::stoi` throws `std::invalid_argument` inside `parse_port`: it propagates straight through `load_port` and lands in `inspect_configs`'s `catch` block.
+2. Add an exception handler as a third argument to `capy::run_async` in `main`, remove the `try`/`catch` from `inspect_configs`, and see how unhandled exceptions reach the launcher instead.
+
+== Next
+
+Every `co_await` in this tutorial ran one child task at a time from start to finish.
+Real services often need to run tasks side by side, race a task against a timeout, or stop work early when a caller disconnects.
+Continue to xref:2.tutorials/2c.concurrency-and-cancellation.adoc[Tutorial 3: Concurrency and Cancellation].

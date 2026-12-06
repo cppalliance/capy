@@ -33,9 +33,16 @@ constexpr struct
 {
     /** Return the first mutable buffer, or an empty buffer.
 
+        Does not skip empty buffers in `bs`: if the first element has
+        zero size, that element is returned. The returned buffer does
+        not own the underlying memory, which must outlive it.
+
         @param bs The buffer sequence to inspect.
 
-        @return The first buffer in `bs`, or an empty buffer if none.
+        @return The first buffer in `bs`, or a default-constructed empty
+        buffer if `bs` contains no elements.
+
+        @see @ref buffers_empty, @ref buffer_sequence_begin
     */
     template<MutableBufferSequence MB>
     constexpr mutable_buffer
@@ -50,9 +57,16 @@ constexpr struct
 
     /** Return the first const buffer, or an empty buffer.
 
+        Does not skip empty buffers in `bs`: if the first element has
+        zero size, that element is returned. The returned buffer does
+        not own the underlying memory, which must outlive it.
+
         @param bs The buffer sequence to inspect.
 
-        @return The first buffer in `bs`, or an empty buffer if none.
+        @return The first buffer in `bs`, or a default-constructed empty
+        buffer if `bs` contains no elements.
+
+        @see @ref buffers_empty, @ref buffer_sequence_begin
     */
     template<ConstBufferSequence CB>
     constexpr const_buffer

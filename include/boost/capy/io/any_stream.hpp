@@ -46,9 +46,10 @@ namespace capy {
     empties that base only; the wrapper is then unusable.
 
     @par Thread Safety
-    Not thread-safe. Concurrent operations of the same type
-    (two reads or two writes) are undefined behavior. One read
-    and one write may be in flight simultaneously.
+    Not thread-safe for concurrent operations of the same kind
+    (two concurrent reads or two concurrent writes are undefined
+    behavior). One read and one write may be in flight simultaneously,
+    provided the underlying stream supports concurrent read and write.
 
     @par Example
     @par !example example
@@ -199,7 +200,7 @@ public:
         @throws Any exception thrown by moving `s`.
 
         @param s The stream to take ownership of. Must satisfy both
-            ReadStream and WriteStream concepts.
+            @ref ReadStream and @ref WriteStream.
     */
     template<class S>
         requires ReadStream<S> && WriteStream<S> &&
@@ -237,7 +238,7 @@ public:
         @throws std::bad_alloc If allocating the awaitable storage fails.
 
         @param s Pointer to the stream to wrap. Must satisfy both
-            ReadStream and WriteStream concepts.
+            @ref ReadStream and @ref WriteStream.
     */
     template<class S>
         requires ReadStream<S> && WriteStream<S>

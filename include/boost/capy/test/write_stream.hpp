@@ -80,7 +80,8 @@ public:
         @param f The fuse used to inject errors during writes.
 
         @param max_write_size Maximum bytes transferred per write.
-        Use to simulate chunked network delivery.
+        A value of 0 is treated as 1. Use to simulate chunked
+        network delivery.
     */
     explicit write_stream(
         fuse f = {},
@@ -104,7 +105,8 @@ public:
 
         Stores the expected data and immediately tries to match
         against any data already written. Matched data is consumed
-        from both buffers.
+        from both buffers. On mismatch against already-written
+        data, clears the expectation and returns `error::test_failure`.
 
         @param sv The expected data.
 
@@ -165,7 +167,7 @@ public:
 
         @param buffers The const buffer sequence containing data to write.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable that completes with `(error_code, std::size_t)`.
 
         @see @ref fuse
     */

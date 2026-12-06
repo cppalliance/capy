@@ -8,7 +8,6 @@
 //
 
 = Glossary
-:page-mode: reference
 
 This glossary defines terms used throughout the Capy documentation.
 
@@ -19,14 +18,14 @@ To give up a suspended coroutine that its holder cannot resume, for example
 when the execution context or strand holding it is destroyed. Destroying or
 resetting the coroutine's cpp:coro_chain[] unwinds its segment from its owner
 without any frame delivering a result. See cpp:coro_chain[] and
-xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
+xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation].
 
 [[affinity]]Affinity::
 The binding of a coroutine to a specific executor. A coroutine with affinity
 to executor `ex` is resumed through `ex`. A task
 inherits its caller's executor unless it is started with a cpp:run[] overload
 that takes an executor.
-See xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts].
+See xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors].
 
 [[any-executor]]`any_executor`::
 A type-erased owning wrapper for executors. See cpp:any_executor[] and
@@ -52,19 +51,19 @@ A non-owning handle to a contiguous region of memory: a pointer and a size.
 Copying a buffer copies the handle, not the bytes. The bytes must stay valid
 until every operation using the buffer completes. See cpp:mutable_buffer[]
 (writable), cpp:const_buffer[] (read-only), and
-xref:5.buffers/5a.contiguous-buffers.adoc#_lifetime_management[Lifetime Management].
+xref:3.guide/3e.buffers-and-streams.adoc#_the_storage_lifetime_contract[The Storage Lifetime Contract].
 
 [[buffer-sequence]]Buffer Sequence::
 A collection of buffers that can be iterated. Enables scatter/gather I/O
 with a single operation. Like a buffer, it does not own the bytes it
-describes. See xref:5.buffers/5.intro.adoc[Buffer Sequences].
+describes. See xref:3.guide/3e.buffers-and-streams.adoc[Buffers and Streams].
 
 == C
 
 [[cancellation]]Cancellation::
 Asking an in-progress asynchronous operation to stop early through a stop
 token. Operations complete with an error code that compares equal to
-cpp:cond::canceled[cond::canceled]. See xref:4.coroutines/4f.cancellation.adoc[Stop Tokens and Cancellation].
+cpp:cond::canceled[cond::canceled]. See xref:3.guide/3c.lifetimes-and-cancellation.adoc#_cooperative_cancellation[Cooperative Cancellation].
 
 [[chain]]Chain::
 The coroutines linked by `co_await`, from the started task down to the one
@@ -84,7 +83,7 @@ cpp:read[] repeatedly calls `read_some()` until the buffer is full.
 The concept for awaitables whose `await_suspend` takes the execution
 environment as a second argument. Every awaitable a cpp:task[] awaits must
 satisfy it. See cpp:ContextAwaitable[] and
-xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
+xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol and Custom Awaitables].
 
 [[continuation]]Continuation::
 The code that runs after an asynchronous operation completes. In Capy it is
@@ -94,7 +93,7 @@ handle that executors can queue without allocating.
 [[coroutine]]Coroutine::
 A function that can suspend and resume execution. Uses the `co_await`,
 `co_yield`, or `co_return` keywords.
-See xref:2.cpp20-coroutines/2.intro.adoc[Introduction To {cpp}20 Coroutines].
+See xref:1.foundations/1b.coroutines.adoc[What Is a {cpp}20 Coroutine?].
 
 [[coroutine-frame]]Coroutine Frame::
 The memory holding a coroutine's local variables, parameters, and promise
@@ -130,7 +129,7 @@ See cpp:cond[].
 
 [[event]]Event::
 A primitive that suspends any number of coroutines until it is set, then
-resumes all of them. See cpp:async_event[] and xref:4.coroutines/4l.synchronization.adoc[Synchronization Primitives].
+resumes all of them. See cpp:async_event[] and xref:3.guide/3d.synchronization-and-composition.adoc[Synchronization and Composition].
 
 [[execution-context]]Execution Context::
 An object that owns the resources work runs on, such as threads, and the
@@ -150,7 +149,7 @@ to store the executor they resume on. See cpp:executor_ref[].
 [[frame-allocator]]Frame Allocator::
 The memory resource used to allocate coroutine frames. It travels with the
 environment and is installed in a thread-local slot while a coroutine runs.
-See xref:4.coroutines/4h.allocators.adoc[Frame Allocators].
+See xref:4.extending/4b.executors-and-allocators.adoc#_frame_allocators_and_frame_alloc_mixin[Frame Allocators].
 
 [[fuse]]Fuse::
 A test utility that injects errors at controlled points and reruns the test
@@ -183,7 +182,7 @@ lazy.
 A test double that satisfies the stream concepts and lets a test control the
 data and errors each read or write sees. See cpp:test::stream[],
 cpp:test::read_stream[], cpp:test::write_stream[], and
-xref:7.testing/7b.mock-streams.adoc[Mock Streams].
+xref:3.guide/3f.testing.adoc#_mock_streams_read_stream_write_stream_and_stream[Mock Streams].
 
 [[move-only]]Move-Only::
 A type that can be moved but not copied. Tasks and type-erased streams are
@@ -191,7 +190,7 @@ move-only.
 
 [[mutex]]Mutex::
 A primitive that lets one coroutine at a time hold a lock, suspending the
-others instead of blocking their threads. See cpp:async_mutex[] and xref:4.coroutines/4l.synchronization.adoc[Synchronization Primitives].
+others instead of blocking their threads. See cpp:async_mutex[] and xref:3.guide/3d.synchronization-and-composition.adoc[Synchronization and Composition].
 
 == O
 
@@ -221,7 +220,7 @@ The value a coroutine produces when it completes.
 [[results]]`results`::
 The result type for Capy operations: a `std::tuple` of an error code
 followed by optional payload values. Supports structured bindings. See
-cpp:results[] and xref:4.coroutines/4k.results.adoc[The results Type].
+cpp:results[] and xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results].
 
 [[resume]]Resume::
 Continuing execution of a suspended coroutine.
@@ -233,7 +232,7 @@ its own executor after the task finishes. See cpp:run[].
 
 [[run-async]]`run_async`::
 Starting a task from outside a coroutine, such as from `main`. See
-cpp:run_async[] and xref:4.coroutines/4c.launching.adoc[Starting Coroutines].
+cpp:run_async[] and xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors].
 
 == S
 
@@ -255,11 +254,11 @@ A run of coroutines started together. One segment is the task
 cpp:run_async[] starts and everything it awaits. A task cpp:run[] starts on
 another executor forms its own segment, as does each branch of cpp:when_all[]
 or cpp:when_any[].
-See xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
+See xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation].
 
 [[sender]]Sender::
 A P2300 `std::execution` object describing asynchronous work, connected to a
-receiver to run it. See xref:8.examples/8o.sender-bridge.adoc[Bridging a P2300 Sender].
+receiver to run it. See xref:4.extending/4e.p2300-senders.adoc[P2300 std::execution Senders].
 
 [[service]]Service::
 A polymorphic component owned by an execution context. Provides shared
@@ -275,12 +274,12 @@ A mechanism for requesting cancellation. See `std::stop_token`.
 An executor adaptor that ensures coroutines dispatched through it never run
 concurrently, even on a multi-threaded execution context. Eliminates data
 races without mutexes. See cpp:strand[] and
-xref:8.examples/8k.strand-serialization.adoc[Strand Serialization].
+xref:3.guide/3b.launching-and-executors.adoc#_serializing_shared_state_with_strand[Serializing Shared State with strand].
 
 [[stream]]Stream::
 A sequence of bytes that can be read or written incrementally. See the
 cpp:ReadStream[], cpp:WriteStream[], and cpp:Stream[] concepts and
-xref:6.streams/6.intro.adoc[Streams].
+xref:3.guide/3e.buffers-and-streams.adoc#_streams_partial_io_and_composed_algorithms[Streams].
 
 [[structured-bindings]]Structured Bindings::
 {cpp}17 feature for unpacking tuple-like types: `auto [a, b] = expr;`
@@ -301,7 +300,7 @@ code that has no execution context of its own.
 
 [[task]]Task::
 A lazy coroutine that produces a result. See cpp:task[] and
-xref:4.coroutines/4b.tasks.adoc[The task Type].
+xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results].
 
 [[thread-pool]]Thread Pool::
 An execution context that runs work on a fixed number of threads. See
@@ -314,7 +313,7 @@ The ability to use an object safely from multiple threads.
 Describes a type that hides its concrete type behind a fixed interface, so
 code that uses it need not be a template. See cpp:any_stream[],
 cpp:any_read_stream[], cpp:any_write_stream[], and
-xref:6.streams/6b.wrappers.adoc[Type-Erased Wrappers].
+xref:3.guide/3e.buffers-and-streams.adoc#_type_erased_stream_wrappers[Type-Erased Stream Wrappers].
 
 == W
 
@@ -323,13 +322,13 @@ A single-slot primitive that suspends one coroutine until a wakeup arrives
 from any thread. A wakeup that arrives before the coroutine waits is kept for
 its next wait. Used to connect external events, such as timers, to
 coroutines.
-See cpp:async_waker[] and xref:4.coroutines/4l.synchronization.adoc[Synchronization Primitives].
+See cpp:async_waker[] and xref:3.guide/3d.synchronization-and-composition.adoc[Synchronization and Composition].
 
 [[when-all]]`when_all`::
 Awaiting several awaitables whose result is a cpp:results[] concurrently, and
 completing when all of them have finished. The first failure requests stop on
 the other awaitables. See cpp:when_all[] and
-xref:4.coroutines/4g.composition.adoc[Concurrent Composition].
+xref:3.guide/3d.synchronization-and-composition.adoc#_concurrent_composition[Concurrent Composition].
 
 [[when-any]]`when_any`::
 Awaiting several awaitables whose result is a cpp:results[] concurrently, and
@@ -337,7 +336,7 @@ completing with the first one that succeeds. Stop is requested for the others,
 and all of them finish before it returns. A failing awaitable does not stop the
 others. If every awaitable fails, it
 completes with one of the failures. See cpp:when_any[] and
-xref:4.coroutines/4g.composition.adoc[Concurrent Composition].
+xref:3.guide/3d.synchronization-and-composition.adoc#_concurrent_composition[Concurrent Composition].
 
 [[work]]Work::
 Pending operations that keep an execution context running.
