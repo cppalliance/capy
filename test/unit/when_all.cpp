@@ -1756,8 +1756,144 @@ struct when_all_results_test
     }
 
     void
+    testRvalueRangeFactoryAndTuplePayload()
+    {
+        auto make_batch = []() -> task<results<std::vector<std::size_t>>>
+        {
+            std::vector<task<results<std::size_t>>> v;
+            v.push_back([]() -> task<results<std::size_t>> { co_return {std::error_code{}, 10u}; }());
+            v.push_back([]() -> task<results<std::size_t>> { co_return {std::error_code{}, 20u}; }());
+            return when_all(std::move(v));
+        };
+
+        int n = 0;
+        test_executor ex(n);
+        bool done = false;
+        run_async(ex, [&](results<std::vector<std::size_t>> r) {
+            auto [ec, vals] = std::move(r);
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(vals.size(), 2u);
+            BOOST_TEST_EQ(vals[0], 10u);
+            BOOST_TEST_EQ(vals[1], 20u);
+            done = true;
+        })(make_batch());
+        BOOST_TEST(done);
+
+        // Range of task<results<std::tuple<>>> must NOT route to void overload
+        std::vector<task<results<std::tuple<>>>> tv;
+        tv.push_back([]() -> task<results<std::tuple<>>> { co_return {std::error_code{}, std::tuple<>{}}; }());
+        tv.push_back([]() -> task<results<std::tuple<>>> { co_return {std::error_code{}, std::tuple<>{}}; }());
+        auto tt = when_all(std::move(tv));
+        static_assert(std::is_same_v<
+            decltype(tt),
+            task<results<std::vector<std::tuple<>>>>>);
+        bool tdone = false;
+        run_async(ex, [&](results<std::vector<std::tuple<>>> r) {
+            auto [ec, vals] = std::move(r);
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(vals.size(), 2u);
+            tdone = true;
+        })(std::move(tt));
+        BOOST_TEST(tdone);
+
+        // Move-constructible non-assignable payload in variadic when_all
+        struct non_assignable
+        {
+            int const id;
+            explicit non_assignable(int i) noexcept : id(i) {}
+            non_assignable(non_assignable&&) = default;
+            non_assignable& operator=(non_assignable&&) = delete;
+        };
+        bool ndone = false;
+        run_async(ex, [&](results<non_assignable, int> r) {
+            auto [ec, a, b] = std::move(r);
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(a.id, 7);
+            BOOST_TEST_EQ(b, 8);
+            ndone = true;
+        })(when_all(
+            []() -> task<results<non_assignable>> { co_return results<non_assignable>{std::error_code{}, non_assignable{7}}; }(),
+            []() -> task<results<int>> { co_return results<int>{std::error_code{}, 8}; }()));
+        BOOST_TEST(ndone);
+
+        // Const lvalue forward view (std::span<A const>)
+        struct imm_aw
+        {
+            std::size_t v;
+            bool await_ready() const noexcept { return true; }
+            void await_suspend(std::coroutine_handle<>, await_context const*) noexcept {}
+            results<std::size_t> await_resume() noexcept { return {std::error_code{}, v}; }
+        };
+        imm_aw arr[2] = {{3}, {4}};
+        std::span<imm_aw const> sp(arr, 2);
+        bool sdone = false;
+        run_async(ex, [&](results<std::vector<std::size_t>> r) {
+            auto [ec, vals] = std::move(r);
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(vals.size(), 2u);
+            BOOST_TEST_EQ(vals[0], 3u);
+            BOOST_TEST_EQ(vals[1], 4u);
+            sdone = true;
+        })(when_all(sp));
+        BOOST_TEST(sdone);
+    }
+
+    void
+    testThrowingLvalueForwardView()
+    {
+        std::vector<task<results<std::size_t>>> backing;
+        backing.push_back([]() -> task<results<std::size_t>> { co_return {std::error_code{}, 1u}; }());
+        backing.push_back([]() -> task<results<std::size_t>> { co_return {std::error_code{}, 2u}; }());
+        int idx = 0;
+        auto view = backing | std::views::transform(
+            [&](task<results<std::size_t>>& t) -> task<results<std::size_t>>& {
+                if(idx++ == 1)
+                    throw test_exception("forward view threw");
+                return t;
+            });
+
+        int n = 0;
+        test_executor ex(n);
+        bool caught = false;
+        run_async(ex,
+            [](results<std::vector<std::size_t>>) {},
+            [&](std::exception_ptr ep) {
+                try { std::rethrow_exception(ep); }
+                catch(test_exception const&) { caught = true; }
+            })(when_all(view));
+        BOOST_TEST(caught);
+    }
+
+    void
+    testThreadPoolConcurrentWhenAll()
+    {
+        thread_pool pool(4);
+        auto ex = pool.get_executor();
+        for(int iter = 0; iter < 50; ++iter)
+        {
+            std::latch done(1);
+            bool ok = false;
+            std::vector<task<results<std::size_t>>> tasks;
+            for(std::size_t i = 0; i < 8; ++i)
+                tasks.push_back([](std::size_t v) -> task<results<std::size_t>> {
+                    co_return {std::error_code{}, v};
+                }(i));
+            run_async(ex, [&](results<std::vector<std::size_t>> r) {
+                auto [ec, vals] = std::move(r);
+                ok = !ec && vals.size() == 8 && vals[0] == 0 && vals[7] == 7;
+                done.count_down();
+            })(when_all(std::move(tasks)));
+            done.wait();
+            BOOST_TEST(ok);
+        }
+    }
+
+    void
     run()
     {
+        testRvalueRangeFactoryAndTuplePayload();
+        testThrowingLvalueForwardView();
+        testThreadPoolConcurrentWhenAll();
         testAllSucceed();
         testSingleTaskSuccess();
         testOneErrorCancelsSiblings();

@@ -12,9 +12,9 @@
 #define BOOST_CAPY_WHEN_ALL_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/detail/results_combinators.hpp>
 #include <boost/capy/coro_chain.hpp>
-#include <boost/capy/concept/executor.hpp>
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <coroutine>
 #include <boost/capy/detail/owned_range.hpp>
@@ -23,14 +23,14 @@
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/task.hpp>
 
-#include <array>
 #include <atomic>
+#include <cstddef>
 #include <exception>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <stop_token>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -66,9 +66,9 @@ struct result_holder
 {
     std::optional<T> value_;
 
-    void set(T v)
+    void set(T&& v)
     {
-        value_ = std::move(v);
+        value_.emplace(std::move(v));
     }
 
     T get() &&
@@ -94,13 +94,15 @@ struct when_all_core
     std::atomic<bool> has_exception_{false};
     std::exception_ptr first_exception_;
 
+    // Member-order invariant: stop_source_ must precede parent_stop_callback_
+    // so ~stop_callback() joins any in-flight callback before stop_source_ is destroyed.
     std::stop_source stop_source_;
 
     // Bridges parent's stop token to our stop_source
     struct stop_callback_fn
     {
         std::stop_source* source_;
-        void operator()() const
+        void operator()() const noexcept
         {
             // Stopping can lose the last branch and destroy the join,
             // with its source, before the request returns; the copy
@@ -183,7 +185,7 @@ struct when_all_state
 
     @tparam T The payload type extracted from `results`.
 */
-template<typename T>
+template<typename T, bool IsVoid = false>
 struct when_all_homogeneous_state
 {
     when_all_core core_;
@@ -198,24 +200,30 @@ struct when_all_homogeneous_state
     {
     }
 
-    void set_result(std::size_t index, T value)
+    void set_result(std::size_t index, T&& value)
     {
         results_[index].emplace(std::move(value));
     }
 
     /** Record the first error (subsequent errors are discarded). */
-    void record_error(std::error_code ec)
+    bool record_error(std::error_code ec) noexcept
     {
+        if(has_error_.load(std::memory_order_relaxed))
+            return false;
         bool expected = false;
         if(has_error_.compare_exchange_strong(
             expected, true, std::memory_order_relaxed))
+        {
             first_error_ = ec;
+            return true;
+        }
+        return false;
     }
 };
 
 /** Specialization for void `results` children (no payload storage). */
-template<>
-struct when_all_homogeneous_state<std::tuple<>>
+template<typename T>
+struct when_all_homogeneous_state<T, true>
 {
     when_all_core core_;
 
@@ -228,12 +236,18 @@ struct when_all_homogeneous_state<std::tuple<>>
     }
 
     /** Record the first error (subsequent errors are discarded). */
-    void record_error(std::error_code ec)
+    bool record_error(std::error_code ec) noexcept
     {
+        if(has_error_.load(std::memory_order_relaxed))
+            return false;
         bool expected = false;
         if(has_error_.compare_exchange_strong(
             expected, true, std::memory_order_relaxed))
+        {
             first_error_ = ec;
+            return true;
+        }
+        return false;
     }
 };
 
@@ -252,7 +266,6 @@ struct when_all_runner
         : detail::process_frame_mixin
     {
         StateType* state_ = nullptr;
-        std::size_t index_ = 0;
         await_context env_;
         // Owns the branch's segment.
         chain_state chain_;
@@ -346,35 +359,18 @@ struct when_all_runner
 #ifndef NDEBUG
                 BOOST_CAPY_ASSERT(!p_->env_.is_parked());
 #endif
-                using R = decltype(a_.await_resume());
-                bool const unwinding = p_->chain_.abandoned();
-                if constexpr (std::is_void_v<R>)
-                {
-                    if(unwinding)
-                        return false;
-                    a_.await_resume();
-                    return true;
-                }
-                else if constexpr (std::is_reference_v<R>)
-                {
-                    using Ref = std::reference_wrapper<std::remove_reference_t<R>>;
-                    if(unwinding)
-                        return std::optional<Ref>();
-                    return std::optional<Ref>(a_.await_resume());
-                }
-                else
-                {
-                    if(unwinding)
-                        return std::optional<R>();
-                    return std::optional<R>(a_.await_resume());
-                }
+                using R = std::remove_cvref_t<decltype(a_.await_resume())>;
+                if(p_->chain_.abandoned())
+                    return std::optional<R>();
+                set_current_frame_allocator(p_->env_.frame_allocator);
+                return std::optional<R>(a_.await_resume());
             }
 
             template<class Promise>
             auto await_suspend(std::coroutine_handle<Promise> h)
             {
                 using R = decltype(a_.await_suspend(h, &p_->env_));
-                if constexpr (std::is_same_v<R, std::coroutine_handle<>>)
+                if constexpr (!std::is_void_v<R> && !std::is_same_v<R, bool>)
                     return detail::symmetric_transfer(a_.await_suspend(h, &p_->env_));
                 else
                     return a_.await_suspend(h, &p_->env_);
@@ -391,7 +387,7 @@ struct when_all_runner
             }
             else
             {
-                static_assert(sizeof(A) == 0, "requires ContextAwaitable");
+                static_assert(ContextAwaitable<A>, "requires ContextAwaitable");
             }
         }
     };
@@ -401,6 +397,12 @@ struct when_all_runner
     explicit when_all_runner(std::coroutine_handle<promise_type> h) noexcept
         : h_(h)
     {
+    }
+
+    ~when_all_runner()
+    {
+        if(h_)
+            h_.destroy();
     }
 
     // Enable move for all clang versions - some versions need it
@@ -439,14 +441,12 @@ make_when_all_homogeneous_runner(Awaitable* inner, StateType* state, std::size_t
 
     if(std::get<0>(result))
     {
-        state->record_error(std::get<0>(result));
-        state->core_.stop_source_.request_stop();
+        if(state->record_error(std::get<0>(result)))
+            state->core_.stop_source_.request_stop();
     }
     else
     {
-        using PayloadT = results_payload_t<
-            awaitable_result_t<Awaitable>>;
-        if constexpr (!std::is_same_v<PayloadT, std::tuple<>>)
+        if constexpr (!is_void_results_v<awaitable_result_t<Awaitable>>)
         {
             state->set_result(index,
                 extract_results_payload(std::move(result)));
@@ -476,27 +476,25 @@ make_when_all_results_runner(Awaitable* inner, when_all_state<Ts...>* state)
     }
 }
 
-/** Launcher that uses `results`-aware runners. */
-template<ContextAwaitable... Awaitables>
-class when_all_results_launcher
+/** Posts pre-created runners concurrently on the caller's executor. */
+template<typename StateType>
+class when_all_post_launcher
 {
-    using state_type = when_all_state<awaitable_result_t<Awaitables>...>;
-
-    std::tuple<Awaitables...>* awaitables_;
-    state_type* state_;
+    chain_queue* pending_;
+    StateType* state_;
 
 public:
-    when_all_results_launcher(
-        std::tuple<Awaitables...>* awaitables,
-        state_type* state)
-        : awaitables_(awaitables)
+    when_all_post_launcher(
+        chain_queue* pending,
+        StateType* state) noexcept
+        : pending_(pending)
         , state_(state)
     {
     }
 
     bool await_ready() const noexcept
     {
-        return sizeof...(Awaitables) == 0;
+        return false;
     }
 
     std::coroutine_handle<> await_suspend(
@@ -510,46 +508,55 @@ public:
             state_->core_.parent_stop_callback_.emplace(
                 caller_env->stop_token,
                 when_all_core::stop_callback_fn{&state_->core_.stop_source_});
-
-            if(caller_env->stop_token.stop_requested())
-                state_->core_.stop_source_.request_stop();
         }
 
         auto token = state_->core_.stop_source_.get_token();
-        launch_all(std::index_sequence_for<Awaitables...>{},
-            caller_env->executor, token);
+        auto ex = caller_env->executor;
+        auto* alloc = caller_env->frame_allocator;
+        auto* st = state_;
+        chain_queue q = std::move(*pending_);
+
+        using promise_t = typename when_all_runner<StateType>::promise_type;
+        while(auto c = q.pop())
+        {
+            auto h = std::coroutine_handle<promise_t>::from_address(
+                c.handle().address());
+            auto& rp = h.promise();
+            rp.state_ = st;
+            rp.env_ = await_context{ex, token, alloc, &rp.chain_};
+            rp.chain_.bind_root(h, alloc);
+            ex.post(std::move(c));
+        }
 
         return std::noop_coroutine();
     }
 
     void await_resume() const noexcept {}
-
-private:
-    template<std::size_t... Is>
-    void launch_all(std::index_sequence<Is...>,
-        executor_ref ex, std::stop_token token)
-    {
-        (..., launch_one<Is>(ex, token));
-    }
-
-    template<std::size_t I>
-    void launch_one(executor_ref caller_ex, std::stop_token token)
-    {
-        auto runner = make_when_all_results_runner<I>(
-            &std::get<I>(*awaitables_), state_);
-
-        auto h = runner.release();
-        auto& rp = h.promise();
-        rp.state_ = state_;
-        rp.env_ = await_context{caller_ex, token,
-            state_->core_.caller_env_->frame_allocator,
-            &rp.chain_};
-        rp.chain_.bind_root(h, rp.env_.frame_allocator);
-        rp.chain_.arm_root();
-
-        state_->core_.caller_env_->executor.post(coro_chain::from_address(&rp.chain_));
-    }
 };
+
+template<typename StateType>
+void enqueue_when_all_runner(
+    chain_queue& pending,
+    when_all_runner<StateType>&& runner) noexcept
+{
+    auto h = runner.release();
+    auto& rp = h.promise();
+    rp.chain_.bind_root(h, nullptr);
+    rp.chain_.arm_root();
+    pending.push(coro_chain::from_address(&rp.chain_));
+}
+
+template<typename StateType, typename Tuple, std::size_t... Is>
+void enqueue_variadic_when_all_runners(
+    chain_queue& pending,
+    Tuple& awaitables,
+    StateType* state,
+    std::index_sequence<Is...>)
+{
+    (..., enqueue_when_all_runner(
+        pending,
+        make_when_all_results_runner<Is>(&std::get<Is>(awaitables), state)));
+}
 
 /** Helper to extract a single result from state.
     This is a separate function to work around a GCC-11 ICE that occurs
@@ -575,85 +582,83 @@ auto extract_results(when_all_state<Ts...>& state)
     }(std::index_sequence_for<Ts...>{});
 }
 
-/** Starts all homogeneous runners concurrently.
-
-    Two-phase approach: create all runners first, then post all.
-    This avoids lifetime issues if a task completes synchronously.
-*/
-template<typename Range>
-class when_all_homogeneous_launcher
+template<typename RangeParam>
+auto when_all_range_impl(RangeParam awaitables)
+    -> task<results<std::vector<
+        results_payload_t<
+            awaitable_result_t<std::ranges::range_value_t<RangeParam>>>>>>
 {
-    using Awaitable = std::ranges::range_value_t<Range>;
+    using Awaitable = std::ranges::range_value_t<RangeParam>;
     using PayloadT = results_payload_t<awaitable_result_t<Awaitable>>;
+    using OwnedRange = owned_range_t<RangeParam>;
 
-    Range* range_;
-    when_all_homogeneous_state<PayloadT>* state_;
+    auto const raw_count = std::ranges::size(awaitables);
+    if(raw_count == 0)
+        throw std::invalid_argument("when_all requires at least one awaitable");
+    auto const count = static_cast<std::size_t>(raw_count);
 
-public:
-    when_all_homogeneous_launcher(
-        Range* range,
-        when_all_homogeneous_state<PayloadT>* state)
-        : range_(range)
-        , state_(state)
+    OwnedRange owned_awaitables = own_range(std::forward<RangeParam>(awaitables));
+
+    when_all_homogeneous_state<PayloadT, false> state(count);
+    chain_queue pending;
+    std::size_t index = 0;
+    for(auto&& a : owned_awaitables)
     {
+        enqueue_when_all_runner(
+            pending,
+            make_when_all_homogeneous_runner(&a, &state, index));
+        ++index;
     }
 
-    bool await_ready() const noexcept
+    co_await when_all_post_launcher(&pending, &state);
+
+    if(state.core_.first_exception_)
+        std::rethrow_exception(state.core_.first_exception_);
+
+    if(state.has_error_.load(std::memory_order_relaxed))
+        co_return results<std::vector<PayloadT>>{state.first_error_, {}};
+
+    std::vector<PayloadT> values;
+    values.reserve(count);
+    for(auto& opt : state.results_)
+        values.push_back(std::move(*opt));
+
+    co_return results<std::vector<PayloadT>>{std::error_code(), std::move(values)};
+}
+
+template<typename RangeParam>
+auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
+{
+    using OwnedRange = owned_range_t<RangeParam>;
+
+    auto const raw_count = std::ranges::size(awaitables);
+    if(raw_count == 0)
+        throw std::invalid_argument("when_all requires at least one awaitable");
+    auto const count = static_cast<std::size_t>(raw_count);
+
+    OwnedRange owned_awaitables = own_range(std::forward<RangeParam>(awaitables));
+
+    when_all_homogeneous_state<std::tuple<>, true> state(count);
+    chain_queue pending;
+    std::size_t index = 0;
+    for(auto&& a : owned_awaitables)
     {
-        return std::ranges::empty(*range_);
+        enqueue_when_all_runner(
+            pending,
+            make_when_all_homogeneous_runner(&a, &state, index));
+        ++index;
     }
 
-    std::coroutine_handle<> await_suspend(std::coroutine_handle<> continuation, await_context const* caller_env)
-    {
-        state_->core_.parent_ = caller_env->park(continuation);
-        state_->core_.caller_env_ = caller_env;
+    co_await when_all_post_launcher(&pending, &state);
 
-        if(caller_env->stop_token.stop_possible())
-        {
-            state_->core_.parent_stop_callback_.emplace(
-                caller_env->stop_token,
-                when_all_core::stop_callback_fn{&state_->core_.stop_source_});
+    if(state.core_.first_exception_)
+        std::rethrow_exception(state.core_.first_exception_);
 
-            if(caller_env->stop_token.stop_requested())
-                state_->core_.stop_source_.request_stop();
-        }
+    if(state.has_error_.load(std::memory_order_relaxed))
+        co_return results<>{state.first_error_};
 
-        auto token = state_->core_.stop_source_.get_token();
-
-        // Phase 1: Create all runners without dispatching.
-        chain_queue pending;
-        std::size_t index = 0;
-        for(auto&& a : *range_)
-        {
-            auto runner = make_when_all_homogeneous_runner(
-                &a, state_, index);
-
-            auto h = runner.release();
-            auto& rp = h.promise();
-            rp.state_ = state_;
-            rp.index_ = index;
-            rp.env_ = await_context{caller_env->executor, token,
-                caller_env->frame_allocator, &rp.chain_};
-            rp.chain_.bind_root(h, rp.env_.frame_allocator);
-            rp.chain_.arm_root();
-
-            pending.push(coro_chain::from_address(&rp.chain_));
-            ++index;
-        }
-
-        // Phase 2: Post all runners. Any may complete synchronously.
-        // After last post, state_ and this may be destroyed.
-        auto ex = caller_env->executor;
-        while(auto c = pending.pop())
-            ex.post(std::move(c));
-
-        return std::noop_coroutine();
-    }
-
-    void await_resume() const noexcept
-    {
-    }
-};
+    co_return results<>{};
+}
 
 } // namespace detail
 
@@ -756,48 +761,29 @@ public:
 
     @return A task yielding `results<std::vector<PayloadT>>`.
 
-    @see @ref ContextAwaitableRange, @ref when_all
+    @see @ref ContextAwaitableRange, @ref when_any
 */
 template<ContextAwaitableRange R>
     requires detail::is_results_v<
         awaitable_result_t<std::ranges::range_value_t<R>>>
-    && (!std::is_same_v<
-            detail::results_payload_t<
-                awaitable_result_t<std::ranges::range_value_t<R>>>,
-            std::tuple<>>)
+    && (!detail::is_void_results_v<
+            awaitable_result_t<std::ranges::range_value_t<R>>>)
 [[nodiscard]] auto when_all(R&& awaitables)
     -> task<results<std::vector<
         detail::results_payload_t<
             awaitable_result_t<std::ranges::range_value_t<R>>>>>>
 {
-    using Awaitable = std::ranges::range_value_t<R>;
-    using PayloadT = detail::results_payload_t<
-        awaitable_result_t<Awaitable>>;
-    using OwnedRange = detail::owned_range_t<R>;
-
-    auto count = std::ranges::size(awaitables);
-    if(count == 0)
-        throw std::invalid_argument("when_all requires at least one awaitable");
-
-    OwnedRange owned_awaitables = detail::own_range(std::forward<R>(awaitables));
-
-    detail::when_all_homogeneous_state<PayloadT> state(count);
-
-    co_await detail::when_all_homogeneous_launcher<OwnedRange>(
-        &owned_awaitables, &state);
-
-    if(state.core_.first_exception_)
-        std::rethrow_exception(state.core_.first_exception_);
-
-    if(state.has_error_.load(std::memory_order_relaxed))
-        co_return results<std::vector<PayloadT>>{state.first_error_, {}};
-
-    std::vector<PayloadT> values;
-    values.reserve(count);
-    for(auto& opt : state.results_)
-        values.push_back(std::move(*opt));
-
-    co_return results<std::vector<PayloadT>>{std::error_code(), std::move(values)};
+    if constexpr (!std::is_lvalue_reference_v<R> &&
+        std::movable<std::remove_cvref_t<R>>)
+    {
+        return detail::when_all_range_impl<std::remove_cvref_t<R>>(
+            std::move(awaitables));
+    }
+    else
+    {
+        return detail::when_all_range_impl<R&&>(
+            std::forward<R>(awaitables));
+    }
 }
 
 /** Asynchronously execute a range of void `results`-returning awaitables concurrently.
@@ -886,37 +872,26 @@ template<ContextAwaitableRange R>
 
     @return A task yielding `results<>` whose `ec` is the first child error, if any.
 
-    @see @ref ContextAwaitableRange, @ref when_all
+    @see @ref ContextAwaitableRange, @ref when_any
 */
 template<ContextAwaitableRange R>
     requires detail::is_results_v<
         awaitable_result_t<std::ranges::range_value_t<R>>>
-    && std::is_same_v<
-            detail::results_payload_t<
-                awaitable_result_t<std::ranges::range_value_t<R>>>,
-            std::tuple<>>
+    && detail::is_void_results_v<
+            awaitable_result_t<std::ranges::range_value_t<R>>>
 [[nodiscard]] auto when_all(R&& awaitables) -> task<results<>>
 {
-    using OwnedRange = detail::owned_range_t<R>;
-
-    auto count = std::ranges::size(awaitables);
-    if(count == 0)
-        throw std::invalid_argument("when_all requires at least one awaitable");
-
-    OwnedRange owned_awaitables = detail::own_range(std::forward<R>(awaitables));
-
-    detail::when_all_homogeneous_state<std::tuple<>> state(count);
-
-    co_await detail::when_all_homogeneous_launcher<OwnedRange>(
-        &owned_awaitables, &state);
-
-    if(state.core_.first_exception_)
-        std::rethrow_exception(state.core_.first_exception_);
-
-    if(state.has_error_.load(std::memory_order_relaxed))
-        co_return results<>{state.first_error_};
-
-    co_return results<>{};
+    if constexpr (!std::is_lvalue_reference_v<R> &&
+        std::movable<std::remove_cvref_t<R>>)
+    {
+        return detail::when_all_void_range_impl<std::remove_cvref_t<R>>(
+            std::move(awaitables));
+    }
+    else
+    {
+        return detail::when_all_void_range_impl<R&&>(
+            std::forward<R>(awaitables));
+    }
 }
 
 /** Asynchronously execute `results`-returning awaitables concurrently, inspecting error codes.
@@ -1009,8 +984,11 @@ template<ContextAwaitable... As>
 
     detail::when_all_state<awaitable_result_t<As>...> state;
     std::tuple<As...> awaitable_tuple(std::move(awaitables)...);
+    chain_queue pending;
+    detail::enqueue_variadic_when_all_runners(
+        pending, awaitable_tuple, &state, std::index_sequence_for<As...>{});
 
-    co_await detail::when_all_results_launcher<As...>(&awaitable_tuple, &state);
+    co_await detail::when_all_post_launcher(&pending, &state);
 
     // Exception always wins over error_code
     if(state.core_.first_exception_)
