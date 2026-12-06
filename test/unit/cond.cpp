@@ -97,6 +97,29 @@ public:
             auto ec = make_error_code(error::eof);
             BOOST_TEST(! cat.equivalent(ec, 9999));
         }
+
+        // error::test_failure matches no cond enumerator.
+        {
+            auto ec = make_error_code(error::test_failure);
+            BOOST_TEST(!(ec == cond::eof));
+            BOOST_TEST(!(ec == cond::canceled));
+            BOOST_TEST(!(ec == cond::stream_truncated));
+            BOOST_TEST(!(ec == cond::timeout));
+        }
+
+        // Condition category singleton remains valid through static destruction.
+        static struct exit_probe
+        {
+            std::error_code ec = make_error_code(error::canceled);
+            std::error_condition c = make_error_condition(cond::canceled);
+            ~exit_probe()
+            {
+                (void)c.message();
+                (void)c.category().name();
+                (void)(ec == cond::canceled);
+            }
+        } probe;
+        (void)probe;
     }
 };
 
