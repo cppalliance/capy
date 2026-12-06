@@ -270,6 +270,45 @@ struct context_awaitable_promise_base_test
     }
 
     void
+    testAwaitTransformPreservesLvalueAwaiters()
+    {
+        struct immovable_awaiter
+        {
+            bool resumed = false;
+            immovable_awaiter() = default;
+            immovable_awaiter(immovable_awaiter const&) = delete;
+            immovable_awaiter(immovable_awaiter&&) = delete;
+            bool await_ready() const noexcept { return true; }
+            void await_suspend(std::coroutine_handle<>) const noexcept {}
+            void await_resume() noexcept { resumed = true; }
+        };
+
+        struct stateful_awaiter
+        {
+            bool resumed = false;
+            bool await_ready() const noexcept { return true; }
+            void await_suspend(std::coroutine_handle<>) const noexcept {}
+            void await_resume() noexcept { resumed = true; }
+        };
+
+        immovable_awaiter imm;
+        stateful_awaiter st;
+        auto c = [](immovable_awaiter& a, stateful_awaiter& b) -> test_coro
+        {
+            co_await a;
+            co_await b;
+        }(imm, st);
+
+        await_context env;
+        c.h_.promise().set_environment(&env);
+        c.h_.resume();
+
+        BOOST_TEST(c.h_.done());
+        BOOST_TEST(imm.resumed);
+        BOOST_TEST(st.resumed);
+    }
+
+    void
     run()
     {
         testSetAndGetEnvironment();
@@ -279,6 +318,7 @@ struct context_awaitable_promise_base_test
         testAwaitTransformDelegatesToTransformAwaitable();
         testEnvironmentAwaiterNeverSuspends();
         testSetAndGetExecutorViaEnvironment();
+        testAwaitTransformPreservesLvalueAwaiters();
     }
 };
 

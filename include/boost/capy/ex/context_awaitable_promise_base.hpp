@@ -293,7 +293,7 @@ public:
         @return An awaiter for the expression.
     */
     template<typename T>
-    auto await_transform(T&& t)
+    decltype(auto) await_transform(T&& t)
     {
         using Tag = std::decay_t<T>;
 
