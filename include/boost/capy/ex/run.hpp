@@ -448,7 +448,10 @@ struct [[nodiscard]] run_awaitable
             env_.stop_token = st_;
 
         if constexpr (!std::is_void_v<Alloc>)
+        {
             env_.frame_allocator = resource_.get();
+            set_current_frame_allocator(env_.frame_allocator);
+        }
         else
             env_.frame_allocator = caller_env->frame_allocator;
 
