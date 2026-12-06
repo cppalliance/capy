@@ -224,7 +224,18 @@ public:
             const_iterator const& other) const noexcept
             requires std::random_access_iterator<source_iterator>
         {
-            return it_ <=> other.it_;
+            if constexpr (std::three_way_comparable<source_iterator>)
+            {
+                return it_ <=> other.it_;
+            }
+            else
+            {
+                if(it_ < other.it_)
+                    return std::strong_ordering::less;
+                if(other.it_ < it_)
+                    return std::strong_ordering::greater;
+                return std::strong_ordering::equal;
+            }
         }
     };
 

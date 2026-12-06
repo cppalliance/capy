@@ -72,6 +72,43 @@ static_assert(std::is_same_v<
 
 //------------------------------------------------
 
+struct ra_no_spaceship_iter
+{
+    using iterator_category = std::random_access_iterator_tag;
+    using value_type = const_buffer;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const_buffer const*;
+    using reference = const_buffer const&;
+
+    const_buffer const* p = nullptr;
+
+    reference operator*() const noexcept { return *p; }
+    reference operator[](difference_type n) const noexcept { return p[n]; }
+    ra_no_spaceship_iter& operator++() noexcept { ++p; return *this; }
+    ra_no_spaceship_iter operator++(int) noexcept { auto t = *this; ++p; return t; }
+    ra_no_spaceship_iter& operator--() noexcept { --p; return *this; }
+    ra_no_spaceship_iter operator--(int) noexcept { auto t = *this; --p; return t; }
+    ra_no_spaceship_iter& operator+=(difference_type n) noexcept { p += n; return *this; }
+    ra_no_spaceship_iter& operator-=(difference_type n) noexcept { p -= n; return *this; }
+    friend ra_no_spaceship_iter operator+(ra_no_spaceship_iter it, difference_type n) noexcept { return {it.p + n}; }
+    friend ra_no_spaceship_iter operator+(difference_type n, ra_no_spaceship_iter it) noexcept { return {it.p + n}; }
+    friend ra_no_spaceship_iter operator-(ra_no_spaceship_iter it, difference_type n) noexcept { return {it.p - n}; }
+    friend difference_type operator-(ra_no_spaceship_iter a, ra_no_spaceship_iter b) noexcept { return a.p - b.p; }
+    bool operator==(ra_no_spaceship_iter const& o) const noexcept { return p == o.p; }
+    bool operator!=(ra_no_spaceship_iter const& o) const noexcept { return p != o.p; }
+    bool operator<(ra_no_spaceship_iter const& o) const noexcept { return p < o.p; }
+    bool operator<=(ra_no_spaceship_iter const& o) const noexcept { return p <= o.p; }
+    bool operator>(ra_no_spaceship_iter const& o) const noexcept { return p > o.p; }
+    bool operator>=(ra_no_spaceship_iter const& o) const noexcept { return p >= o.p; }
+};
+
+struct ra_no_spaceship_range
+{
+    const_buffer bufs[2];
+    ra_no_spaceship_iter begin() const noexcept { return {bufs}; }
+    ra_no_spaceship_iter end() const noexcept { return {bufs + 2}; }
+};
+
 struct asio_test
 {
     void
@@ -316,6 +353,27 @@ struct asio_test
     }
 
     void
+    test_random_access_without_spaceship()
+    {
+        static_assert(std::random_access_iterator<ra_no_spaceship_iter>);
+        static_assert(!std::three_way_comparable<ra_no_spaceship_iter>);
+
+        char d1[] = "ab";
+        char d2[] = "cd";
+        ra_no_spaceship_range rng{{const_buffer(d1, 2), const_buffer(d2, 2)}};
+        auto adapted = to_asio(rng);
+        using it_t = decltype(adapted.begin());
+        static_assert(std::random_access_iterator<it_t>);
+
+        auto b = adapted.begin();
+        auto e = adapted.end();
+        BOOST_TEST(b < e);
+        BOOST_TEST(e > b);
+        BOOST_TEST(b <= b);
+        BOOST_TEST(e >= b);
+    }
+
+    void
     run()
     {
         test_to_asio_const();
@@ -329,6 +387,7 @@ struct asio_test
         test_random_access();
         test_move_semantics();
         test_copy_construct_non_const();
+        test_random_access_without_spaceship();
     }
 };
 
