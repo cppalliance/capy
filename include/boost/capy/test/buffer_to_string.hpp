@@ -42,19 +42,22 @@ std::string
 buffer_to_string(Buffers const&... bufs)
 {
     std::string result;
-    result.reserve((std::size_t{0} + ... + buffer_size(bufs)));
-    auto append = [&](auto const& bs) {
-        auto const e = buffer_sequence_end(bs);
-        for(auto it = buffer_sequence_begin(bs); it != e; ++it)
-        {
-            const_buffer b(*it);
-            if(b.size() != 0)
-                result.append(
-                    static_cast<char const*>(b.data()),
-                    b.size());
-        }
-    };
-    (append(bufs), ...);
+    if constexpr (sizeof...(Buffers) > 0)
+    {
+        result.reserve((std::size_t{0} + ... + buffer_size(bufs)));
+        auto append = [&](auto const& bs) {
+            auto const e = buffer_sequence_end(bs);
+            for(auto it = buffer_sequence_begin(bs); it != e; ++it)
+            {
+                const_buffer b(*it);
+                if(b.size() != 0)
+                    result.append(
+                        static_cast<char const*>(b.data()),
+                        b.size());
+            }
+        };
+        (append(bufs), ...);
+    }
     return result;
 }
 

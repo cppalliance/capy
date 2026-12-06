@@ -52,6 +52,8 @@
 
 namespace boost::capy::detail {
 
+struct empty_stop_token {};
+
 /** Minimal coroutine that posts through the caller's executor.
 
     Sits between the inner task and the parent when executors
@@ -214,7 +216,7 @@ struct [[nodiscard]] run_awaitable_ex
 {
     Ex ex_;
     frame_memory_resource<Alloc> resource_;
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     await_context env_;
     executor_ref caller_ex_;
     boundary_trampoline tr_;
@@ -370,7 +372,7 @@ template<ContextRunnable Task, bool InheritStopToken, class Alloc = void>
 struct [[nodiscard]] run_awaitable
 {
     frame_memory_resource<Alloc> resource_;
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     await_context env_;
     // Set while the parent is suspended awaiting the inner task.
     bool lent_ = false;
@@ -477,7 +479,7 @@ template<Executor Ex, bool InheritStopToken, class Alloc>
 class [[nodiscard]] run_wrapper_ex
 {
     Ex ex_;
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     frame_memory_resource<Alloc> resource_;
     Alloc alloc_;  // Copy to pass to awaitable
 
@@ -540,7 +542,7 @@ template<Executor Ex, bool InheritStopToken>
 class [[nodiscard]] run_wrapper_ex<Ex, InheritStopToken, std::pmr::memory_resource*>
 {
     Ex ex_;
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     std::pmr::memory_resource* mr_;
 
     std::pmr::memory_resource* saved_tls_ =
@@ -600,7 +602,7 @@ template<Executor Ex, bool InheritStopToken>
 class [[nodiscard]] run_wrapper_ex<Ex, InheritStopToken, void>
 {
     Ex ex_;
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
 
 public:
     explicit run_wrapper_ex(Ex ex)
@@ -642,7 +644,7 @@ public:
 template<bool InheritStopToken, class Alloc>
 class [[nodiscard]] run_wrapper
 {
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     frame_memory_resource<Alloc> resource_;
     Alloc alloc_;  // Copy to pass to awaitable
 
@@ -702,7 +704,7 @@ public:
 template<bool InheritStopToken>
 class [[nodiscard]] run_wrapper<InheritStopToken, std::pmr::memory_resource*>
 {
-    std::conditional_t<InheritStopToken, std::monostate, std::stop_token> st_;
+    std::conditional_t<InheritStopToken, empty_stop_token, std::stop_token> st_;
     std::pmr::memory_resource* mr_;
 
     std::pmr::memory_resource* saved_tls_ =
