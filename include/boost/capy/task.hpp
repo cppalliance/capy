@@ -79,10 +79,9 @@ struct task_return_base<void>
 
     Let `t` be a `task<T>`. Because `task` is move-only, await it as an
     rvalue (`co_await std::move(t)` or `co_await make_task()`). The
-    await moves ownership of the coroutine frame into the temporary
-    awaiter, suspends the awaiting coroutine, and transfers control
-    directly into the task's coroutine body on the current thread; no
-    executor operation is posted. The task
+    await moves the coroutine frame into the temporary awaiter and
+    suspends the caller. It then transfers control into the task body
+    on the current thread without posting to an executor. The task
     records the caller's environment (executor, stop token, and frame
     allocator) by pointer rather than copying it. It propagates that
     environment to every `co_await` inside the body.
