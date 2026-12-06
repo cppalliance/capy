@@ -543,8 +543,50 @@ struct execution_context_test
 #endif
 
     void
+    testShutdownRacesUseService()
+    {
+        struct late_service : execution_context::service
+        {
+            std::atomic<int>* count_;
+            explicit late_service(execution_context&, std::atomic<int>* c)
+                : count_(c) {}
+            void shutdown() override
+            {
+                count_->fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+
+        struct local_ctx : execution_context
+        {
+            using execution_context::shutdown;
+        };
+
+        for(int i = 0; i < 200; ++i)
+        {
+            std::atomic<int> shutdown_count{0};
+            std::atomic<bool> ready{false};
+            std::atomic<bool> go{false};
+
+            local_ctx ctx;
+            std::thread t([&] {
+                ready.store(true, std::memory_order_release);
+                while(!go.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+                ctx.make_service<late_service>(&shutdown_count);
+            });
+            while(!ready.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            go.store(true, std::memory_order_release);
+            ctx.shutdown();
+            t.join();
+            BOOST_TEST_EQ(shutdown_count.load(), 1);
+        }
+    }
+
+    void
     run()
     {
+        testShutdownRacesUseService();
         testServiceAfterShutdownStartsShutDown();
         testServiceCreatedDuringDestroy();
         testLiveServiceVisibleDuringDestroy();
