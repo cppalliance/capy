@@ -74,18 +74,13 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     // aren't counted, which keeps the counter off that path.
     static constexpr std::size_t decay_period = 4096;
 
-    static std::size_t
-    round_up_pow2(std::size_t n) noexcept
+    static constexpr std::size_t
+    class_index_for(std::size_t bytes) noexcept
     {
-        return n <= min_class_size ? min_class_size : std::bit_ceil(n);
-    }
-
-    static std::size_t
-    get_class_index(std::size_t rounded) noexcept
-    {
-        auto const idx = static_cast<std::size_t>(
-            std::countr_zero(rounded) - min_class_shift);
-        return idx < num_classes ? idx : num_classes;
+        return bytes <= min_class_size
+            ? 0
+            : static_cast<std::size_t>(
+                std::bit_width(bytes - 1) - min_class_shift);
     }
 
     static constexpr std::size_t
@@ -239,13 +234,12 @@ public:
     void*
     allocate_fast(std::size_t bytes, std::size_t)
     {
-        std::size_t rounded = round_up_pow2(bytes);
-        std::size_t idx = get_class_index(rounded);
-        if(idx >= num_classes)
+        if(bytes > max_class_size) [[unlikely]]
             return ::operator new(bytes);
+        std::size_t idx = class_index_for(bytes);
         if(auto* p = local().buckets[idx].pop())
             return p;
-        return allocate_slow(rounded, idx);
+        return allocate_slow(min_class_size << idx, idx);
     }
 
     /** Deallocate without virtual dispatch.
@@ -271,13 +265,12 @@ public:
     void
     deallocate_fast(void* p, std::size_t bytes, std::size_t)
     {
-        std::size_t rounded = round_up_pow2(bytes);
-        std::size_t idx = get_class_index(rounded);
-        if(idx >= num_classes)
+        if(bytes > max_class_size) [[unlikely]]
         {
             ::operator delete(p);
             return;
         }
+        std::size_t idx = class_index_for(bytes);
         // Arms thread-exit cleanup for any thread that caches via
         // deallocate, including consumer threads that never hit a slow
         // path; after that cleanup, the block bypasses the local pool.

@@ -14,6 +14,8 @@
 #include <barrier>
 #include <cstddef>
 #include <latch>
+#include <limits>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -412,8 +414,25 @@ public:
     }
 
     void
+    testHugeAllocationThrowsBadAlloc()
+    {
+        auto* mr = get_recycling_memory_resource();
+        constexpr auto max_sz = (std::numeric_limits<std::size_t>::max)();
+        constexpr auto half_plus_one =
+            (std::size_t(1) << (std::numeric_limits<std::size_t>::digits - 1)) + 1;
+
+        BOOST_TEST_THROWS(
+            std::ignore = mr->allocate(max_sz, 8),
+            std::bad_alloc);
+        BOOST_TEST_THROWS(
+            std::ignore = mr->allocate(half_plus_one, 8),
+            std::bad_alloc);
+    }
+
+    void
     run()
     {
+        testHugeAllocationThrowsBadAlloc();
         testIsEqual();
         testSlowPaths();
         testRecyclesWideFanOut();
