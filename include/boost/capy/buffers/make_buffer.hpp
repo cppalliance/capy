@@ -14,7 +14,10 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/buffers.hpp>
 #include <cstddef>
-#include <ranges>
+#include <iterator>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <ranges>
+#endif
 #include <string_view>
 #include <type_traits>
 
@@ -29,7 +32,12 @@ namespace capy {
     @param b The buffer to return.
     @return A `mutable_buffer` referring to the same storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<MutableBuffer B>
+#else
+template<class B,
+    std::enable_if_t<detail::is_mutable_buffer<B>::value, int> = 0>
+#endif
 [[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
@@ -46,7 +54,12 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<MutableBuffer B>
+#else
+template<class B,
+    std::enable_if_t<detail::is_mutable_buffer<B>::value, int> = 0>
+#endif
 [[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
@@ -102,7 +115,13 @@ make_buffer(
     @param b The buffer to return.
     @return A `const_buffer` referring to the same storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBuffer B>
+#else
+template<class B,
+    std::enable_if_t<detail::is_const_buffer<B>::value &&
+        !detail::is_mutable_buffer<B>::value, int> = 0>
+#endif
 [[nodiscard]] constexpr
 const_buffer
 make_buffer(
@@ -119,7 +138,13 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBuffer B>
+#else
+template<class B,
+    std::enable_if_t<detail::is_const_buffer<B>::value &&
+        !detail::is_mutable_buffer<B>::value, int> = 0>
+#endif
 [[nodiscard]] constexpr
 const_buffer
 make_buffer(
@@ -220,6 +245,8 @@ make_buffer(
 
 namespace detail {
 
+#if BOOST_CAPY_HAS_CONCEPTS
+
 template<class T>
 concept non_buffer_contiguous_range =
     std::ranges::contiguous_range<T> &&
@@ -240,6 +267,42 @@ concept const_contiguous_range =
     non_buffer_contiguous_range<T> &&
     std::is_const_v<std::remove_reference_t<
         std::ranges::range_reference_t<T>>>;
+
+#else
+
+template<class T>
+struct is_basic_string_view : std::false_type {};
+
+template<class CharT, class Traits>
+struct is_basic_string_view<std::basic_string_view<CharT, Traits>>
+    : std::true_type {};
+
+template<class T, class = void>
+struct contiguous_range_traits
+{
+    static constexpr bool ok = false;
+    static constexpr bool is_const = false;
+    using value_type = void;
+};
+
+template<class T>
+struct contiguous_range_traits<T, std::void_t<
+    decltype(std::data(std::declval<T&>())),
+    decltype(std::size(std::declval<T&>()))>>
+{
+    using raw_elem = std::remove_pointer_t<
+        decltype(std::data(std::declval<T&>()))>;
+    using no_cvref = std::remove_cv_t<std::remove_reference_t<T>>;
+    static constexpr bool ok =
+        !is_const_buffer<no_cvref>::value &&
+        !is_basic_string_view<no_cvref>::value &&
+        std::is_trivially_copyable_v<std::remove_cv_t<raw_elem>> &&
+        !std::is_volatile_v<raw_elem>;
+    static constexpr bool is_const = std::is_const_v<raw_elem>;
+    using value_type = std::remove_cv_t<raw_elem>;
+};
+
+#endif
 
 } // detail
 
@@ -264,6 +327,7 @@ concept const_contiguous_range =
 
     @return A buffer referring to the range's storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::mutable_contiguous_range T>
 [[nodiscard]] constexpr
 mutable_buffer
@@ -273,6 +337,21 @@ make_buffer(T&& data) noexcept
         std::ranges::size(data) ? std::ranges::data(data) : nullptr,
         std::ranges::size(data) * sizeof(std::ranges::range_value_t<T>));
 }
+#else
+template<class T,
+    std::enable_if_t<
+        detail::contiguous_range_traits<T>::ok &&
+        !detail::contiguous_range_traits<T>::is_const, int> = 0>
+[[nodiscard]] constexpr
+mutable_buffer
+make_buffer(T&& data) noexcept
+{
+    return mutable_buffer(
+        std::size(data) ? std::data(data) : nullptr,
+        std::size(data) * sizeof(
+            typename detail::contiguous_range_traits<T>::value_type));
+}
+#endif
 
 /** Return a buffer from a mutable contiguous range, clamped to a maximum size.
 
@@ -285,6 +364,7 @@ make_buffer(T&& data) noexcept
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the range's storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::mutable_contiguous_range T>
 [[nodiscard]] constexpr
 mutable_buffer
@@ -297,6 +377,24 @@ make_buffer(
         std::ranges::size(data) ? std::ranges::data(data) : nullptr,
         n < max_size ? n : max_size);
 }
+#else
+template<class T,
+    std::enable_if_t<
+        detail::contiguous_range_traits<T>::ok &&
+        !detail::contiguous_range_traits<T>::is_const, int> = 0>
+[[nodiscard]] constexpr
+mutable_buffer
+make_buffer(
+    T&& data,
+    std::size_t max_size) noexcept
+{
+    auto const n = std::size(data) * sizeof(
+        typename detail::contiguous_range_traits<T>::value_type);
+    return mutable_buffer(
+        std::size(data) ? std::data(data) : nullptr,
+        n < max_size ? n : max_size);
+}
+#endif
 
 /** Return a buffer from a const contiguous range.
 
@@ -316,6 +414,7 @@ make_buffer(
 
     @return A buffer referring to the range's storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::const_contiguous_range T>
 [[nodiscard]] constexpr
 const_buffer
@@ -325,6 +424,21 @@ make_buffer(T&& data) noexcept
         std::ranges::size(data) ? std::ranges::data(data) : nullptr,
         std::ranges::size(data) * sizeof(std::ranges::range_value_t<T>));
 }
+#else
+template<class T,
+    std::enable_if_t<
+        detail::contiguous_range_traits<T>::ok &&
+        detail::contiguous_range_traits<T>::is_const, int> = 0>
+[[nodiscard]] constexpr
+const_buffer
+make_buffer(T&& data) noexcept
+{
+    return const_buffer(
+        std::size(data) ? std::data(data) : nullptr,
+        std::size(data) * sizeof(
+            typename detail::contiguous_range_traits<T>::value_type));
+}
+#endif
 
 /** Return a buffer from a const contiguous range, clamped to a maximum size.
 
@@ -337,6 +451,7 @@ make_buffer(T&& data) noexcept
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the range's storage.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::const_contiguous_range T>
 [[nodiscard]] constexpr
 const_buffer
@@ -349,6 +464,24 @@ make_buffer(
         std::ranges::size(data) ? std::ranges::data(data) : nullptr,
         n < max_size ? n : max_size);
 }
+#else
+template<class T,
+    std::enable_if_t<
+        detail::contiguous_range_traits<T>::ok &&
+        detail::contiguous_range_traits<T>::is_const, int> = 0>
+[[nodiscard]] constexpr
+const_buffer
+make_buffer(
+    T&& data,
+    std::size_t max_size) noexcept
+{
+    auto const n = std::size(data) * sizeof(
+        typename detail::contiguous_range_traits<T>::value_type);
+    return const_buffer(
+        std::size(data) ? std::data(data) : nullptr,
+        n < max_size ? n : max_size);
+}
+#endif
 
 } // capy
 } // boost

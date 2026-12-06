@@ -13,6 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/buffers.hpp>
+#include <type_traits>
 
 namespace boost {
 namespace capy {
@@ -44,7 +45,12 @@ constexpr struct
 
         @see @ref buffers_empty, @ref buffer_sequence_begin
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<MutableBufferSequence MB>
+#else
+    template<class MB,
+        std::enable_if_t<detail::is_mutable_buffer_sequence<MB>::value, int> = 0>
+#endif
     constexpr mutable_buffer
     operator()(
         MB const& bs) const noexcept
@@ -68,7 +74,14 @@ constexpr struct
 
         @see @ref buffers_empty, @ref buffer_sequence_begin
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
+#else
+    template<class CB,
+        std::enable_if_t<
+            detail::is_const_buffer_sequence<CB>::value &&
+            !detail::is_mutable_buffer_sequence<CB>::value, int> = 0>
+#endif
     constexpr const_buffer
     operator()(
         CB const& bs) const noexcept

@@ -25,3 +25,4 @@ project
 
 run work.cpp : target-name cxx17_work ;
 run executor.cpp : target-name cxx17_executor ;
+run buffers.cpp : target-name cxx17_buffers ;

@@ -13,10 +13,14 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/buffers.hpp>
 
-#include <compare>
+#if BOOST_CAPY_CXX_VERSION >= 202002L
+# include <compare>
+#endif
 #include <cstddef>
 #include <iterator>
-#include <ranges>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <ranges>
+#endif
 #include <type_traits>
 #include <utility>
 
@@ -24,6 +28,8 @@ namespace boost {
 namespace capy {
 
 namespace detail {
+
+#if BOOST_CAPY_HAS_CONCEPTS
 
 // Walking back from the end needs an end iterator, not a sentinel
 template<class T>
@@ -44,6 +50,42 @@ concept byte_like =
         || std::same_as<std::remove_const_t<T>, char8_t>
 #endif
     );
+
+#else
+
+template<class T, class = void>
+struct is_common_buffer_range : std::false_type {};
+
+template<class T>
+struct is_common_buffer_range<T, std::void_t<
+    decltype(adl_begin(std::declval<T const&>())),
+    decltype(adl_end(std::declval<T const&>()))>>
+    : std::conjunction<
+        is_bidirectional_buffer_range<T const>,
+        std::is_same<
+            decltype(adl_begin(std::declval<T const&>())),
+            decltype(adl_end(std::declval<T const&>()))>> {};
+
+template<class T>
+struct is_common_buffer_sequence : std::conjunction<
+    is_const_buffer_sequence<T>,
+    std::disjunction<
+        is_const_buffer<T>,
+        is_common_buffer_range<T>>> {};
+
+template<class T, class U = std::remove_const_t<T>>
+struct is_byte_like : std::integral_constant<bool,
+    !std::is_volatile_v<T> && (
+        std::is_same_v<U, char> ||
+        std::is_same_v<U, unsigned char> ||
+        std::is_same_v<U, signed char> ||
+        std::is_same_v<U, std::byte>
+#ifdef __cpp_char8_t
+        || std::is_same_v<U, char8_t>
+#endif
+    )> {};
+
+#endif
 
 } // detail
 
@@ -99,19 +141,33 @@ concept byte_like =
     @see @ref buffers_begin, @ref buffers_end,
     @ref buffer_sequence_begin
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<class BufferSequence, class ByteType = char>
     requires detail::common_buffer_sequence<BufferSequence> &&
         detail::byte_like<ByteType>
+#else
+template<class BufferSequence, class ByteType = char,
+    class = std::enable_if_t<
+        detail::is_common_buffer_sequence<BufferSequence>::value &&
+        detail::is_byte_like<ByteType>::value>>
+#endif
 class buffers_iterator
 {
     using sequence_iterator = decltype(
         buffer_sequence_begin(std::declval<BufferSequence const&>()));
     using buffer_type = capy::buffer_type<BufferSequence>;
     using raw_byte_type = std::remove_const_t<ByteType>;
+#if BOOST_CAPY_HAS_CONCEPTS
     using byte_type = std::conditional_t<
         MutableBufferSequence<BufferSequence> && !std::is_const_v<ByteType>,
         raw_byte_type,
         raw_byte_type const>;
+#else
+    using byte_type = std::conditional_t<
+        detail::is_mutable_buffer_sequence<BufferSequence>::value && !std::is_const_v<ByteType>,
+        raw_byte_type,
+        raw_byte_type const>;
+#endif
 
     buffer_type current_buffer_{};
     std::size_t current_buffer_position_ = 0;
@@ -447,6 +503,7 @@ public:
         return a.position_ == b.position_;
     }
 
+#if BOOST_CAPY_CXX_VERSION >= 202002L
     /// Order two iterators by byte position.
     friend
     std::strong_ordering
@@ -456,6 +513,52 @@ public:
     {
         return a.position_ <=> b.position_;
     }
+#else
+    friend
+    bool
+    operator!=(
+        buffers_iterator const& a,
+        buffers_iterator const& b) noexcept
+    {
+        return a.position_ != b.position_;
+    }
+
+    friend
+    bool
+    operator<(
+        buffers_iterator const& a,
+        buffers_iterator const& b) noexcept
+    {
+        return a.position_ < b.position_;
+    }
+
+    friend
+    bool
+    operator<=(
+        buffers_iterator const& a,
+        buffers_iterator const& b) noexcept
+    {
+        return a.position_ <= b.position_;
+    }
+
+    friend
+    bool
+    operator>(
+        buffers_iterator const& a,
+        buffers_iterator const& b) noexcept
+    {
+        return a.position_ > b.position_;
+    }
+
+    friend
+    bool
+    operator>=(
+        buffers_iterator const& a,
+        buffers_iterator const& b) noexcept
+    {
+        return a.position_ >= b.position_;
+    }
+#endif
 };
 
 /** Return an iterator to the first byte of a buffer sequence.
@@ -466,7 +569,13 @@ public:
 
     @see @ref buffers_iterator, @ref buffers_end
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
+#else
+template<class BufferSequence,
+    std::enable_if_t<
+        detail::is_common_buffer_sequence<BufferSequence>::value, int> = 0>
+#endif
 buffers_iterator<BufferSequence>
 buffers_begin(BufferSequence const& bs) noexcept
 {
@@ -474,7 +583,13 @@ buffers_begin(BufferSequence const& bs) noexcept
 }
 
 /// Rejects a temporary sequence, since the iterator would dangle.
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
+#else
+template<class BufferSequence,
+    std::enable_if_t<
+        detail::is_common_buffer_sequence<BufferSequence>::value, int> = 0>
+#endif
 buffers_iterator<BufferSequence>
 buffers_begin(BufferSequence const&& bs) = delete;
 
@@ -486,7 +601,13 @@ buffers_begin(BufferSequence const&& bs) = delete;
 
     @see @ref buffers_iterator, @ref buffers_begin
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
+#else
+template<class BufferSequence,
+    std::enable_if_t<
+        detail::is_common_buffer_sequence<BufferSequence>::value, int> = 0>
+#endif
 buffers_iterator<BufferSequence>
 buffers_end(BufferSequence const& bs) noexcept
 {
@@ -494,7 +615,13 @@ buffers_end(BufferSequence const& bs) noexcept
 }
 
 /// Rejects a temporary sequence, since the iterator would dangle.
+#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
+#else
+template<class BufferSequence,
+    std::enable_if_t<
+        detail::is_common_buffer_sequence<BufferSequence>::value, int> = 0>
+#endif
 buffers_iterator<BufferSequence>
 buffers_end(BufferSequence const&& bs) = delete;
 

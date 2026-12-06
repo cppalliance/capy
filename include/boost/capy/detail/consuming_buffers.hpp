@@ -35,9 +35,15 @@ namespace detail {
     The sequence must outlive the cursor. That is the natural case when the
     cursor is a local of a composed operation that took its buffers by value.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<class Seq>
     requires ConstBufferSequence<Seq>
 class consuming_buffers
+#else
+template<class Seq,
+    bool IsSingle = detail::is_const_buffer<Seq>::value>
+class consuming_buffers
+#endif
 {
 public:
     /// Names the buffer type the underlying sequence `Seq` yields.
@@ -108,10 +114,15 @@ public:
     Stores the remaining buffer directly by value (16 bytes) and returns
     `buffer_type` from `data()` without constructing a `slice_of` range.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<class Seq>
     requires ConstBufferSequence<Seq> &&
         ConstBuffer<Seq>
 class consuming_buffers<Seq>
+#else
+template<class Seq>
+class consuming_buffers<Seq, true>
+#endif
 {
 public:
     using buffer_type = capy::buffer_type<Seq>;

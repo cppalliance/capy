@@ -40,8 +40,13 @@ namespace detail {
     `offset + length`) for a bounded slice. It never sums the whole
     sequence.
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<class BS>
     requires ConstBufferSequence<BS>
+#else
+template<class BS,
+    class = std::enable_if_t<detail::is_const_buffer_sequence<BS>::value>>
+#endif
 class slice_of
 {
 public:

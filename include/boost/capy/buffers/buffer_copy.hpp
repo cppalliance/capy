@@ -13,6 +13,7 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/buffers.hpp>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace boost {
@@ -44,9 +45,18 @@ constexpr struct
 
         @see @ref buffer_size, @ref ConstBufferSequence, @ref MutableBufferSequence
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<
         MutableBufferSequence MB,
         ConstBufferSequence CB>
+#else
+    template<
+        class MB,
+        class CB,
+        std::enable_if_t<
+            detail::is_mutable_buffer_sequence<MB>::value &&
+            detail::is_const_buffer_sequence<CB>::value, int> = 0>
+#endif
     std::size_t
     operator()(
         MB const& dest,

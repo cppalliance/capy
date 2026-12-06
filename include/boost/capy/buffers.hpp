@@ -14,11 +14,13 @@
 #define BOOST_CAPY_BUFFERS_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <concepts>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <concepts>
+# include <ranges>
+#endif
 #include <cstddef>
 #include <iterator>
 #include <memory>
-#include <ranges>
 #include <type_traits>
 
 // https://www.boost.org/doc/libs/1_65_0/doc/html/boost_asio/reference/ConstBufferSequence.html
@@ -227,6 +229,8 @@ public:
     }
 };
 
+#if BOOST_CAPY_HAS_CONCEPTS
+
 /** Type recognized by the library as a _buffer_ (a handle to contiguous memory region) with const access to data.
 
     @par Semantic Requirements
@@ -348,6 +352,81 @@ concept MutableBufferSequence =
         MutableBuffer<std::ranges::range_value_t<T>>));
 // end::mutable_buffer_sequence_concept[]
 
+#else // BOOST_CAPY_HAS_CONCEPTS
+
+namespace detail {
+
+template<class T>
+struct is_const_buffer : std::is_convertible<T const&, const_buffer> {};
+
+template<class T>
+struct is_mutable_buffer : std::conjunction<
+    is_const_buffer<T>,
+    std::is_convertible<T const&, mutable_buffer>> {};
+
+using std::begin;
+using std::end;
+
+template<class T>
+constexpr auto
+adl_begin(T& t) noexcept(noexcept(begin(t))) -> decltype(begin(t))
+{
+    return begin(t);
+}
+
+template<class T>
+constexpr auto
+adl_end(T& t) noexcept(noexcept(end(t))) -> decltype(end(t))
+{
+    return end(t);
+}
+
+template<class T, class = void>
+struct is_bidirectional_buffer_range : std::false_type {};
+
+template<class T>
+struct is_bidirectional_buffer_range<T, std::void_t<
+    decltype(adl_begin(std::declval<T&>())),
+    decltype(adl_end(std::declval<T&>())),
+    typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::iterator_category
+>> : std::conjunction<
+    std::is_convertible<
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::iterator_category,
+        std::bidirectional_iterator_tag>,
+    is_const_buffer<
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::value_type>> {};
+
+template<class T>
+struct is_const_buffer_sequence : std::conjunction<
+    std::is_copy_constructible<T>,
+    std::disjunction<
+        is_const_buffer<T>,
+        is_bidirectional_buffer_range<T>>> {};
+
+template<class T, class = void>
+struct is_mutable_buffer_range : std::false_type {};
+
+template<class T>
+struct is_mutable_buffer_range<T, std::void_t<
+    decltype(adl_begin(std::declval<T&>()))
+>> : std::conjunction<
+    is_bidirectional_buffer_range<T>,
+    is_mutable_buffer<
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::value_type>> {};
+
+template<class T>
+struct is_mutable_buffer_sequence : std::conjunction<
+    is_const_buffer_sequence<T>,
+    std::disjunction<
+        is_mutable_buffer<T>,
+        std::conjunction<
+            std::negation<is_const_buffer<T>>,
+            is_mutable_buffer_range<T>>>> {};
+
+} // namespace detail
+
+#endif // BOOST_CAPY_HAS_CONCEPTS
+
 /** Return an iterator to the first buffer in a sequence.
 
     @functionobject
@@ -362,7 +441,12 @@ constexpr struct
 
         @return A pointer to `b`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBuffer ConvertibleToBuffer>
+#else
+    template<class ConvertibleToBuffer,
+        std::enable_if_t<detail::is_const_buffer<ConvertibleToBuffer>::value, int> = 0>
+#endif
     constexpr auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
     {
         return std::addressof(b);
@@ -374,12 +458,22 @@ constexpr struct
 
         @return An iterator to the first buffer of `bs`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::begin(bs);
     }
+#else
+    template<class BS,
+        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
+            !detail::is_const_buffer<BS>::value, int> = 0>
+    constexpr auto operator()(BS const& bs) const noexcept
+    {
+        return detail::adl_begin(bs);
+    }
+#endif
 
     /** Return an iterator to the first buffer of a sequence.
 
@@ -387,12 +481,22 @@ constexpr struct
 
         @return An iterator to the first buffer of `bs`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS& bs) const noexcept
     {
         return std::ranges::begin(bs);
     }
+#else
+    template<class BS,
+        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
+            !detail::is_const_buffer<BS>::value, int> = 0>
+    constexpr auto operator()(BS& bs) const noexcept
+    {
+        return detail::adl_begin(bs);
+    }
+#endif
 } buffer_sequence_begin {};
 
 /** Return an iterator past the last buffer in a sequence.
@@ -409,7 +513,12 @@ constexpr struct
 
         @return A pointer one past `b`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBuffer ConvertibleToBuffer>
+#else
+    template<class ConvertibleToBuffer,
+        std::enable_if_t<detail::is_const_buffer<ConvertibleToBuffer>::value, int> = 0>
+#endif
     constexpr auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
     {
         return std::addressof(b) + 1;
@@ -421,12 +530,22 @@ constexpr struct
 
         @return An iterator one past the last buffer of `bs`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::end(bs);
     }
+#else
+    template<class BS,
+        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
+            !detail::is_const_buffer<BS>::value, int> = 0>
+    constexpr auto operator()(BS const& bs) const noexcept
+    {
+        return detail::adl_end(bs);
+    }
+#endif
 
     /** Return an iterator past the last buffer of a sequence.
 
@@ -434,12 +553,22 @@ constexpr struct
 
         @return An iterator one past the last buffer of `bs`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS& bs) const noexcept
     {
         return std::ranges::end(bs);
     }
+#else
+    template<class BS,
+        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
+            !detail::is_const_buffer<BS>::value, int> = 0>
+    constexpr auto operator()(BS& bs) const noexcept
+    {
+        return detail::adl_end(bs);
+    }
+#endif
 } buffer_sequence_end {};
 
 /** Return the total byte count across all buffers in a sequence.
@@ -470,7 +599,12 @@ constexpr struct
 
         @return The sum of the sizes of all buffers in `bs`.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
+#else
+    template<class CB,
+        std::enable_if_t<detail::is_const_buffer_sequence<CB>::value, int> = 0>
+#endif
     constexpr std::size_t operator()(
         CB const& bs) const noexcept
     {
@@ -502,7 +636,12 @@ constexpr struct
 
         @return `true` if every buffer is empty or the sequence has none.
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
+#else
+    template<class CB,
+        std::enable_if_t<detail::is_const_buffer_sequence<CB>::value, int> = 0>
+#endif
     constexpr bool operator()(
         CB const& bs) const noexcept
     {
@@ -539,6 +678,7 @@ constexpr struct
 
     @see @ref buffer_size
 */
+#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBufferSequence CB>
 constexpr std::size_t
 buffers_count(CB const& bs)
@@ -552,6 +692,22 @@ template<typename BS>
 using buffer_type = std::conditional_t<
     MutableBufferSequence<BS>,
     mutable_buffer, const_buffer>;
+#else
+template<class CB,
+    std::enable_if_t<detail::is_const_buffer_sequence<CB>::value, int> = 0>
+constexpr std::size_t
+buffers_count(CB const& bs)
+{
+    return static_cast<std::size_t>(std::distance(
+        buffer_sequence_begin(bs), buffer_sequence_end(bs)));
+}
+
+/// Names `mutable_buffer` for a mutable sequence, `const_buffer` otherwise.
+template<typename BS>
+using buffer_type = std::conditional_t<
+    detail::is_mutable_buffer_sequence<BS>::value,
+    mutable_buffer, const_buffer>;
+#endif
 
 } // capy
 } // boost
