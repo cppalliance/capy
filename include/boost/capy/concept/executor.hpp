@@ -42,11 +42,12 @@ class execution_context;
     @li `E` must be nothrow copy and move constructible.
     @li `ce == ce2` must return a type convertible to `bool`, `noexcept`.
     @li `ce.context()` must return an lvalue reference to a type derived
-        from `execution_context`, `noexcept`.
+        from @ref execution_context, `noexcept`.
     @li `ce.on_work_started()` must be valid and `noexcept`.
     @li `ce.on_work_finished()` must be valid and `noexcept`.
-    @li `ce.dispatch(c)` must return `std::coroutine_handle<>`.
-    @li `ce.post(c)` must be valid.
+    @li `ce.dispatch(std::move(c))` must return `std::coroutine_handle<>`
+        for a @ref coro_chain `c`.
+    @li `ce.post(std::move(w))` must be valid for a @ref work_item `w`.
 
     @par Semantic Requirements
 
@@ -90,17 +91,19 @@ class execution_context;
     @par !example example_1
 
 
-    The `post` operation queues for later execution:
+    The `post` operation queues a @ref work_item for later execution:
 
     @li Never blocks the caller.
-    @li The coroutine executes on the executor's associated context.
+    @li The work item executes on the executor's associated context.
 
-    @par Chain Ownership
+    @par Work Item and Chain Ownership
 
-    Both `dispatch` and `post` accept an rvalue @ref coro_chain and
-    take unique ownership of the chain when submission succeeds. If
-    `dispatch` or `post` throws an exception, it must leave the
-    caller's `coro_chain` intact so the caller retains ownership.
+    `dispatch` accepts an rvalue @ref coro_chain, and `post` accepts an
+    rvalue @ref work_item (to which `coro_chain&&` binds directly via
+    public inheritance). Both take unique ownership when submission
+    succeeds. If `dispatch` or `post` throws an exception, it must
+    leave the caller's `coro_chain` or `work_item` intact so the caller
+    retains ownership.
 
     When `dispatch` resumes inline, it consumes ownership via
     `c.release_handle()` and returns the raw leaf handle for symmetric
@@ -110,29 +113,30 @@ class execution_context;
     @par Frame Allocator TLS
 
     The library propagates a frame allocator via thread-local
-    storage. When an executor dequeues a @ref coro_chain and calls
-    `c.resume()` (or `c()`), `coro_chain::resume()` automatically saves
-    and restores the thread-local frame allocator around the call,
-    preventing a resumed coroutine from permanently overwriting
-    the caller's value.
+    storage. When an executor dequeues a @ref work_item holding a
+    @ref coro_chain and calls `w.resume()` (or `w()`),
+    `chain_state::resume()` (also invoked by `coro_chain::resume()`)
+    automatically saves and restores the thread-local frame allocator
+    around resuming the leaf coroutine, preventing a resumed coroutine
+    from permanently overwriting the worker thread's value.
 
     @par Executor Validity
 
     Once `ctx.shutdown()` has begun, the context runs no more work.
     `dispatch` and `post` remain valid until the context is destroyed,
-    but never run the coroutine they are given. Instead the executor
-    resets or destroys the @ref coro_chain, either at once or no later
-    than the context's destruction. A context does the same with the
-    chains it holds. An executor takes a @ref coro_chain off its queue
-    before it resumes or resets it. Resetting inside `post` may unwind
-    the chain before `post` returns. That reset is therefore the
-    executor's last touch of the @ref coro_chain, and of the executor
-    object, which may live in a frame the unwind destroys. A `post` that
-    throws has neither queued nor unwound the @ref coro_chain; the
-    caller still holds it. Copy, comparison, `context()`,
-    `on_work_started`, and `on_work_finished` also remain valid until
-    the context is destroyed. Calling any member after the context is
-    destroyed is undefined behavior.
+    but never run the work they are given. Instead the executor
+    resets or destroys the @ref work_item (or @ref coro_chain), either
+    at once or no later than the context's destruction. A context does
+    the same with the work items it holds. An executor takes a
+    @ref work_item off its queue before it resumes or resets it.
+    Resetting inside `post` may unwind a held coroutine chain before
+    `post` returns. That reset is therefore the executor's last touch of
+    the @ref work_item, and of the executor object, which may live in a
+    frame the unwind destroys. A `post` that throws has neither queued
+    nor reset the @ref work_item; the caller still holds it. Copy,
+    comparison, `context()`, `on_work_started`, and `on_work_finished`
+    also remain valid until the context is destroyed. Calling any
+    member after the context is destroyed is undefined behavior.
 
     @par Throwing `post` or `dispatch`
 
@@ -145,7 +149,7 @@ class execution_context;
     @li A @ref task suspending. This includes @ref when_all and
         @ref when_any starting their children, and @ref run moving to
         its executor.
-    @li @ref coro_chain::reset posting an unwind.
+    @li @ref work_item::reset posting an unwind for a held coroutine chain.
     @li A join or a @ref run boundary resuming the coroutine awaiting it.
     @li @ref async_mutex, @ref async_event or @ref async_waker resuming
         a waiter. The trigger may be an unlock, a set, a wake, a stop
@@ -161,7 +165,7 @@ class execution_context;
 
     @tparam E The executor type.
 
-    @see @ref ExecutionContext, @ref execution_context
+    @see @ref ExecutionContext, @ref execution_context, @ref work_item, @ref coro_chain
 */
 // tag::executor_concept[]
 template<class E>

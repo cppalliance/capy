@@ -8,67 +8,52 @@
 //
 
 = Layered Abstractions
-:page-mode: explanation
 
-{cpp} async libraries have traditionally forced users into a single abstraction level, and every choice comes with baggage. You go with templates and you get zero overhead, full optimization, and unreadable error messages that scroll for pages. Compile times explode. You cannot hide implementation behind a compilation boundary, so you have no ABI stability. You go with virtual dispatch and you get readable code, stable ABIs, and a runtime cost that every call path pays whether it needs to or not.
+{cpp} async libraries have traditionally forced you to pick a single abstraction level. Templates give zero overhead and full optimization, at the cost of long diagnostics, slower builds, and headers that leak implementation details across ABI boundaries. Virtual dispatch gives readable code and stable ABIs, at the cost of indirect calls on every path.
 
-This is a false binary. Users need different things at different layers of their system. A protocol parser needs zero-copy buffer access and zero overhead because it runs on every byte of every message. Business logic needs readability because the person maintaining it in two years needs to understand what it does. Library boundaries need ABI stability because you do not want downstream code recompiling every time an internal detail changes.
+Different parts of a system want different tradeoffs. A protocol parser needs zero-copy buffer access and zero overhead because it runs on every byte of every message. Business logic wants readability for future maintainers. Library boundaries want ABI stability so downstream code does not recompile when internals change.
 
-The insight behind Capy's architecture is that users should choose the abstraction level appropriate to each part of their code, and the library should make that choice natural rather than painful.
-
+Capy lets you pick the abstraction level appropriate to each layer and compose them cleanly.
 
 == The Three Layers
 
-The first layer is concepts. These are the template-based interfaces: cpp:ReadStream[], cpp:WriteStream[], cpp:Stream[]. Algorithms written against concepts get full optimization. There is no indirection, no vtable, no allocation overhead. This is what you use for hot inner loops, for protocol parsing, for any path where performance dominates. cpp:write[] is one example: a free function template constrained by cpp:WriteStream[] and cpp:ConstBufferSequence[].
+The first layer is concepts: cpp:ReadStream[], cpp:WriteStream[], and cpp:Stream[]. Algorithms constrained by concepts (such as the cpp:write[] free function template) get full inlining with no indirection, vtable, or allocation overhead, making them ideal for hot inner loops and protocol parsing. The tradeoff is that templates propagate to callers and keep implementations in headers.
 
-The cost is that templates propagate. Every caller sees the full implementation. Compile times grow. You cannot hide this behind a `.cpp` file.
-
-The second layer is xref:glossary.adoc#type-erased[type-erased] wrappers. cpp:any_stream[], cpp:any_read_stream[], cpp:any_write_stream[]. These use a vtable internally, similar to `std::function` but specialized for I/O. You can write an algorithm against `any_stream&` and it compiles once, lives in a single translation unit, and works with any stream type:
+The second layer is xref:glossary.adoc#type-erased[type-erased] wrappers: cpp:any_stream[], cpp:any_read_stream[], and cpp:any_write_stream[]. Each uses an internal vtable so an algorithm written against `any_stream&` compiles once, lives in a `.cpp` file, and works with any stream type:
 
 [source,cpp]
 ----
 include::example$snippets/9a_capy_layering.cpp[tag=any_stream_echo,indent=0]
 ----
 
-The cost is up to five vtable calls per I/O operation, or four when the read or write completes synchronously, since `await_suspend` is skipped whenever `await_ready` returns `true`. For operations dominated by syscalls and network latency, this cost is invisible. For tight loops over in-memory buffers, it matters.
+An I/O operation through a wrapper costs up to five vtable calls, or four when `await_ready` returns `true` and skips `await_suspend`. That cost vanishes behind syscalls and network latency, though it matters in tight loops over in-memory buffers.
 
-The third layer is coroutine type erasure via cpp:task[task<>]. This is the most powerful form of type erasure in the language. Inside a coroutine, when you write `co_await`, everything in the xref:glossary.adoc#awaitable[awaitable] becomes type-erased from the perspective of the caller. The caller sees a `task<>`. A pure virtual function returning `task<>` hides the stream type, the buffer strategy, the algorithm, and the error handling:
+The third layer is coroutine type erasure through cpp:task[task<>]. Inside a coroutine, `co_await` hides the concrete xref:glossary.adoc#awaitable[awaitable] behind a uniform `task<>` return type. A pure virtual function returning `task<>` conceals the stream type, buffer strategy, algorithm, and error handling:
 
 [source,cpp]
 ----
 include::example$snippets/9a_capy_layering.cpp[tag=connection_base,indent=0]
 ----
 
-The SSL derived class performs a TLS handshake inside `do_handshake()`. The TCP derived class just connects. The base class implements all the shared business logic against an `any_stream&` and never knows what is underneath.
-
-This is the layer you use for architectural boundaries. Plugin systems. Transport abstraction. Anything where you want complete separation between the interface and the implementation.
-
+An SSL subclass can perform a TLS handshake inside `do_handshake()` while a TCP subclass simply connects, and the base class implements shared application logic against an `any_stream&` without knowing which transport sits underneath.
 
 == Compilation Boundary Economics
 
-Benchmarks on Corosio gave us hard numbers on the cost of crossing a compilation boundary. The cost is proportional to the size of the coroutine.
+Corosio benchmarks show that the cost of crossing a compilation boundary is proportional to the size of the work behind it. For tiny operations that manipulate a small buffer and return immediately, virtual dispatch and parameter marshalling are a measurable fraction of runtime. For larger operations dominated by syscalls, handshakes, or connection setup, the boundary cost disappears into noise.
 
-For small, fast coroutines - the kind that do a quick buffer manipulation and return - the overhead of virtual dispatch plus parameter marshalling is a significant percentage of total execution time. For larger operations - data transfers dominated by syscalls, protocol handshakes, connection establishment - the boundary cost vanishes into noise.
-
-Use concepts for tight inner operations where the work per call is small. Use type erasure at module boundaries where the work per call is large enough to absorb the overhead. You make that choice based on your profiling data and your architecture requirements.
-
-The user chooses where the boundary falls. Not the library.
-
+Use concepts for tight inner loops where per-call work is small, and type erasure at module boundaries where per-call work is large enough to absorb the indirection.
 
 == Symmetric Transfer and the Pump
 
-xref:glossary.adoc#symmetric-transfer[Symmetric transfer] is the mechanism that allows Corosio to match or beat ASIO callback throughput. When one coroutine completes and its continuation is ready to run, symmetric transfer resumes the continuation's existing xref:glossary.adoc#coroutine-frame[coroutine frame] directly, as a tail call from `await_suspend`. It bypasses the global work queue entirely. ASIO callbacks always go through the queue.
+xref:glossary.adoc#symmetric-transfer[Symmetric transfer] lets Corosio match or beat Asio callback throughput. When a coroutine completes and its continuation is ready, `await_suspend` tail-calls directly into the continuation's existing xref:glossary.adoc#coroutine-frame[coroutine frame], bypassing the work queue entirely whereas Asio callbacks always route through the queue.
 
-The pump mechanism extends this by allowing multiple inline completions before returning to the queue. For throughput-sensitive workloads like HTTP servers, this is significant.
+The pump mechanism extends this by running multiple inline completions before yielding back to the queue, boosting throughput for workloads like HTTP servers at the expense of P99 tail latency for queued work. You can tune the pump or disable it altogether when tail latency matters more than raw throughput.
 
-The trade-off is P99 latency. While the pump is running inline completions, queued work waits. For latency-sensitive workloads, you want to return to the queue more frequently. The pump is configurable. You can disable it entirely for HFT-style workloads that care about tail latency, or let it ramp up for servers that care about throughput.
-
-The frame recycler is a per-thread cache of coroutine frames. Chain workloads that allocate and free frames in sequence benefit from this cache. Fan-out workloads that start many concurrent tasks can exhaust it. The `write_now` pattern addresses this for repeated invocations of the same operation: declare a stack object with a one-element frame cache, and repeated calls reuse that cache without touching the recycler at all. A future cpp:when_all[] could carry its own private frame cache sized to its arity, giving each child a frame from the parent's stash via a TLS hook. Every use case that you make better can make another use case worse. You have to pay attention to that which is not seen.
-
+The frame recycler adds a per-thread cache of coroutine frames. Sequential chain workloads benefit directly, while fan-out workloads can exhaust the cache. The `write_now` pattern addresses repeated calls to the same operation with a one-element frame cache on the stack, avoiding the global recycler. Every optimization trades off against another workload, so measure against your own traffic pattern.
 
 == The Type System as Architecture
 
-Derived classes carry concrete types and implement the operations that differ between transports. Each derived class lives in its own translation unit. The linker only pulls in what is used. No variant that pulls in all transport code. No enum and switch that ties everything together. The type system enforces the separation:
+Derived classes can encapsulate transport-specific setup in separate translation units so the linker pulls in only the transports a binary actually uses:
 
 .Design sketch
 [source,cpp,role=pseudocode]
@@ -83,21 +68,12 @@ ssl_connection conn(ctx, tls_context);
 multi_connection conn(ctx, config);
 ----
 
-This extends naturally to testing. Derive a mock connection that uses Capy's test stream with a fuse for error injection, and a mock timer for deterministic time control. The base class algorithm runs against the mock exactly as it would against a real connection. No conditional compilation, no test-only code paths in production logic, no `#ifdef TESTING`.
-
-A database library built this way can express protocol parsing with zero-copy buffer sinks for the hot path, implement connection logic against type-erased streams for maintainability, let users select TCP vs. SSL vs. Unix at the type level for linker efficiency, and test without linking OpenSSL or running a real server. Every user finds the abstraction level they need.
-
+Testing works the same way: a mock subclass backed by Capy's test stream and fuse runs the base class logic without `#ifdef` branches or test-only code paths in production.
 
 == Choosing the Right Layer
 
-The question that matters is: can a library author look at their problem and immediately see which layer to use? If they have to think about it, something is wrong.
+* *Protocol parsing*: Constrain templates on cpp:ReadStream[] and cpp:WriteStream[] for zero overhead and direct member awaitables without coroutine frame allocation.
+* *Connection management*: Use concrete types like `tcp_socket` for transport-specific operations such as `connect()` and `shutdown()`, and pass them as `io_stream&` into non-template business logic.
+* *Full transport abstraction across a library boundary*: Use cpp:any_stream[]. Because `any_stream` intentionally omits connection management, the protocol logic and connection setup stay cleanly separated across the boundary.
 
-**Protocol parsing:** use the cpp:ReadStream[] and cpp:WriteStream[] concepts as template parameters. Zero overhead. Call member functions whose awaitables do all the work, with no coroutine frame allocation.
-
-**Connection management:** use concrete types like `tcp_socket`. These give you `connect()` and `shutdown()` - the operations that are transport-specific. But the concrete type is derived from `io_stream`, a class that models `capy::Stream`, so you can pass `io_stream&` to a non-template function for the business logic that sits on top of the connection.
-
-**Full transport abstraction across a library boundary:** use cpp:any_stream[]. Complete type erasure, but you lose connection management - there is no `connect()` on an `any_stream`. This means you have to carefully arrange your code so it genuinely requires a physical separation in the Lakos sense. The protocol logic and the connection logic live in separate components, and the type-erased boundary sits between them.
-
-The layers compose. An algorithm written against a cpp:ReadStream[] concept can be called from inside a coroutine that is type-erased behind a cpp:task[task<>], which is dispatched through a virtual function on a base class that holds an cpp:any_stream[]`&`. Nothing leaks through the boundaries unless you want it to.
-
-Capy provides the tools. The user decides where the boundaries go based on what they know about their performance requirements, their compilation budget, and their architecture. The library does not impose a single answer because there is not one.
+These layers compose naturally: a concept-constrained parser can run inside a coroutine returned as a virtual cpp:task[task<>] on a base class holding an cpp:any_stream[]`&`. Capy supplies the primitives so you can place the boundaries where your performance, build-time, and architectural constraints require.

@@ -1,36 +1,35 @@
 = Type-Erasing Awaitables
-:page-mode: explanation
 
 == Overview
 
-The `any_*` wrappers type-erase stream and source concepts so that algorithms can operate on heterogeneous concrete types through a uniform interface. Each wrapper preallocates storage for the xref:glossary.adoc#type-erased[type-erased] xref:glossary.adoc#awaitable[awaitable] at construction time, achieving zero steady-state allocation.
+The `any_*` wrappers type-erase stream and source concepts so algorithms can work across heterogeneous concrete types through a uniform interface. Each wrapper preallocates storage for the xref:glossary.adoc#type-erased[type-erased] xref:glossary.adoc#awaitable[awaitable] at construction time, achieving zero steady-state allocation.
 
-The vtable layout depends on how many async operations the wrapper exposes and whether those operations share an await-return type.
+The vtable layout depends on how many async operations the wrapper exposes and whether those operations share a result type from `await_resume`.
 
 == Single-Operation: Flat Vtable
 
-When a wrapper exposes exactly one async operation (e.g. cpp:any_read_stream[] with `read_some`, or cpp:any_write_stream[] with `write_some`), all function pointers live in a single flat vtable:
+When a wrapper exposes one async operation (such as cpp:any_read_stream[] with `read_some` or cpp:any_write_stream[] with `write_some`), all function pointers fit in a single flat vtable:
 
 .Design sketch
 [source,cpp,role=pseudocode]
 ----
-// Flat vtable -- 64 bytes, one cache line
+// Flat vtable - 64 bytes, one cache line
 struct vtable
 {
-    void (*construct_awaitable)(...);       // 8
-    bool (*await_ready)(void*);            // 8
-    std::coroutine_handle<> (*await_suspend)(void*, ...);     // 8
-    results<size_t> (*await_resume)(void*); // 8
-    void (*destroy_awaitable)(void*);      // 8
-    size_t awaitable_size;                 // 8
-    size_t awaitable_align;                // 8
-    void (*destroy)(void*);                // 8
+    void (*construct_awaitable)(...);                     // 8
+    bool (*await_ready)(void*);                           // 8
+    std::coroutine_handle<> (*await_suspend)(void*, ...); // 8
+    results<size_t> (*await_resume)(void*);               // 8
+    void (*destroy_awaitable)(void*);                     // 8
+    size_t awaitable_size;                                // 8
+    size_t awaitable_align;                               // 8
+    void (*destroy)(void*);                               // 8
 };
 ----
 
-=== Construct in await_ready (any_read_stream)
+=== Construct in `await_ready` (`any_read_stream`)
 
-When there is no outer short-circuit, constructing in `await_ready` lets immediate completions skip `await_suspend` entirely. A chain unwound while suspended never reaches `await_resume`, so the outer awaitable's destructor destroys the inner one; `owns_` marks the outer awaitable that constructed it, since another may be created on the same stream without being awaited:
+When there is no outer short-circuit, constructing in `await_ready` lets immediate completions skip `await_suspend` entirely. Because a chain unwound while suspended never reaches `await_resume`, the outer awaitable's destructor destroys the inner one; `owns_` marks the outer awaitable that constructed it, since another may be created on the same stream without being awaited:
 
 .Design sketch
 [source,cpp,role=pseudocode]
@@ -43,7 +42,7 @@ When there is no outer short-circuit, constructing in `await_ready` lets immedia
 bool await_ready() {
     vt_->construct_awaitable(stream_, cached_awaitable_, buffers);
     awaitable_active_ = owns_ = true;
-    return vt_->await_ready(cached_awaitable_);   // true → no suspend
+    return vt_->await_ready(cached_awaitable_);   // true -> no suspend
 }
 
 std::coroutine_handle<> await_suspend(std::coroutine_handle<> h, await_context const* env) {
@@ -58,9 +57,9 @@ results<size_t> await_resume() {
 }
 ----
 
-=== Short-circuit before constructing (any_write_stream)
+=== Short-Circuit Before Constructing (`any_write_stream`)
 
-When the outer awaitable has a short-circuit (empty buffers), `await_ready` checks it first, so the inner awaitable is never created on the fast path. Otherwise construction proceeds as above:
+When the outer awaitable has a short-circuit (such as empty buffers), `await_ready` checks it first so the inner awaitable is never constructed on the fast path. Otherwise construction proceeds as above:
 
 .Design sketch
 [source,cpp,role=pseudocode]
@@ -83,21 +82,21 @@ results<size_t> await_resume() {
 }
 ----
 
-== Multi-Operation: Per-Construct awaitable_ops
+== Multi-Operation: Per-Construct `awaitable_ops`
 
-When a wrapper exposes more than one async operation, it cannot embed a single set of per-awaitable function pointers in its vtable, because each operation produces a distinct concrete awaitable type. Instead the vtable holds one `construct_*_awaitable` pointer per operation, and each `construct` call returns a pointer to a `static constexpr` ops struct describing the awaitable it just created.
+When a wrapper exposes multiple async operations on one underlying object, each operation produces a different concrete awaitable type, so the vtable cannot embed a single set of per-awaitable function pointers. Instead, the vtable holds one `construct_*_awaitable` pointer per operation, and each `construct` call returns a pointer to a `static constexpr` ops struct describing the awaitable it just created.
 
-Two sub-cases arise, distinguished by whether the operations share an await-return type:
+Two cases arise depending on whether the operations share a result type:
 
-* *Same await-return type* (Boost.Http's `http::any_read_source`: `read_some` and `read` both await-return cpp:results[results<std::size_t>]). One ops struct (`awaitable_ops`) serves both operations; both `construct_*_awaitable` pointers return the same layout.
-* *Different await-return types* (Boost.Http's `http::any_buffer_source`: `pull` await-returns cpp:results[results<std::span<const_buffer>>] while its synthesized `read_some`/`read` await-return `results<std::size_t>`; `http::any_buffer_sink` and `http::any_write_sink` similarly mix `results<>`, `results<std::size_t>`). These need more than one ops struct (e.g. `awaitable_ops` plus `read_awaitable_ops`/`write_awaitable_ops`/`eof_awaitable_ops`), and each `construct` returns the ops matching its result type.
+* *Same result type*: in Boost.Http's `http::any_read_source`, `read_some` and `read` both return cpp:results[results<std::size_t>], so one `awaitable_ops` struct serves both operations.
+* *Different result types*: in Boost.Http's `http::any_buffer_source`, `pull` returns cpp:results[results<std::span<const_buffer>>] while `read_some` and `read` return `results<std::size_t>` (and `http::any_buffer_sink` and `http::any_write_sink` similarly mix `results<>` and `results<std::size_t>`). These require distinct ops structs (such as `awaitable_ops` alongside `read_awaitable_ops`, `write_awaitable_ops`, and `eof_awaitable_ops`), and each `construct` returns the ops struct matching its result type.
 
-Capy's own multi-operation wrapper avoids this problem entirely. cpp:any_stream[] exposes two operations, `read_some` and `write_some`, but does not build a shared per-construct ops table for them: it inherits from cpp:any_read_stream[] and cpp:any_write_stream[], composing two independent flat, single-operation vtables. Per-construct ops are needed only when multiple operations act on one shared inner source or sink object.
+Capy's own multi-operation wrapper avoids this indirection. cpp:any_stream[] exposes `read_some` and `write_some` by inheriting from cpp:any_read_stream[] and cpp:any_write_stream[], composing two independent flat, single-operation vtables rather than sharing a per-construct ops table.
 
 .Design sketch
 [source,cpp,role=pseudocode]
 ----
-// Per-awaitable dispatch -- one struct per await-return type
+// Per-awaitable dispatch - one struct per result type
 struct awaitable_ops
 {
     bool (*await_ready)(void*);
@@ -106,7 +105,7 @@ struct awaitable_ops
     void (*destroy)(void*);
 };
 
-// Vtable -- one construct_* pointer per operation
+// Vtable - one construct_* pointer per operation
 struct vtable
 {
     awaitable_ops const* (*construct_read_some_awaitable)(...);
@@ -117,7 +116,7 @@ struct vtable
 };
 ----
 
-The inner awaitable is constructed in `await_suspend`. Outer `await_ready` handles short-circuits (e.g. empty buffers) before the inner type is ever created:
+The inner awaitable is constructed in `await_suspend`, letting outer `await_ready` handle short-circuits (such as empty buffers) before creating the inner type:
 
 .Design sketch
 [source,cpp,role=pseudocode]
@@ -129,13 +128,13 @@ bool await_ready() const noexcept {
 std::coroutine_handle<> await_suspend(std::coroutine_handle<> h, await_context const* env) {
     active_ops_ = vt_->construct_read_some_awaitable(source_, cached_awaitable_, buffers_);
     if(active_ops_->await_ready(cached_awaitable_))
-        return h;                        // immediate → resume caller
+        return h;                        // immediate -> resume caller
     return active_ops_->await_suspend(cached_awaitable_, h, env);
 }
 
 results<size_t> await_resume() {
     if(!active_ops_)
-        return {std::error_code(), 0};                  // short-circuited
+        return {std::error_code(), 0};   // short-circuited
     auto r = active_ops_->await_resume(cached_awaitable_);
     active_ops_->destroy(cached_awaitable_);
     active_ops_ = nullptr;
@@ -145,30 +144,30 @@ results<size_t> await_resume() {
 
 == Cache Line Analysis
 
-Immediate completion path, where the inner `await_ready` returns true:
+On the immediate completion path where the inner `await_ready` returns `true`:
 
 [role=figure]
 ----
 Flat (any_read_stream, any_write_stream): 2 cache lines
   LINE 1  object        stream_, vt_, cached_awaitable_, ...
-  LINE 2  vtable        construct → await_ready → await_resume → destroy
-                         (contiguous, sequential access, prefetch-friendly)
+  LINE 2  vtable        construct -> await_ready -> await_resume -> destroy
+                        (contiguous, sequential access, prefetch-friendly)
 
 Composed flat (any_stream = any_read_stream + any_write_stream): 2 cache
 lines per operation
   read_some and write_some each hit their own base's 2-line flat vtable
-  independently -- no shared ops table, because the two operations
+  independently - no shared ops table, because the two operations
   already live in two separate single-operation wrappers.
 
 Per-construct ops (Boost.Http's any_read_source, any_buffer_source,
-                   any_buffer_sink, any_write_sink):  3 cache lines
+                   any_buffer_sink, any_write_sink): 3 cache lines
   LINE 1  object        source_, vt_, cached_awaitable_, active_ops_, ...
   LINE 2  vtable        construct_*_awaitable pointers
-  LINE 3  awaitable_ops await_ready → await_suspend → await_resume → destroy
-                         (separate .rodata address, defeats spatial prefetch)
+  LINE 3  awaitable_ops await_ready -> await_suspend -> await_resume -> destroy
+                        (separate .rodata address, defeats spatial prefetch)
 ----
 
-The flat layout keeps all per-awaitable function pointers adjacent to `construct_awaitable` in a single 64-byte structure. The per-construct layout places `vtable` and the returned `awaitable_ops` at unrelated addresses in `.rodata`, adding one cache miss on the hot path.
+The flat layout keeps all per-awaitable function pointers adjacent to `construct_awaitable` in one 64-byte structure. The per-construct layout places `vtable` and `awaitable_ops` at separate addresses in `.rodata`, adding one cache miss on the hot path.
 
 == When to Use Which
 
@@ -181,19 +180,15 @@ The flat layout keeps all per-awaitable function pointers adjacent to `construct
   cpp:any_write_stream[] (`write_some`)
 
 | Composed flat vtables (multiple operations via inheritance from single-operation wrappers)
-| cpp:any_stream[] (`read_some` via cpp:any_read_stream[]; `write_some` via cpp:any_write_stream[] -- two independent flat vtables, no shared ops table)
+| cpp:any_stream[] (`read_some` via cpp:any_read_stream[]; `write_some` via cpp:any_write_stream[] - two independent flat vtables, no shared ops table)
 
-| Per-construct ops, single ops struct (multiple operations, all sharing one await-return type)
-| Boost.Http's `http::any_read_source` (`read_some`, `read` -- both cpp:results[results<size_t>])
+| Per-construct ops, single ops struct (multiple operations, all sharing one result type)
+| Boost.Http's `http::any_read_source` (`read_some`, `read` - both cpp:results[results<size_t>])
 
-| Per-construct ops, multiple ops structs (operations differ in await-return type)
-| Boost.Http's `http::any_buffer_source` (`pull` → cpp:results[results<span>]; synthesized `read_some`/`read` → `results<size_t>`) +
-  `http::any_buffer_sink` (`commit`/`commit_eof` → `results<>`; `write_some`/`write` → `results<size_t>`) +
-  `http::any_write_sink` (`write_some`/`write` → `results<size_t>`; `write_eof()` → `results<>`)
+| Per-construct ops, multiple ops structs (operations differ in result type)
+| Boost.Http's `http::any_buffer_source` (`pull` -> cpp:results[results<span>]; synthesized `read_some`/`read` -> `results<size_t>`) +
+  `http::any_buffer_sink` (`commit`/`commit_eof` -> `results<>`; `write_some`/`write` -> `results<size_t>`) +
+  `http::any_write_sink` (`write_some`/`write` -> `results<size_t>`; `write_eof()` -> `results<>`)
 |===
 
-== Why the Flat Layout Cannot Scale
-
-With multiple operations against a shared inner object, each `construct` call produces a different concrete awaitable type. The per-awaitable function pointers (`await_ready`, `await_suspend`, `await_resume`, `destroy`) must match the type that was constructed. Embedding the four function pointers directly in the vtable, as the flat layout does, would require one full set per operation. That is workable for one operation and unwieldy for four.
-
-This scaling problem is specific to wrappers with several operations on one inner object. cpp:any_stream[] never hits it: its two operations belong to two separate bases. Each base is a flat single-operation wrapper with its own vtable, and both view the same stream.
+Embedding the four per-awaitable pointers (`await_ready`, `await_suspend`, `await_resume`, `destroy`) directly in the vtable only scales to one operation because each operation creates a distinct concrete awaitable type. When several operations act on a single inner object, per-construct `awaitable_ops` avoids multiplying the vtable size; cpp:any_stream[] avoids the tradeoff altogether because its two operations sit in separate single-operation base classes viewing the same stream.

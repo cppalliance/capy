@@ -1,264 +1,48 @@
+//
+// Copyright (c) 2025 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
 = Capy
-:page-mode: explanation
 
-include::partial$diagram-style.adoc[]
+Capy is a compiled {cpp}20 library for writing asynchronous, event-driven programs with coroutines, buffers, and streams.
+Instead of chaining callbacks or passing executors and cancellation tokens through every function signature, you write sequential-looking coroutine code while Capy keeps each coroutine on its executor, handles structured error reporting, and cleans up on teardown.
 
-Capy is a compiled C++20 library providing abstractions, vocabulary types, and idioms needed
-to write programs with event-driven control flows, such as I/O.
-It makes those programs efficient and manageable: structured and hard to get wrong.
+== What Capy Gives You
 
-A task describes the control flow as sequential code, familiar to programmers.
-The executor queues and resumes it behind the scenes.
+* *Lazy coroutines*: cpp:task[task<T>] starts suspended and runs only when awaited or launched, propagating its executor, stop token, and frame allocator down the call chain.
+* *Non-owning buffers*: cpp:const_buffer[], cpp:mutable_buffer[], and buffer sequence concepts model contiguous and scatter/gather I/O regions without copying bytes.
+* *Streams and type erasure*: concepts such as cpp:ReadStream[], cpp:WriteStream[], and cpp:Stream[], paired with type-erased wrappers like cpp:any_stream[] so protocol code lives in `.cpp` files and compiles fast.
+* *Executors, strands, and coordination*: cpp:thread_pool[], cpp:strand[], cpp:run_async[], cpp:run[], cpp:when_all[], cpp:when_any[], cpp:async_mutex[], and cpp:async_event[] control where coroutines run and how they synchronize.
+* *Deterministic testing*: the `capy::test` utilities - including cpp:test::stream[] and cpp:test::fuse[] - let you drive asynchronous flows and inject errors at exact points in unit tests without touching the network.
 
-I/O operations are represented via the concept of a _stream_ which consumes and populates _buffer sequences_.
-You also get xref:glossary.adoc#type-erased[type-erased] wrappers for streams, so that programs can compile quickly, without triggering
-excessive template instantiations.
+Capy provides the coroutine, buffer, and stream layer, and pairs with a backend library for concrete OS I/O.
+Use it alongside Corosio for portable sockets, timers, and acceptors, or connect your own `epoll`, `io_uring`, IOCP, or custom event loop through Capy's awaitable and executor concepts.
 
-It offers task synchronization mechanisms at several levels.
-Low-level ones include async mutexes and events.
-High-level ones include _strands_, cpp:when_all[]/cpp:when_any[] "joins", and the resume-on-the-same-executor guarantee.
+== A First Taste: Asynchronous Echo
 
-Libraries that want to provide concrete I/O implementations, like those based on `epoll` or `io_uring`,
-can plug into Capy through the cpp:ContextAwaitable[] protocol.
-The protocol describes how tasks can be scheduled, canceled, and allocated in memory.
-
-You also get the testing tools that allow you to test your asynchronous flows in a deterministic way.
-
-
-== What Capy is Not
-
-While Capy offers algorithms and interfaces for dealing with I/O, 
-it does not itself provide any xref:glossary.adoc#io-backend[I/O backend] (like a wrapper over `epoll` or `io_uring`).
-For that, you need to use Capy in tandem with a Capy-conformant library. 
-This can be either your home-grown one or Corosio.
-
-
-
-== Quick Example
+Here is a complete echo coroutine written against cpp:any_stream[].
+Notice how the function takes only the stream - the executor and stop token travel implicitly with the coroutine:
 
 [source,cpp]
 ----
 include::example$programs/index_page_echo.cpp[tag=full]
 ----
-<.> The cpp:task[task<>] return type defines a coroutine that starts suspended. cpp:any_stream[] is a type-erased wrapper that works with any concrete stream implementation.
-<.> Each `co_await` suspends until the I/O operation completes. The result is a cpp:results[], which the xref:glossary.adoc#structured-bindings[structured binding] unpacks into `ec` and `n`. See xref:4.coroutines/4k.results.adoc[The results Type].
-<.> This example throws. A task can also report the error as a value. See cpp:results[].
-<.> The condition `cond::eof` indicates reaching the end of the stream.
+<.> `capy::task<void>` makes `echo` a lazy coroutine: calling `echo(s)` builds the task without running its body until it is awaited or launched. `capy::any_stream&` is a type-erased wrapper (similar to `std::function`, but for streams), so `echo` works with any concrete stream - a real TCP socket in production or a mock stream in tests - without becoming a template.
+<.> `co_await` pauses `echo` without blocking the current thread while `read_some` waits for data, then resumes right here on the same executor once bytes arrive. `capy::make_buffer(buf)` wraps `buf` in a non-owning view, and the operation returns a cpp:results[] value that structured binding unpacks into the error code `ec` and byte count `n`.
+<.> `capy::write` sends all `n` bytes in `capy::const_buffer(buf, n)` back to the stream before checking `ec`, because `read_some` can deliver the final bytes of a message alongside end-of-stream (and if `n` is `0`, `write` finishes immediately). Any write failure throws `std::system_error(wec)`.
+<.> `capy::cond::eof` is a portable error condition for reaching the end of the stream. When the peer closes cleanly, `echo` exits with `co_return` (the coroutine counterpart to `return`); any other read error throws `std::system_error(ec)`.
 
+== What You Will Learn
 
-[#protocol-anatomy]
-== Protocol Anatomy
-
-Capy serves three audiences:
-
-* *Application developers* write tasks that do the work of a program.
-  Some of them write protocol libraries, such as HTTP or WebSocket, on top of streams.
-* *Framework authors* write task types and the functions that start them.
-* *I/O library authors* write the xref:glossary.adoc#io-awaitable[I/O awaitables] that connect Capy to an I/O backend, an event loop, or another async library.
-
-All three share one model of how a task runs.
-This section shows that model, and then what each audience needs from it.
-
-[#how-a-task-runs]
-=== How a Task Runs
-
-The diagram follows one task from start to finish.
-The task, `my_task`, awaits a child task.
-The child awaits an I/O operation, such as a socket read.
-
-[mermaid]
-----
-sequenceDiagram
-    autonumber
-    accTitle: How a task runs
-    accDescr: A caller starts my_task through run_async. my_task awaits a child task, which awaits an I/O awaitable. The thread returns to the executor while the operation is pending. When the I/O backend completes the operation, the I/O awaitable posts the child to the executor, which resumes it. The child returns to my_task, and my_task's result goes to the completion handler.
-    participant C as Caller
-    participant R as run_async
-    participant X as Executor
-    participant P as my_task
-    participant K as child
-    participant A as I/O awaitable
-    participant B as I/O backend
-    C->>R: run_async(ex)(my_task())
-    R->>X: dispatch(my_task)
-    X->>P: resume
-    P->>K: co_await child()
-    K->>A: co_await read_some(buf)
-    A->>B: start the operation
-    A-->>X: suspend, the thread is free
-    B->>A: the operation completes
-    A->>X: post(child)
-    X->>K: resume with the result
-    K->>P: co_return
-    P->>R: co_return
-    R->>R: call the completion handler
-----
-
-. The caller passes an xref:glossary.adoc#executor[executor] and a task to cpp:run_async[].
-  The task does not run yet, because every task starts suspended.
-. cpp:run_async[] gives the task its environment, an cpp:await_context[].
-  The environment holds the executor, a xref:glossary.adoc#stop-token[stop token], a xref:glossary.adoc#frame-allocator[frame allocator], and the owner of the xref:glossary.adoc#segment[segment].
-  The owner unwinds the segment if it is xref:glossary.adoc#abandon[abandoned], as xref:4.coroutines/4j.lifetimes.adoc#_who_owns_a_suspended_coroutine[Who Owns a Suspended Coroutine] explains.
-  Then cpp:run_async[] calls cpp:Executor::dispatch[dispatch] on the executor.
-. The executor resumes `my_task`.
-  If it is safe to resume the task at once, for example because the call is on the executor's own thread, the executor does so.
-  If it is not safe, the executor queues the task to resume later.
-. `my_task` awaits `child()`.
-  The child gets the same environment.
-  Control transfers directly to the child, without the executor.
-  This direct transfer is called _symmetric transfer_.
-. The child awaits an I/O awaitable.
-  The I/O awaitable keeps the executor from the environment.
-. The I/O awaitable starts the operation in the I/O backend.
-. The child suspends, and the thread goes back to the executor.
-  The executor can run other work while the operation is pending.
-. Later, the I/O backend reports that the operation is complete.
-  This report can arrive on any thread.
-. The I/O awaitable posts the child to the executor with cpp:Executor::post[post], or dispatches it with cpp:Executor::dispatch[dispatch].
-  It never resumes the child directly.
-. The executor resumes the child.
-  The `co_await` expression gives the result of the operation to the child.
-. The child finishes, and control transfers directly back to `my_task`.
-  `my_task` is on the same executor, because the child used the environment of `my_task`.
-. `my_task` finishes, and control goes back to cpp:run_async[].
-. cpp:run_async[] calls the xref:glossary.adoc#completion-handler[completion handler] with the result of `my_task`.
-
-Steps 9 and 10 keep the
-xref:4.coroutines/4d.executors.adoc#the-same-executor-invariant[same-executor invariant]:
-a task always resumes on the executor it started with.
-xref:glossary.adoc#cancellation[Cancellation] follows the same path, with a stop request in place of the completion.
-xref:4.coroutines/4f.cancellation.adoc#the-cancellation-sequence[The Cancellation Sequence]
-shows it.
-
-The program below runs this sequence and prints one line for each arrow.
-It exits with an error if the order differs from the diagram, so the test suite checks the diagram.
-
-.A program that runs the sequence
-[%collapsible]
-====
-[source,cpp]
-----
-include::example$programs/index_page_trace.cpp[tag=full]
-----
-====
-
-=== Application Developers
-
-You write `my_task` and `child`.
-The rest of the diagram is Capy, or an I/O library such as Corosio.
-
-* Code between two `co_await` expressions runs like ordinary sequential code.
-  Each `co_await` is a point where the task can suspend.
-* A task resumes on the executor it started with.
-  State that only one task uses needs no lock.
-  State that tasks share on a thread pool needs a strand or an cpp:async_mutex[].
-  xref:4.coroutines/4l.synchronization.adoc[Synchronization Primitives] compares the options.
-* Start top-level work from `main` with cpp:run_async[].
-  Inside a task, await other tasks directly.
-  To start a child task on a different executor, await it through cpp:run[].
-* Run tasks concurrently with cpp:when_all[] and cpp:when_any[].
-* To cancel work, pass a stop token to cpp:run_async[].
-  Operations that stop early report cpp:cond::canceled[cond::canceled].
-  To check for a stop request inside a task, read the token with `co_await` cpp:this_coro::stop_token[this_coro::stop_token].
-* An object that a task refers to must stay alive until the task finishes.
-  xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership] gives the rules for parameters, lambda captures, and buffers.
-* Stop work and wait for it to finish before you destroy the xref:glossary.adoc#execution-context[execution context] that it runs on.
-  Destroying the context abandons the chains that are still suspended in it.
-  Their frames are destroyed without resuming, so they deliver no result and call no completion handler.
-
-Read next:
-
-* xref:4.coroutines/4b.tasks.adoc[The task Type]
-* xref:4.coroutines/4c.launching.adoc[Starting Coroutines]
-* xref:4.coroutines/4g.composition.adoc[Concurrent Composition]
-* xref:4.coroutines/4i.lambda-captures.adoc[Lambda Coroutine Captures]
-* xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership]
-* The xref:8.examples/8a.hello-task.adoc[Hello Task], xref:8.examples/8g.parallel-fetch.adoc[Parallel Fetch], and xref:8.examples/8f.timeout-cancellation.adoc[Timeout with Cancellation] examples
-
-==== Protocol Libraries
-
-If you write a protocol library, such as HTTP or WebSocket, your `child` implements the protocol on a stream.
-Your caller supplies the stream, and an I/O library supplies the I/O awaitables.
-
-* Write the protocol against the cpp:ReadStream[] and cpp:WriteStream[] concepts.
-  To keep the protocol out of headers, write it against the type-erased cpp:any_stream[] instead.
-* The executor and the stop token reach your task through `co_await`.
-  Your functions do not take them as parameters.
-* Each stream operation returns a cpp:results[] that holds an error code and a byte count. See xref:4.coroutines/4k.results.adoc[The results Type].
-  A read can return bytes and an error together.
-  The stream only reports what happened.
-  Your protocol decides whether the result is a success or a failure, for example whether a partial message is usable.
-* Compare the error code with the conditions in cpp:cond[], for example cpp:cond::eof[cond::eof] at the end of the data.
-* When a stop is requested, a pending operation fails with an error that compares equal to cpp:cond::canceled[cond::canceled].
-  This error means that a caller asked for the stop, not that the protocol failed.
-  Do not retry the operation.
-  Return the error to your caller.
-* Test the protocol with the xref:glossary.adoc#mock-stream[mock streams] in `capy::test`.
-  The mock streams run without an I/O backend and can inject errors.
-
-Read next:
-
-* xref:6.streams/6a.concepts.adoc[Stream Concepts]
-* xref:6.streams/6b.wrappers.adoc[Type-Erased Wrappers]
-* xref:7.testing/7.intro.adoc[Testing]
-* xref:9.design/9a.CapyLayering.adoc[Layered Abstractions]
-* The xref:8.examples/8d.mock-stream-testing.adoc[Mock Stream Testing] and xref:8.examples/8e.type-erased-echo.adoc[Type-Erased Echo] examples
-
-=== Framework Authors
-
-You write the task type, such as cpp:task[task<T>], and the functions that start tasks, such as cpp:run_async[].
-In the diagram, you write the `run_async` participant and the transfers between tasks: steps 2, 4, and 11 to 13.
-
-* A task type is a cpp:ContextAwaitable[], so that other tasks can await it.
-  It is also an cpp:ContextRunnable[], so that functions such as cpp:run_async[] can start it.
-* Derive the promise type from cpp:context_awaitable_promise_base[].
-  The base allocates the xref:glossary.adoc#coroutine-frame[coroutine frame] with the current frame allocator and stores the environment.
-  It also answers `co_await this_coro::...` queries, and passes every other xref:glossary.adoc#awaitable[awaitable] to the `transform_awaitable` of your promise.
-* The base's `transform_awaitable` passes the environment to each I/O awaitable through its two-argument `await_suspend`.
-  An override of `transform_awaitable` hands ContextAwaitables back to the base's.
-* An awaited child task gets the same environment, and it returns to its parent by symmetric transfer.
-  So the parent continues on the same executor.
-* A function that starts tasks creates the environment: an executor, a stop token, a frame allocator, and an owner.
-  It must set the frame allocator before the task's frame is allocated.
-  xref:4.coroutines/4h.allocators.adoc#two-call-rationale[Frame Allocators] explains why cpp:run_async[] uses two calls for this.
-* The function must also own the xref:glossary.adoc#segment[segment] that it starts, by deriving its promise from cpp:root_promise_base[] and calling `bind_chain`, so that a holder can abandon the segment.
-  cpp:run_async[], cpp:run[] on another executor, and each branch of cpp:when_all[] and cpp:when_any[] own their segments already.
-* To store an executor without its type, use cpp:executor_ref[].
-
-Read next:
-
-* xref:4.coroutines/4b.tasks.adoc[The task Type]
-* xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol]
-* xref:4.coroutines/4h.allocators.adoc[Frame Allocators]
-* xref:4.coroutines/4j.lifetimes.adoc#_who_owns_a_suspended_coroutine[Who Owns a Suspended Coroutine]
-* xref:9.design/9l.RunApi.adoc[Run API]
-* xref:8.examples/8r.early-quitter.adoc[Writing Your Own Task Type (Early Quitter)]
-
-=== I/O Library Authors
-
-In the diagram, you write the I/O awaitable, and sometimes the I/O backend and the executor.
-
-* The I/O awaitable implements the cpp:ContextAwaitable[] protocol.
-  Its `await_suspend` receives the xref:glossary.adoc#coroutine-handle[coroutine handle] and the cpp:await_context[].
-* Keep the executor from the environment.
-  When the operation completes, resume the coroutine through that executor.
-  Park the handle via `env->park(h)` to obtain a cpp:coro_chain[], and pass it to cpp:Executor::post[post] or cpp:Executor::dispatch[dispatch].
-  If the awaitable is torn down without resuming, destroying or resetting the cpp:coro_chain[] unwinds the chain automatically.
-  Never call `resume()` on the handle directly.
-* Register a `std::stop_callback` on the stop token of the environment.
-  The callback runs on the thread that requests the stop.
-  If a stop was already requested, it runs at once, inside the constructor of the callback.
-  It can run at the same time as the completion of the operation.
-  Only one of them may resume the coroutine, so each one must first win an atomic claim.
-* An executor implements the cpp:Executor[] concept.
-  Its `context()` returns the cpp:execution_context[] that created it.
-  An event loop that runs coroutines resumes each queued cpp:work_item[] with `w.resume()`, which restores a coroutine chain's frame allocator automatically.
-* An execution context that is destroyed with work still queued destroys or resets each queued cpp:work_item[] instead of resuming it.
-* To start Capy tasks from another event loop, use cpp:run_async[] with an executor for that loop.
-
-Read next:
-
-* xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol]
-* xref:4.coroutines/4f.cancellation.adoc#stoppable-awaitables[Implementing Stoppable Awaitables]
-* xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts]
-* The xref:8.examples/8n.custom-executor.adoc[Custom Executor], xref:8.examples/8q.gui-integration.adoc[GUI Integration], xref:8.examples/8o.sender-bridge.adoc[Bridging a P2300 Sender], and xref:8.examples/8p.asio-use-capy.adoc[Calling Asio from a Capy Coroutine] examples
+* *xref:getting-started.adoc[Getting Started]*: compiler requirements, header conventions, CMake integration, and building and running your first Capy program.
+* *xref:1.foundations/1a.asynchrony.adoc[Foundations]*: why asynchronous programs exist and how {cpp}20 coroutines work under the hood.
+* *xref:2.tutorials/2a.first-task.adoc[Tutorials]*: hands-on, runnable programs covering tasks, executors, streams, buffers, cancellation, and testing.
+* *xref:3.guide/3a.tasks-and-results.adoc[User Guide]*: every Capy facility explained step by step in dependency order, from tasks and results to synchronization and deterministic testing.
+* *xref:4.extending/4a.context-awaitable.adoc[Extending Capy]*: building custom awaitables, executors, frame allocators, task types, and adapters for foreign async systems.
+* *xref:9.design/9.intro.adoc[Design Rationale]* and *xref:reference-overview.adoc[API Reference]*: architectural tradeoffs behind Capy's concepts and the full API index.

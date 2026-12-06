@@ -111,8 +111,9 @@ namespace capy {
     the stop token. Otherwise a pending stop request completes the wait
     with `error::canceled`. When a stop request races with `unlock()`,
     whichever reaches the waiter first decides the result. If the mutex
-    is destroyed before a granted waiter resumes, that waiter completes
-    with `error::canceled` instead.
+    is destroyed while waiters are suspended or before a granted waiter
+    resumes, those waiters complete with `error::canceled` instead (or
+    are abandoned if their executor can no longer run them).
 
     @par Zero Allocation
 
@@ -123,8 +124,12 @@ namespace capy {
     Distinct objects: Safe.@n
     Shared objects: Unsafe.
 
-    The mutex operations are designed for single-threaded use on one
-    executor. The stop callback may fire from any thread.
+    All operations on a shared `async_mutex` (`lock()`, `scoped_lock()`,
+    `unlock()`, `is_locked()`, and destruction), as well as destroying
+    a suspended waiter, must run on a single-threaded executor or a
+    shared @ref strand. Awaiting `lock()` or `scoped_lock()` directly
+    on a multi-threaded executor without a shared strand is undefined
+    behavior. The waiter's stop callback may fire from any thread.
 
     This type is non-copyable and non-movable because suspended
     waiters hold intrusive pointers into the mutex's internal list.
@@ -132,6 +137,7 @@ namespace capy {
     @par Example
     @par !example example
 
+    @see @ref async_event, @ref async_waker, @ref strand
 */
 class async_mutex
 {
@@ -222,7 +228,8 @@ public:
             awaiter resumed, passes the lock to the next waiter.
 
             @pre If the awaiter is currently queued or granted, destruction
-                must run serialized with the mutex's operations.
+                must run serialized with the mutex's operations (on the
+                same single-threaded executor or shared @ref strand).
         */
         ~lock_awaiter()
         {
@@ -347,7 +354,8 @@ public:
             enqueuing it. A returned `std::noop_coroutine()` leaves the
             coroutine suspended and returns control to the resumer.
 
-            @return `h` if stop was already requested, else `noop_coroutine()`.
+            @return `h` if stop was already requested; otherwise
+                `std::noop_coroutine()`.
         */
         std::coroutine_handle<>
         await_suspend(
@@ -376,7 +384,8 @@ public:
             result means the stop token won the race or the mutex was
             destroyed. The mutex is then not held.
 
-            @return Empty if the lock is now held, else `error::canceled`.
+            @return `results<>` - empty if the lock is now held, or
+                `error::canceled` if canceled or the mutex was destroyed.
         */
         [[nodiscard]] results<> await_resume() noexcept
         {
@@ -412,7 +421,13 @@ public:
         async_mutex* m_;
 
     public:
-        /// Destroy the guard, unlocking the mutex if it holds one.
+        /** Destroy the guard, unlocking the mutex if it holds one.
+
+            @pre If `*this` holds a mutex, that mutex must still be alive
+                and locked, and destruction must run serialized with the
+                mutex's operations (on the same single-threaded executor or
+                shared @ref strand).
+        */
         ~lock_guard()
         {
             if(m_)
@@ -537,7 +552,8 @@ public:
             enqueuing it. A returned `std::noop_coroutine()` leaves the
             coroutine suspended and returns control to the resumer.
 
-            @return `h` if stop was already requested, else `noop_coroutine()`.
+            @return `h` if stop was already requested; otherwise
+                `std::noop_coroutine()`.
         */
         std::coroutine_handle<>
         await_suspend(
@@ -551,8 +567,8 @@ public:
 
             The result destructures as `[ec, guard]`. On success `ec` is
             empty and `guard` holds the mutex, releasing it when destroyed.
-            If the wait was canceled, `ec` is `error::canceled` and `guard`
-            holds no mutex.
+            If the wait was canceled or the mutex was destroyed, `ec` is
+            `error::canceled` and `guard` holds no mutex.
 
             @return A `results<lock_guard>` holding the outcome and guard.
         */
@@ -580,7 +596,10 @@ public:
         `error::canceled` instead, holding nothing.
 
         @pre No coroutine holds the lock, other than a waiter handed it
-        but not yet resumed.
+        by `unlock()` but not yet resumed.
+
+        @note If posting a waiter's resumption throws, `std::terminate`
+        is called.
     */
     ~async_mutex()
     {
@@ -633,7 +652,9 @@ public:
 
     /** Return an awaiter that acquires the mutex.
 
-        @return An awaitable that await-returns `(error_code)`.
+        @return An awaitable yielding `results<>` (`std::tuple<std::error_code>`),
+            empty on acquisition or `error::canceled` if canceled or the
+            mutex is destroyed.
     */
     lock_awaiter lock() noexcept
     {
@@ -642,7 +663,10 @@ public:
 
     /** Return an awaiter that acquires the mutex with RAII.
 
-        @return An awaitable that await-returns `(error_code,lock_guard)`.
+        @return An awaitable yielding `results<lock_guard>`
+            (`std::tuple<std::error_code, lock_guard>`), empty with an
+            active guard on acquisition, or `error::canceled` with an
+            empty guard if canceled or the mutex is destroyed.
     */
     lock_guard_awaiter scoped_lock() noexcept
     {
@@ -651,12 +675,15 @@ public:
 
     /** Release the mutex.
 
-        If waiters are queued, the next eligible waiter is
-        resumed with the lock held. Canceled waiters are
-        skipped. If no eligible waiter remains, the mutex
-        becomes unlocked.
+        If waiters are queued, the next eligible waiter is posted to its
+        executor to resume with the lock held. Canceled waiters are
+        skipped. If no eligible waiter remains, the mutex becomes
+        unlocked.
 
         @pre The calling coroutine holds the lock.
+
+        @note If posting a waiter's resumption throws, `std::terminate`
+        is called.
     */
     void unlock() noexcept
     {

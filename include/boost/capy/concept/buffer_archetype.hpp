@@ -19,10 +19,10 @@ namespace capy {
 
 /** Satisfies `ConstBufferSequence` without being default-constructible.
 
-    This type satisfies @ref ConstBufferSequence but cannot be
-    default-constructed. Use it only as an unevaluated parameter
-    type in `requires`-clauses, to verify that a function template
-    accepts any ConstBufferSequence.
+    This type satisfies @ref ConstBuffer and @ref ConstBufferSequence,
+    and cannot be default-constructed. Use it only as an unevaluated
+    parameter type in `requires`-clauses, to verify that a function
+    template accepts any ConstBufferSequence.
 
     @par Example
     @par !example example
@@ -70,10 +70,10 @@ struct const_buffer_archetype
 
 /** Satisfies `MutableBufferSequence` without being default-constructible.
 
-    This type satisfies @ref MutableBufferSequence but cannot be
-    default-constructed. Use it only as an unevaluated parameter
-    type in `requires`-clauses, to verify that a function template
-    accepts any MutableBufferSequence.
+    This type satisfies @ref MutableBuffer and @ref MutableBufferSequence,
+    and cannot be default-constructed. Use it only as an unevaluated
+    parameter type in `requires`-clauses, to verify that a function
+    template accepts any MutableBufferSequence.
 
     @par Example
     @par !example example

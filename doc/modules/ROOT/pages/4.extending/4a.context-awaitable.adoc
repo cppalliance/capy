@@ -1,0 +1,221 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= The ContextAwaitable Protocol and Custom Awaitables
+
+If you are building a library of sockets, timers, GPU queues, or synchronization primitives on top of Capy, your awaitables need more than a bare `std::coroutine_handle<>`.
+Standard {cpp}20 coroutines pass only the caller's handle to `await_suspend`:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=std_await_suspend,indent=0]
+----
+
+An asynchronous operation in real code needs three more pieces from its caller:
+
+* *Executor* - where completions must be dispatched so the caller resumes on the right thread or strand.
+* *Stop token* - how cooperative cancellation reaches an in-flight wait.
+* *Frame allocator* - which memory resource allocates downstream coroutine frames.
+
+Capy delivers all three through a single two-argument `await_suspend` signature: the cpp:ContextAwaitable[] protocol.
+
+== Why Forward Propagation?
+
+There are two ways a coroutine framework can supply execution context to an awaited operation:
+
+* *Backward query*: the awaitable inspects the calling coroutine's promise (for example, by storing a typed promise pointer or querying a receiver). That couples the awaitable to the caller's concrete promise type and breaks down at type-erased boundaries like cpp:any_stream[].
+* *Forward propagation*: the caller passes its environment downward into `await_suspend(h, env)`.
+
+Capy uses *forward propagation*.
+When a cpp:task[task<T>] executes `co_await child`, its promise's `await_transform` wraps `child` in an awaiter that forwards the caller's `await_context const*`:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=context_flow,indent=0]
+----
+
+Because the interface is just a two-argument `await_suspend`, any awaitable works with any task type built on cpp:context_awaitable_promise_base[], and type-erased wrappers never need to know the concrete executor type.
+It also acts as a shared vocabulary: any coroutine library that speaks this two-argument `await_suspend` can interoperate across `co_await` without pairwise adapters.
+(See xref:9.design/9q.WhyNotStdExecution.adoc[Why Not std::execution?] for how forward propagation compares with sender/receiver backward queries.)
+
+== The `ContextAwaitable` Concept
+
+A type `A` satisfies cpp:ContextAwaitable[] (`<boost/capy/concept/context_awaitable.hpp>`) when:
+
+* `A` is a move-constructible object type (`std::is_object_v<A> && std::move_constructible<A>`).
+* `a.await_ready()` returns `bool` (`std::same_as<bool>`).
+* `a.await_suspend(h, env)` accepts `(std::coroutine_handle<>, await_context const*)` and returns a type satisfying cpp:AwaitSuspendResult[].
+* `a.await_resume()` is well-formed.
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=two_arg_await_suspend,indent=0]
+----
+
+Notice that a `ContextAwaitable` does not need a coroutine frame or a `promise_type` of its own.
+I/O operations, timers, and synchronization waiters satisfy `ContextAwaitable` directly as plain structs.
+Tasks that *do* own a coroutine frame and can be started from non-coroutine launchers such as cpp:run_async[] refine `ContextAwaitable` with cpp:ContextRunnable[] (covered in xref:4.extending/4c.custom-tasks.adoc[Custom Tasks and Non-Coroutine Roots]).
+
+=== `AwaitSuspendResult` Return Semantics
+
+cpp:AwaitSuspendResult[] matches the exact return types {cpp}20 allows from `await_suspend`: `void`, `bool`, or `std::coroutine_handle<P>` for any promise type `P` (exact handle type, not an implicitly convertible wrapper):
+
+* **`void` or `true`**: control returns to whoever resumed the current coroutine. The awaitable owns resuming `h` later, typically by posting `env->park(h)` through `env->executor.post(...)` or from a completion callback.
+* **`false` or `h`**: resumes `h` immediately and invokes `await_resume()`.
+* **`std::noop_coroutine()`**: keeps `h` suspended and returns to the resumer without symmetric transfer (equivalent to `void` or `true`).
+* **Another `std::coroutine_handle<P>`**: tail-resumes that coroutine via symmetric transfer.
+
+TIP: Prefer returning `std::coroutine_handle<>` whenever your `await_suspend` may delegate to `env->executor.dispatch(...)`. Because `dispatch` returns a `std::coroutine_handle<>` (either `c.release_handle()` for inline symmetric transfer or `std::noop_coroutine()` when queued), a `void`-returning `await_suspend` cannot forward that handle directly.
+
+When a synchronous helper needs to satisfy `ContextAwaitable` without allocating a frame, `<boost/capy/ex/immediate.hpp>` provides cpp:immediate[immediate<T>] and the cpp:ready[] factory functions.
+Their `await_ready()` always returns `true`, so `await_suspend` is never called and the caller never suspends.
+
+== Inside `await_context` and `this_coro`
+
+cpp:await_context[] (`<boost/capy/ex/await_context.hpp>`) bundles the four members that travel down a coroutine chain:
+
+* cpp:await_context::executor[`executor`] (`executor_ref`) - the caller's executor, used to dispatch or post completions.
+* cpp:await_context::stop_token[`stop_token`] (`std::stop_token`) - the cooperative cancellation token for this scope.
+* cpp:await_context::frame_allocator[`frame_allocator`] (`std::pmr::memory_resource*`) - the optional frame allocator (`run_async` supplies a non-null pointer, defaulting to the context's frame allocator; `run` preserves the caller's pointer when no override is passed).
+* cpp:await_context::chain[`chain`] (`chain_state*`) - points to the segment's shared chain state, accessed through `env->park(h)` and `env->is_unwinding()`.
+
+Two methods on `await_context` manage suspension and abandonment:
+
+* cpp:await_context::park[`env->park(h)`] - records `h` and `frame_allocator` inside `chain` as the currently suspended leaf and returns an owning cpp:coro_chain[]. Each segment holds at most one active parked leaf (`chain != nullptr` and `!chain->is_parked()`): calling `park()` a second time before the first `coro_chain` is resumed, released, or reset triggers a debug assertion.
+* cpp:await_context::is_unwinding[`env->is_unwinding()`] - returns `true` when the segment is tearing down after abandonment.
+
+=== Lifetime and Thread-Safety Rules
+
+The owner of the segment (`run_async`, `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`) owns the `await_context` object and guarantees it outlives every operation awaited within that segment.
+Once the chain starts, the `await_context` is read-only.
+
+Therefore, an awaitable must always store `await_context const*` (a pointer), *never* copy the `await_context` struct.
+Copying breaks `chain` pointer tracking if anything inspects the segment state and wastes space for fields the segment owner already keeps alive.
+
+=== Reading the Environment Inside a Task: `this_coro`
+
+Inside a coroutine built on `context_awaitable_promise_base`, user code can read the active environment at any time with `co_await` using the four `constexpr` tag objects in namespace `boost::capy::this_coro` (`<boost/capy/ex/this_coro.hpp>`):
+
+* cpp:this_coro::environment[] - yields `await_context const*`
+* cpp:this_coro::executor[] - yields `executor_ref`
+* cpp:this_coro::stop_token[] - yields `std::stop_token`
+* cpp:this_coro::frame_allocator[] - yields `std::pmr::memory_resource*`
+
+`context_awaitable_promise_base::await_transform` intercepts these tags directly; their `await_ready()` is always `true`, so reading them never suspends.
+They assume an `await_context` has already been installed (for example by `run_async`, `run`, or a custom task's `set_environment` call). Missing the environment triggers a debug assertion and is undefined behavior in release builds.
+
+== Building a Custom I/O Awaitable
+
+Here is the minimal structure of a custom asynchronous awaitable that suspends, starts an underlying operation, and resumes the caller when the operation completes:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=my_awaitable]
+----
+
+Follow these three rules for every suspending awaitable:
+
+1. *Store `await_context const*`, never a value copy.* The segment starter keeps `*env` valid until the coroutine resumes or unwinds.
+2. *Park via `env->park(h)` and hold the `coro_chain`.* Keeping the `coro_chain` inside the awaitable (or moving it into the pending I/O operation) guarantees RAII cleanup: if the operation or execution context is destroyed before completion, `~coro_chain()` unwinds the entire coroutine chain from its root.
+3. *Post completions through `env->executor`.* When `on_completion()` fires from a backend thread or reactor callback, move `chain_` into `env_->executor.post(std::move(chain_))` so the caller always resumes on its bound executor.
+
+Here is a self-contained runnable example showing the awaitable in action inside `run_async`:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=runnable_awaitable]
+----
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=run_awaitable,indent=0]
+----
+
+== Making an Awaitable Stoppable
+
+Real I/O awaitables also observe `env->stop_token` so a caller can cancel a long-running wait cleanly.
+Supporting cancellation correctly requires avoiding two subtle concurrency traps.
+
+=== Trap 1: Never Resume Inline from a `stop_callback`
+
+A `std::stop_callback` runs synchronously on whichever thread calls `request_stop()` - usually a different thread from the coroutine's executor.
+Passing the raw `std::coroutine_handle<>` directly to `stop_callback` compiles cleanly and looks tempting:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=wrong_stop_callback,indent=0]
+----
+
+WARNING: Calling `h.resume()` directly inside a `std::stop_callback` runs the coroutine on the caller's thread, violating the same-executor invariant and corrupting the thread-local frame allocator slot. That leads to data races or use-after-free on later frame allocations.
+
+Always post the `coro_chain` through `env->executor` instead of calling `h.resume()`.
+
+=== Trap 2: Posting Without an Atomic Claim Races
+
+Simply posting from both `on_complete()` and the stop callback is still broken:
+
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=post_without_claim,indent=0]
+----
+
+When completion and cancellation arrive around the same time, both paths call `ex_.post(std::move(chain_))`.
+Even though the second move sees an empty `chain_` or races on `chain_`, both threads touch `*this` concurrently and the coroutine can resume twice or access a destroyed awaitable.
+
+=== The Correct Pattern: Atomic Claim + Arrival Handshake
+
+To arbitrate cleanly between backend completion and cancellation, pair an atomic claim with a lifetime handshake (returning `h` right away if `env->stop_token.stop_requested()` is already true on entry):
+
+1. *Write shared state before arming.* Park `h` into `chain_`, copy `env->executor`, and publish any waiter pointer before either side can win.
+2. *Emplace `stop_cb_` before setting `armed_`, then re-check `stop_requested()`.* If a stop was already requested, `std::stop_callback`'s constructor invokes `cancel_fn` synchronously while `armed_` is still `false`, so the callback's `claim()` loses harmlessly. Checking `env->stop_token.stop_requested() && op_->claim()` immediately after setting `armed_` catches that race cleanly (releasing `chain_` and returning `h` directly).
+3. *Win the atomic claim before touching `chain_` or `ex_`.* Only the side whose `compare_exchange_strong` flips `armed_` from `true` to `false` owns the resumption; the loser returns immediately without touching the awaitable again.
+4. *Coordinate with the end of `await_suspend`.* Once `armed_` is `true`, another thread could win the claim, post `chain_`, resume the coroutine, and destroy `*this` before `await_suspend` finishes returning. An atomic `arrivals_` counter (initialized to `0`, incremented by both the claim winner and the tail of `await_suspend`) ensures whichever arrives second triggers resumption: if the winner finished first (`arrivals_` goes from `1` to `2`), `await_suspend` returns `chain_.release_handle()` to resume inline via symmetric transfer; if `await_suspend` arrives first (`0` to `1`), it returns `std::noop_coroutine()` and the winner later sees `1` to `2` and calls `ex_.post(std::move(chain_))`. (Single-threaded or strand-bound waiters such as `async_waker::wait_awaiter` can omit `arrivals_` when the executor guarantees completion cannot run concurrently with `await_suspend`.)
+5. *Reset `stop_cb_` in `await_resume()`.* Destroying `std::stop_callback` blocks until any currently executing `cancel_fn` returns, ensuring the awaitable frame is safe to destroy after `co_await` finishes.
+
+.A complete stoppable I/O awaitable using claim and arrival handshake
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=stoppable_awaitable,indent=0]
+----
+====
+
+== Bridging Foreign Awaitables
+
+If you try to `co_await` a plain {cpp}20 awaitable from another library - one that defines only the single-argument `await_suspend(std::coroutine_handle<>)` - Capy rejects it at compile time:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=reject_plain,indent=0]
+----
+
+That rejection protects the xref:3.guide/3b.launching-and-executors.adoc#_the_same_executor_rule[same-executor invariant].
+A one-argument awaitable receives only a `std::coroutine_handle<>` and can resume it on any background or completion thread, silently breaking strand safety and leaving the wrong TLS frame allocator active.
+
+Capy does not provide a generic `foreign_awaitable(x)` adapter because an automatic wrapper has no way to know how an arbitrary third-party runtime schedules completions or handles cancellation.
+Instead, write a small, explicit bridge awaitable tailored to that runtime:
+
+[source,cpp]
+----
+include::example$snippets/4e_context_awaitable.cpp[tag=foreign_bridge]
+----
+
+Every foreign bridge follows one rule: capture `env` and park `h` into `chain_` in `await_suspend`, start the foreign operation, and in the foreign completion callback post `std::move(chain_)` back through `env_->executor` rather than calling `h.resume()` inline.
+Ensure the foreign runtime finishes all pending operations before the Capy `execution_context` is destroyed so no late callback posts to a destroyed executor.
+
+For complete, production-shaped bridges, see:
+
+* xref:4.extending/4e.p2300-senders.adoc[P2300 std::execution Senders] - adapting `std::execution` senders onto `ContextAwaitable` and `results<T>`.
+* xref:4.extending/4d.asio-interop.adoc[Boost.Asio Interop] - implementing the `use_capy` completion token.
+
+== Next
+
+Now that you can author custom `ContextAwaitable` operations and foreign bridges, continue to xref:4.extending/4b.executors-and-allocators.adoc[Custom Executors and Frame Allocators] to learn how Capy schedules work items, unwinds suspended coroutine chains on teardown, and manages frame allocation.

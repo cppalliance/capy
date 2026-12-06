@@ -71,11 +71,12 @@ struct task_return_base<void>
     without unnecessary eager execution.
 
     The task participates in the I/O awaitable protocol: when awaited,
-    it receives the caller's executor and stop token, propagating them
-    to nested `co_await` expressions. This enables cancellation and
-    proper completion dispatch across executor boundaries.
+    it receives the caller's executor, stop token, and frame allocator,
+    propagating them to nested `co_await` expressions. This enables
+    cancellation and proper completion dispatch across executor
+    boundaries.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Let `t` be a `task<T>`. Because `task` is move-only, await it as an
     rvalue (`co_await std::move(t)` or `co_await make_task()`). The
@@ -94,14 +95,14 @@ struct task_return_base<void>
     body observes a stop request through the results of the operations it
     awaits, or by reading the token itself.
 
-    @par Await-returns
+    @par Result when awaited
     The value the body passed to `co_return`, moved out of the task, or
     nothing when `T` is `void`.
 
     If the body exits via an unhandled exception, that exception is
     rethrown instead.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     The task's coroutine has run to completion and its frame is
     destroyed when the `co_await` full-expression ends. The moved-from
     `task` object is left empty and must not be awaited again.
@@ -115,7 +116,8 @@ struct task_return_base<void>
     @par !example example
 
 
-    @tparam T The result type. Use `task<>` for `task<void>`.
+    @tparam T The result type. Must be `void` or a cv-unqualified
+    object type. Use `task<>` for `task<void>`.
 
     @see @ref ContextRunnable, @ref ContextAwaitable, @ref run, @ref run_async
 */
@@ -266,7 +268,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
 
         /** Transform a nested awaitable before `co_await`.
 
-            Wraps an @ref ContextAwaitable in an awaiter so the
+            Wraps a @ref ContextAwaitable in an awaiter so the
             coroutine's environment is propagated into it. A diagnostic
             is emitted if the awaitable does not satisfy @ref ContextAwaitable.
 
@@ -321,6 +323,8 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         exception is rethrown here. Otherwise the result is returned by
         move.
 
+        @pre `handle()` is non-null and the coroutine has completed.
+
         @throws The exception captured by the coroutine body, if any.
 
         @note Discarding a `results` silently drops the error
@@ -345,6 +349,8 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         If the coroutine body exited via an unhandled exception, that
         exception is rethrown here. Otherwise the result is returned by
         move for non-void `T`, and nothing is returned for `task<void>`.
+
+        @pre `handle()` is non-null and the coroutine has completed.
 
         @throws The exception captured by the coroutine body, if any.
 
@@ -371,8 +377,12 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
 
         Stores `cont` as the continuation to resume on completion.
         Stores `env` as the execution environment propagated to nested
-        `co_await` expressions. Then transfers control into the task's
-        coroutine body via the returned handle.
+        `co_await` expressions, marks the frame as lent, and transfers
+        control into the task's coroutine body via the returned handle.
+        This function does not throw.
+
+        @pre `handle()` is non-null and `!handle().done()`.
+        @pre `env` is non-null and outlives the task.
 
         @param cont The awaiting coroutine to resume when the task
         completes.
@@ -405,7 +415,7 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         or the awaiting parent. For cooperative cancellation, use
         `std::stop_token`.
 
-        @return The coroutine handle.
+        @return The coroutine handle, or a null handle if the task is empty.
     */
     std::coroutine_handle<promise_type> handle() const noexcept
     {

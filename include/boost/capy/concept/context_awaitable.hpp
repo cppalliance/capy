@@ -90,8 +90,10 @@ concept AwaitSuspendResult =
 
     With a `void` return type, control returns to the resumer of the
     awaiting coroutine. The awaitable takes ownership of scheduling the
-    resumption of `h`, via either `env->executor.post` or
-    `env->executor.dispatch`.
+    resumption of `h`, for example by posting `env->park(h)` via
+    `env->executor.post` or from an asynchronous completion callback.
+    (Use a `std::coroutine_handle<>` return type when delegating to
+    `env->executor.dispatch` for symmetric transfer.)
 
     If the return type is `bool`:
 

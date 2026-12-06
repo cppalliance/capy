@@ -522,6 +522,8 @@ public:
             task is then destroyed without running, and the executor's
             work is released.
 
+        @tparam Task A type satisfying @ref ContextRunnable.
+
         @param t The task to execute. Ownership passes to the wrapper's
                  start state, which destroys the task after it completes.
     */
@@ -879,8 +881,9 @@ run_async(Ex ex, std::stop_token st, H1 h1, H2 h2)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread.
@@ -925,8 +928,9 @@ run_async(Ex ex, std::pmr::memory_resource* mr)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread. The
@@ -974,8 +978,9 @@ run_async(Ex ex, std::pmr::memory_resource* mr, H1 h1)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread. The
@@ -1019,8 +1024,9 @@ run_async(Ex ex, std::pmr::memory_resource* mr, H1 h1, H2 h2)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread.
@@ -1069,8 +1075,9 @@ run_async(Ex ex, std::stop_token st, std::pmr::memory_resource* mr)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread. The
@@ -1122,8 +1129,9 @@ run_async(Ex ex, std::stop_token st, std::pmr::memory_resource* mr, H1 h1)
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
-    @pre `mr` is not null and outlives every task started through the
-    returned wrapper.
+    @pre `mr` is not null and outlives the launched operation
+    (the returned wrapper, start state, and every task started through
+    it) until completion or abandonment finishes.
 
     @par Thread Safety
     The wrapper itself should only be used from one thread. The

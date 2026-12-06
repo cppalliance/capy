@@ -36,7 +36,7 @@ namespace capy {
 
     Provided for symmetry with @ref read_at_least.
 
-    @par Await-effects
+    @par Effects when awaited
 
     If `n > buffer_size(buffers)` the request is impossible to satisfy
     and the operation fails immediately with
@@ -47,22 +47,22 @@ namespace capy {
     until:
 
     @li either at least `n` bytes have been written,
-    @li or a contingency in `stream.write_some` occurs.
+    @li or an I/O error (including cancellation) occurs on `stream.write_some`.
 
-    If `n == 0` then no awaiting `stream.write_some` is performed. This is
-    not a contingency.
+    If `n == 0` then `stream.write_some` is not awaited; the operation
+    succeeds with `count == 0`.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<std::size_t>` destructuring as
     `[ec, count]`.
 
-    Upon a contingency, `count` represents the number of bytes written
+    Upon an error, `count` represents the number of bytes written
     so far.
 
-    Contingencies:
+    Error reporting:
 
-    @li The first contingency reported from awaiting `stream.write_some`
-        while fewer than `n` bytes have been written. A contingency that
+    @li The first error reported from awaiting `stream.write_some`
+        while fewer than `n` bytes have been written. An error that
         accompanies the write which reaches `n` is not reported: a
         satisfied request is a success.
 
@@ -73,7 +73,7 @@ namespace capy {
     @li `cond::canceled`: the operation was canceled.
     @li `std::errc::broken_pipe`: the peer closed the connection.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     On success the returned count is greater than or equal to `n` and
     less than or equal to `buffer_size(buffers)`, and `ec` is success.
     Otherwise `ec` is set.
@@ -127,7 +127,7 @@ write_at_least(S& stream, CB buffers, std::size_t n) -> task<results<std::size_t
         BOOST_CAPY_ASSERT(m <= total_size - total_written);
         consuming.consume(m);
         total_written += m;
-        // A contingency that still satisfied the request is a success:
+        // An error that still satisfied the request is a success:
         // report it only when fewer than n bytes were written.
         if(ec && total_written < n)
             co_return {ec, total_written};

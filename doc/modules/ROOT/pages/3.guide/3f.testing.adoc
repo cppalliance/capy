@@ -1,0 +1,194 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Testing Asynchronous Code
+
+Unit tests for asynchronous code fail most often in two places: error-handling branches that rarely trigger on healthy sockets, and parsers that assume an entire message arrives in a single `read_some`.
+Spinning up real loopback sockets and timing out connections to test those paths is slow, flaky, and still leaves half your error paths untested.
+
+Capy includes a dedicated testing toolkit under `<boost/capy/test.hpp>` (intentionally left out of `<boost/capy.hpp>` so production code never pulls in test machinery) that addresses all of these deterministically:
+
+* cpp:test::run_blocking[run_blocking] - runs `task<T>` coroutines synchronously inside ordinary unit-test functions.
+* Mock streams (cpp:test::read_stream[read_stream], cpp:test::write_stream[write_stream], cpp:test::stream[stream]) - in-memory `ReadStream`, `WriteStream`, and connected `Stream` doubles with configurable chunk limits.
+* cpp:test::fuse[] - sweeps every failure point twice (error-code mode, then exception mode) so every error branch is exercised.
+* cpp:test::bufgrind[] and cpp:test::buffer_to_string[] - walks every split boundary of a buffer sequence to catch partial-chunk bugs.
+
+== Driving Coroutines Synchronously with `run_blocking`
+
+Unit tests are synchronous functions, while Capy algorithms are lazy `task<T>` coroutines.
+Setting up a `thread_pool`, `std::latch`, and `run_async` boilerplate in every test case gets noisy fast.
+
+cpp:test::run_blocking[run_blocking] (`<boost/capy/test/run_blocking.hpp>`) creates a single-threaded cpp:test::blocking_context[blocking_context] on the calling thread, sets the recycling frame allocator for the call, launches your task, and pumps the loop until the coroutine and all outstanding work finish:
+
+[source,cpp]
+----
+include::example$snippets/7a_drivers.cpp[tag=run_blocking_basic,indent=0]
+----
+
+When the running coroutine chain calls `dispatch` on `blocking_context`'s cpp:test::blocking_executor[blocking_executor] from the same thread, it performs symmetric transfer directly without extra queueing.
+
+You can pass optional result handlers, separate exception handlers, and a `std::stop_token` to test cancellation paths without real I/O:
+
+[source,cpp]
+----
+include::example$snippets/7a_drivers.cpp[tag=run_blocking_overloads,indent=0]
+----
+
+If you pass a single handler that is also invocable with `std::exception_ptr`, it handles exceptions too; otherwise, any unhandled exception from the task is rethrown directly out of `run_blocking`, failing the test cleanly.
+Pass a signaled `std::stop_source`'s token to verify that your code honors cooperative cancellation:
+
+[source,cpp]
+----
+include::example$snippets/7a_drivers.cpp[tag=run_blocking_cancellation,indent=0]
+----
+
+NOTE: Just like `run_async` and `run`, `run_blocking` uses the two-call `run_blocking(...)(my_task())` syntax and an rvalue-qualified `operator()`. Always construct the task inline inside the second call so `run_blocking`'s frame allocator is active when the coroutine frame is allocated.
+
+`run_blocking` is strictly a test driver.
+Production applications should always run tasks on a real `execution_context` such as `thread_pool` or an I/O context.
+
+== Mock Streams: `read_stream`, `write_stream`, and `stream`
+
+Because Capy algorithms depend on `ReadStream`, `WriteStream`, and `Stream` concepts rather than concrete OS sockets, you can test protocol and framing code against fast in-memory doubles.
+
+=== `test::read_stream`: Staged Reads and Chunk Limits
+
+cpp:test::read_stream[] (`<boost/capy/test/read_stream.hpp>`) models `ReadStream`.
+You stage incoming bytes with `provide()`, and the code under test reads them with `read_some()` (the `fuse` argument wires the mock into Capy's fault injector, covered below; `f.inert(...)` runs the happy path once without injecting errors):
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=read_stream_eof,indent=0]
+----
+
+Once all provided bytes are consumed, `read_some` returns `error::eof` (matching `cond::eof`) with `n == 0`.
+Call `available()` to inspect unread byte counts or `clear()` to reset the stream.
+
+Real networks often deliver messages in small fragments rather than one convenient read.
+Pass a `max_read_size` as the second constructor argument (`test::read_stream rs(f, 4)`) to cap each `read_some` call - passing `0` clamps to `1`, forcing single-byte reads:
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=read_stream_chunked,indent=0]
+----
+
+=== `test::write_stream`: Capturing Output and `expect`
+
+cpp:test::write_stream[] (`<boost/capy/test/write_stream.hpp>`) models `WriteStream`.
+Each `write_some` appends bytes to an internal buffer you can inspect with `data()` and `size()`.
+Like `read_stream`, passing `max_write_size` as the second constructor argument (`test::write_stream ws(f, 4)`) limits how many bytes each `write_some` accepts (`0` clamps to `1`), letting you verify that your writer loops until everything is sent:
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=write_stream_chunked,indent=0]
+----
+
+For incremental verification, call `expect(sv)` before or after writes:
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=write_stream_expect,indent=0]
+----
+
+Matching prefixes are consumed from both the expectation and `data()`.
+If already-written data diverges from `sv`, `expect` clears the expectation and returns cpp:error::test_failure[error::test_failure]; if a later `write_some` diverges, `write_some` rolls back the mismatched bytes and returns `{error::test_failure, 0}`.
+
+=== `test::stream` and `make_stream_pair`: Bidirectional Streams
+
+When testing a client and server talking to each other - or code that reads and writes on the same `Stream` - create a connected in-memory pair with cpp:test::make_stream_pair[make_stream_pair] (`<boost/capy/test/stream.hpp>`):
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=stream_pair_basic,indent=0]
+----
+
+Each half of the pair models `Stream`, and writing to one end delivers bytes directly to the peer's incoming buffer:
+
+* *Suspension and wakeup:* if `read_some` finds the buffer empty while the pair is open, it suspends until the peer calls `write_some`, `provide()`, or `close()`. (Both ends must run on the same thread; only calling `request_stop()` on a suspended read's stop token may come from another thread.)
+* *Chunk limits:* call `s.set_max_read_size(n)` to cap bytes per `read_some` (again, `0` clamps to `1`).
+* *Setup and peeking:* `provide(sv)` injects bytes directly into the peer's read buffer (bypassing `fuse`), `data()` returns a `std::string_view` of unread bytes on this end, and `expect(sv)` reads and checks `sv.size()` bytes (returning `{error::eof, false}` immediately without blocking if the pair is still open with fewer than `sv.size()` bytes buffered).
+* *Clean shutdown:* calling `close()` (or destroying one stream end) marks the peer's read direction at EOF and wakes any suspended reader; the peer drains remaining buffered bytes before receiving `error::eof`, and can still write back.
+
+== Deterministic Fault Injection with `test::fuse`
+
+Testing only the happy path leaves every `if(ec)` branch and cleanup destructor unverified.
+Writing manual error-injection flags for each I/O call does not scale.
+
+cpp:test::fuse[] (`<boost/capy/test/fuse.hpp>`) automates fault coverage by running your test body repeatedly and injecting a failure at a different site on every iteration.
+
+=== How Two-Sweep Fault Injection Works
+
+When you pass a callable to `f.armed(...)`, `fuse` runs *two complete sweeps*:
+
+1. *Error-code sweep:* `fuse` repeatedly runs your test body, advancing the failure point through each `maybe_fail()` call site in turn and returning an error code (defaulting to cpp:error::test_failure[error::test_failure]) at the active site until a pass completes with zero injected errors.
+2. *Exception sweep:* `fuse` repeats the same sweep through every site, this time throwing `std::system_error(ec)` at the active failure point so you verify exception safety and RAII cleanup too.
+
+All Capy mock streams call `f.maybe_fail()` inside `read_some` and `write_some` (skipping empty buffers, already-canceled operations, and closed/EOF reads).
+Because `fuse` copies share state via `std::shared_ptr`, passing `f` by value into `read_stream(f)`, `write_stream(f)`, or `make_stream_pair(f)` wires every mock to the same sweep.
+
+[source,cpp]
+----
+include::example$snippets/7b_mock_streams.cpp[tag=read_line_test,indent=0]
+----
+
+Notice three crucial habits in that example:
+
+* *Construct fresh mocks inside the `armed` lambda.* Every iteration replays from the start, so each pass needs a fresh `read_stream` or `stream` pair. (Construct a fresh `fuse` per test case as well.)
+* *Exit cleanly on injected errors (`if(ec) co_return;`).* During `armed`, `ec` *will* be non-zero on every fault iteration; asserting `BOOST_TEST(!ec)` inside an `armed` body fails on the very first pass. Instead, return early (or verify cleanup state) so `armed` knows your code handled the error and moves on to the next fail point.
+* *Automatic pair closure on `test::stream`:* when `fuse` triggers on either end of a `make_stream_pair(f)`, `test::stream` closes both halves automatically so a concurrently suspended peer reader wakes with `error::eof` instead of deadlocking.
+
+=== `inert()` vs. `armed()`, Custom Fail Points, and Custom Runners
+
+Pair `f.inert(...)` (runs the test body once with `maybe_fail()` returning `{}` and never throwing) with `f.armed(...)` to test both the exact happy-path result and every failure path:
+
+[source,cpp]
+----
+include::example$snippets/7a_drivers.cpp[tag=inert_vs_armed,indent=0]
+----
+
+You can also add custom fail points to your own helper classes by calling `f.maybe_fail()`, mark a test failed explicitly with `f.fail()`, or customize the injected code via `fuse(ec)`:
+
+[source,cpp]
+----
+include::example$snippets/7a_drivers.cpp[tag=custom_fail_points,indent=0]
+----
+
+When a test needs a custom execution context instead of `run_blocking` (for example, driving Boost.Corosio timers or sockets on an `io_context`), pass a synchronous `run_one` runner to `f.armed(run_one, fn)` that executes each iteration's task and returns any escaping `std::exception_ptr` without rethrowing.
+
+== Buffer Split Fuzzing with `bufgrind` and `buffer_to_string`
+
+A protocol parser often works fine when fed a whole request at once, yet breaks when `"\r\n\r\n"` or a varint header straddles two consecutive `read_some` calls.
+Checking every chunk boundary by hand is tedious and easy to get wrong.
+
+cpp:test::bufgrind[] (`<boost/capy/test/bufgrind.hpp>`) takes any `ConstBufferSequence` and systematically yields every split `(b1, b2)` from offset `0` (`("", all)`) to `buffer_size(bs)` (`(all, "")`), preserving mutability when given a `MutableBufferSequence`:
+
+[source,cpp]
+----
+include::example$snippets/7e_buffer_inspection.cpp[tag=all_splits,indent=0]
+----
+
+Passing a `step` argument (`bufgrind bg(cb, 3)`) skips intermediate offsets on large inputs while still guaranteeing the final `(all, "")` split at `buffer_size(cb)` (`0` clamps to `1`, and an empty buffer yields one `(0, 0)` split).
+Remember to keep the underlying buffer sequence alive for the lifetime of `bufgrind` and any slices returned by `co_await bg.next()` (which completes inline without suspending).
+
+cpp:test::buffer_to_string[] (`<boost/capy/test/buffer_to_string.hpp>`) concatenates one or more buffer sequences into a `std::string` in order - handy both for asserting `buffer_to_string(b1, b2) == original` and for feeding split pieces into a `test::stream` pair:
+
+[source,cpp]
+----
+include::example$snippets/7e_buffer_inspection.cpp[tag=parser_all_splits,indent=0]
+----
+
+Running `read_all` across every split of `"GET / HTTP/1.1\r\n"` verifies in one test that no boundary condition corrupts or drops a byte.
+
+== Next
+
+You have now completed the Capy User Guide - from `task` and `results`, through executors, lifetimes, cancellation, synchronization, buffers, streams, and deterministic testing.
+
+Ready to integrate your own async primitives or third-party awaitables into Capy?
+Continue to xref:4.extending/4a.context-awaitable.adoc[Extending Capy: ContextAwaitable].

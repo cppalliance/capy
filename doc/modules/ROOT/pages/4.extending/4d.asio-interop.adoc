@@ -1,0 +1,123 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Jonathan EL BAZ
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Boost.Asio Interop
+
+Existing codebases often mix Boost.Asio sockets and completion tokens with Capy coroutines and type-erased streams.
+Because Capy's cpp:work_item[] is a move-only callable (`void operator()()`) whose destructor runs cleanup automatically, and its cpp:ContextAwaitable[] protocol separates execution context from concrete promise types, Capy and Boost.Asio interoperate cleanly in every direction:
+
+* Calling Asio async operations from a Capy coroutine with a `use_capy` completion token.
+* Driving a Capy cpp:any_stream[] (or any `ContextAwaitable`) from Asio completion tokens, callbacks, or `asio::use_awaitable`.
+* Wrapping `asio::io_context` behind a compilation firewall so stream algorithms never include Asio headers.
+
+All runnable source files for this page live in `example/asio/` and build when a `Boost::asio` target is available.
+
+== Wrapping `asio::io_context` as a Capy Executor
+
+At the execution boundary, bridging `asio::io_context` to Capy takes only a few lines because `work_item` already implements `operator()()` and invokes `destroy` in `~work_item()`:
+
+[source,cpp,role=pseudocode]
+----
+void post(capy::work_item&& w) const
+{
+    try
+    {
+        net::post(ioc_->get_executor(), std::move(w));
+    }
+    catch (...)
+    {
+        // Only rethrow if net::post failed before taking ownership of w
+        if (w)
+            throw;
+    }
+}
+----
+
+Checking `if (w)` in the `catch` handler preserves `post`'s strong exception guarantee: only rethrow when `net::post` failed before taking ownership of `w`, since once Asio took and destroyed `w`, the chain has already been unwound.
+Meanwhile `dispatch(capy::coro_chain&& c)` simply calls `post(std::move(c))` and returns `std::noop_coroutine()` (or checks `running_in_this_thread()` on the underlying Asio executor when inline symmetric transfer is appropriate).
+
+== Calling Asio from Capy Coroutines (`use_capy`)
+
+Asio async operations accept a *completion token* that determines what the initiating function returns.
+The `use_capy` completion token in `example/asio/api/use_capy.hpp` specializes `boost::asio::async_result` to return a `capy_awaitable` wrapping `asio::deferred_async_operation`, letting Capy coroutines `co_await` any Asio operation directly:
+
+[source,cpp]
+----
+include::example$asio/use_capy_example.cpp[tag=writer]
+----
+
+Inside `capy_awaitable::await_suspend`, the bridge preserves both the same-executor invariant and cooperative cancellation:
+
+[source,cpp]
+----
+include::example$asio/api/use_capy.hpp[tag=await_suspend,indent=0]
+----
+
+Notice three details in that `await_suspend`:
+
+1. *Stop-token bridge*: `cancel_bridge` attaches a `std::stop_callback` on `env->stop_token` that calls `signal.emit(net::cancellation_type::terminal)` on an `asio::cancellation_signal` bound to the operation's cancellation slot.
+2. *Executor affinity*: the Asio completion handler may run on any thread polling the `io_context`, so it stores the result and calls `ex.post(std::move(c))` instead of resuming `h` inline.
+3. *Automatic teardown*: if `~io_context()` destroys the pending completion handler before it runs, the moved `coro_chain` (`c`) is destroyed with it, and `~coro_chain()` unwinds the suspended coroutine chain from its root automatically.
+
+For the full program (`capy_example_use_capy`), see https://github.com/cppalliance/capy/tree/develop/example/asio/use_capy_example.cpp[`example/asio/use_capy_example.cpp`].
+
+== Calling a Capy Stream from Asio Completion Tokens (`uni_stream`)
+
+Going the other way, `uni_stream` (`example/asio/api/uni_stream.hpp`) wraps a Capy cpp:any_stream[] so Asio callers can drive it with callbacks, `net::async_read`, `net::async_write`, or `net::use_awaitable`:
+
+[source,cpp]
+----
+include::example$asio/asio_callbacks.cpp[]
+----
+
+.`api/uni_stream.hpp`
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$asio/api/uni_stream.hpp[]
+----
+====
+
+`uni_stream::async_read_some` and `async_write_some` delegate to `net::async_initiate`.
+The initiation object extracts the handler's associated executor with `net::get_associated_executor`, wraps it in `asio_executor_wrapper` (whose `dispatch` always posts so handlers never run synchronously inside the initiating call, matching Asio's guarantee), and starts a cpp:task[] via cpp:run_async[] that converts buffers with `capy::from_asio`.
+
+[TIP]
+====
+`uni_stream` uses `run_async` for clarity, which allocates one coroutine trampoline per operation.
+When you need zero steady-state heap allocations for Asio completion-token adapters, derive the bridge operation from cpp:root_work_base[] (introduced in xref:4.extending/4c.custom-tasks.adoc[Custom Tasks, Generators, and Non-Coroutine Roots]) and allocate it with `net::get_associated_allocator(handler)`.
+====
+
+See https://github.com/cppalliance/capy/tree/develop/example/asio/asio_callbacks.cpp[`example/asio/asio_callbacks.cpp`] for the full program and build targets.
+
+== The Compilation-Firewall Pattern (`any_stream.cpp`)
+
+If you want your application protocol logic to stay completely independent of Boost.Asio headers - compiling faster and swapping I/O backends without touching protocol code - hide `asio::io_context` and `asio::ip::tcp::socket` behind a pimpl header.
+
+In `example/asio/api/capy_streams.hpp`, Asio appears only as a forward declaration of `boost::asio::io_context`:
+
+[source,cpp]
+----
+include::example$asio/api/capy_streams.hpp[tag=header]
+----
+
+`example/asio/any_stream.cpp` includes only `api/capy_streams.hpp` and Capy headers - zero Boost.Asio headers enter that translation unit:
+
+[source,cpp]
+----
+include::example$asio/any_stream.cpp[tag=writer_reader]
+----
+
+Both `writer` and `reader` operate purely on cpp:any_stream[] and Capy buffers, while `api/capy_streams.cpp` implements the Asio socket wrapper and `asio_context` behind the boundary.
+For the design rationale behind this separation, see xref:9.design/9n.WhyNotCobalt.adoc#_the_dimovian_ideal[The Dimovian Ideal].
+
+== Next
+
+Next, see how Capy bridges to {cpp}26 `std::execution` pipelines in xref:4.extending/4e.p2300-senders.adoc[P2300 `std::execution` Senders].

@@ -26,14 +26,14 @@ namespace capy {
 
     A type satisfies `ReadStream` if it provides a `read_some`
     member function template that accepts any @ref MutableBufferSequence
-    and await-returns `(error_code, std::size_t)`.
+    and yields `(error_code, std::size_t)` when awaited.
 
     @par Syntactic Requirements
     @li `T` must provide a `read_some` member function template
         accepting any @ref MutableBufferSequence.
     @li The return type of `read_some` must satisfy @ref ContextAwaitable.
     @li The awaitable's result must decompose to
-        `(error_code,std::size_t)` via structured bindings.
+        `(error_code, std::size_t)` via structured bindings.
 
     @par Semantic Requirements
     Attempts to read up to `buffer_size( buffers )` bytes from
@@ -45,12 +45,12 @@ namespace capy {
         `n` bytes were read into the buffer sequence.
     @li If `ec`, then `n >= 0 && n < buffer_size( buffers )`.
         `n` is the number of bytes read before the I/O
-        contingency arose.
+        error arose.
 
     Equivalently, `n == buffer_size( buffers )` implies `!ec`. A
     completion that fills the buffer sequence is a success, even when
-    the underlying operation also signals a contingency such as
-    end-of-stream. That contingency is reported on a subsequent read.
+    the underlying operation also signals an error condition such as
+    end-of-stream. That condition is reported on a subsequent read.
     This lets generic composition algorithms such as `when_all` and
     `when_any` distinguish a completed transfer from a failure.
 
@@ -62,15 +62,15 @@ namespace capy {
 
     @par After an Error
     A subsequent `read_some` call is permitted. A conforming stream
-    may report the same contingency, report a different one, or
+    may report the same error, report a different one, or
     resume delivering data.
 
     @par Error Reporting
-    I/O contingencies arising from the underlying I/O system are
-    reported via the `error_code` component of the return value.
-    Examples are EOF, connection reset, and broken pipe. Failures
-    in the library wrapper itself (such as memory allocation
-    failure) are reported via exceptions.
+    I/O errors (including EOF and cancellation) arising from the
+    underlying I/O system are reported via the `error_code` component
+    of the return value. Examples are EOF, connection reset, and
+    broken pipe. Failures in the library wrapper itself (such as
+    memory allocation failure) are reported via exceptions.
 
     @par Buffer Lifetime
     The caller must ensure that the memory referenced by `buffers`

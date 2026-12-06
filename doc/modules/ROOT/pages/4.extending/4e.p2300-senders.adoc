@@ -1,0 +1,159 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Steve Gerbino
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= P2300 `std::execution` Senders
+
+Capy uses forward context propagation via cpp:ContextAwaitable[], whereas {cpp}26 `std::execution` (P2300) pipelines use backward receiver queries (`get_env`, `get_scheduler`, `get_stop_token`) and three-channel completion (`set_value`, `set_error`, `set_stopped`).
+
+You can connect the two models in all three places with zero steady-state allocations:
+
+* Awaiting any P2300 sender from inside a Capy coroutine (`example/sender-bridge/`).
+* Exposing any cpp:ContextAwaitable[] as a P2300 sender (`example/awaitable-sender/`).
+* Implementing `std::execution::schedule` directly on any Capy executor via cpp:work_node[].
+
+== Consuming a P2300 Sender from a Capy Coroutine
+
+A `std::execution` sender cannot be `co_await`ed directly inside a cpp:task[] because it lacks Capy's two-argument `await_suspend(h, env)`.
+`capy::await_sender` in `example/sender-bridge/sender_awaitable.hpp` wraps any sender in a cpp:ContextAwaitable[] (`sender_awaitable`) that connects the sender to a `bridge_receiver`:
+
+[source,cpp]
+----
+include::example$sender-bridge/sender_bridge.cpp[tag=full]
+----
+
+*Output:*
+
+[role=output]
+----
+main thread: 139667952822976
+  sender running on thread 139667946014400
+  coroutine resumed on thread 139667920406208
+result: 1764
+----
+
+The sender executes on `ex::run_loop`'s background thread, yet the coroutine always resumes on the `capy::thread_pool` executor it started on.
+Inside `bridge_receiver`, every completion channel stores its outcome into a shared `std::variant` and posts the parked `chain_` (`env_->park(h)`) back through `env_->executor`:
+
+[source,cpp]
+----
+include::example$sender-bridge/sender_awaitable.hpp[tag=set_value,indent=0]
+----
+
+Three details make the bridge match Capy semantics cleanly:
+
+* *Inline operation state storage*: `sender_awaitable` places the sender's `operation_state` in an aligned byte buffer inside the awaitable itself, avoiding a heap allocation.
+* *Error-code preservation*: at compile time, `has_error_code_completion` checks `error_types_of_t`. If the sender can complete with `set_error(std::error_code)`, `await_resume()` returns cpp:results[results<T>] (mapping `set_stopped` to `capy::error::canceled`) so error codes remain values rather than throwing exceptions. Otherwise `await_resume()` returns `T` directly and rethrows exceptions (throwing an internal cancellation exception if the sender completed with `set_stopped`).
+* *Stop-token forwarding*: `bridge_receiver::get_env()` exposes `env_->stop_token` through `get_stop_token_t`, forwarding cooperative cancellation into the sender graph.
+
+See https://github.com/cppalliance/capy/tree/develop/example/sender-bridge[`example/sender-bridge/`] for the full program and CMake setup (`BOOST_CAPY_BUILD_P2300_EXAMPLES=ON` with {cpp}23).
+
+== Exposing a `ContextAwaitable` as a Sender
+
+`example/awaitable-sender/` implements the opposite direction (against `stdexec`, switching to `std::execution` once `__cpp_lib_senders` is available): turning any cpp:ContextAwaitable[] into a sender via `capy::as_sender(aw)` or the CRTP mixin `capy::awaitable_sender_base<Derived>`.
+
+=== Channel Mapping and the Dual-Protocol Contract
+
+Sender completion channels are mutually exclusive: an operation completes via `set_value`, `set_error`, or `set_stopped`, never two at once.
+`awaitable_sender_base` and `as_sender` deduce `get_completion_signatures()` directly from `await_resume()`'s return type:
+
+* *`void`*: completes with `set_value()`, or `set_stopped()` when `env_.stop_token.stop_requested()` is true.
+* *`std::error_code` or single-element `tuple<std::error_code>`* (such as `results<>`): completes with `set_value()` when `!ec`, `set_stopped()` when `ec == std::errc::operation_canceled`, or `set_error(ec)` otherwise.
+* *Any other single value `T`*: completes with `set_value(T)`, or `set_stopped()` when `stop_token` is requested.
+* *Compound `(error_code, payload...)` results* (such as `results<std::size_t>`): rejected at compile time with `static_assert`. Because an error code can arrive alongside partially transferred bytes, splitting channels automatically would drop the payload. Wrap compound operations in a `task<std::error_code>` or write output to caller-owned storage (see `read_op.hpp` in `example/awaitable-sender/`).
+
+If you already have a sender completing with `set_value(std::error_code)` and want to split zero vs. non-zero codes dynamically without exceptions, `awaitable_sender.hpp` also provides `capy::split_ec`.
+
+=== Zero-Allocation Operation State via `root_work_base`
+
+Because a sender's `operation_state` is immovable and lives at a stable address until completion, `awaitable_op_state<Aw, Receiver>` in `example/awaitable-sender/awaitable_sender_detail.hpp` derives directly from cpp:root_work_base[] instead of allocating a coroutine trampoline frame:
+
+* `start()` extracts a Capy executor from the receiver's environment via `get_context_executor` (or wraps `ex::get_scheduler` in `scheduler_executor`), bridges the stop token and `std::pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` to bind the synthetic root handle `h`, checks `aw_->await_ready()` (completing immediately if ready), otherwise calls `aw_->await_suspend(h, &this->env_)` and explicitly calls `.resume()` on any non-noop handle returned.
+* `on_resume()` extracts `aw_->await_resume()` and invokes `set_value`, `set_error`, or `set_stopped` on `rcvr_`.
+* `on_abandon()` calls `aw_.reset()` first - unwinding the suspended child chain `c -> b -> a` while `chain_` and `env_` are still live inside `root_work_base` - and then calls `ex::set_stopped(std::move(rcvr_))`.
+
+.`awaitable_sender_base.hpp`
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$awaitable-sender/awaitable_sender_base.hpp[]
+----
+====
+
+.`awaitable_sender.cpp`
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$awaitable-sender/awaitable_sender.cpp[]
+----
+====
+
+== Deriving `schedule` Operation States from `work_node`
+
+When exposing a Capy executor (`thread_pool`, `strand`, `executor_ref`, or a Corosio `io_context`) as a `std::execution` scheduler, each `schedule()` operation state is already pinned at a fixed address by the caller.
+Deriving `schedule_op` directly from cpp:work_node[] (`<boost/capy/ex/work.hpp>`) avoids both heap allocation and any `<coroutine>` dependency:
+
+[source,cpp,role=pseudocode]
+----
+template<class Ex, class Receiver>
+struct schedule_op final : capy::work_node
+{
+    Ex ex_;
+    Receiver rcvr_;
+
+    schedule_op(Ex ex, Receiver rcvr)
+        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        , ex_(std::move(ex))
+        , rcvr_(std::move(rcvr))
+    {
+    }
+
+    schedule_op(schedule_op const&) = delete;
+    schedule_op& operator=(schedule_op const&) = delete;
+
+    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p) noexcept
+    {
+        auto* self = static_cast<schedule_op*>(p);
+        std::execution::set_value(std::move(self->rcvr_));
+    }
+
+    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    {
+        auto* self = static_cast<schedule_op*>(p);
+        std::execution::set_stopped(std::move(self->rcvr_));
+    }
+
+    void start() noexcept
+    {
+        capy::work_item w{this};
+        try
+        {
+            ex_.post(std::move(w));
+        }
+        catch (...)
+        {
+            std::ignore = w.release();
+            std::execution::set_error(
+                std::move(rcvr_), std::current_exception());
+        }
+    }
+};
+----
+
+`schedule_op` queues into the executor's `work_queue` in FIFO order alongside coroutine chains and I/O ops:
+
+* Under normal execution, `do_resume` invokes `set_value`.
+* If the execution context shuts down before running `schedule_op`, `~work_item()` invokes `do_destroy`, calling `set_stopped` cleanly as required by `[exec.async.ops]`.
+* If `ex_.post` throws before taking ownership, `w.release()` disarms the `work_item` guard and `set_error` delivers `std::current_exception()`.
+
+== Next
+
+Next, see how to integrate Capy coroutines with a GUI toolkit's event loop and browse additional repository examples in xref:4.extending/4f.gui-integration.adoc[GUI Event Loops and Other Examples].

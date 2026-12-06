@@ -120,7 +120,10 @@ class root_promise_base
     : public context_awaitable_promise_base<Derived>
 {
 protected:
+    /// The embedded chain state for this root segment.
     ::boost::capy::chain_state chain_;
+
+    /// The execution environment for this root segment.
     await_context env_;
 
 public:
@@ -172,16 +175,23 @@ public:
     /** Transform an awaitable so `await_resume()` yields an optional or bool on unwind.
 
         When the segment is resumed to unwind after abandonment, the
-        child awaitable never completed, so `await_resume()` returns
-        `std::nullopt` (or `false` for `void` awaitables) without calling
-        the child's `await_resume()`.
+        child awaitable never completed, so `await_resume()` restores
+        the frame allocator and returns `std::nullopt` (or `false` for
+        `void` awaitables) without calling the child's `await_resume()`.
+
+        For a `ContextAwaitable` returning `R`:
+        - `void` yields `bool` (`true` on completion, `false` on unwind).
+        - an lvalue reference `T&` yields `std::optional<std::reference_wrapper<T>>`.
+        - any other type yields `std::optional<std::remove_cvref_t<R>>`.
 
         The child is stored by value (`std::decay_t<A>`) inside the
         returned awaiter: lvalues are copied and move-only awaitables
         (such as @ref task) must be passed as rvalues (`co_await std::move(child)`).
 
+        @tparam A The awaitable type.
         @param a The child awaitable.
-        @return An awaiter yielding `std::optional<R>` or `bool`.
+        @return An awaiter yielding `std::optional<...>` or `bool` for a
+            @ref ContextAwaitable, or `a` forwarded unchanged otherwise.
     */
     template<typename A>
     decltype(auto) transform_awaitable(A&& a)
@@ -209,11 +219,17 @@ public:
     callback bridges) can launch a `ContextAwaitable` without allocating
     a trampoline coroutine frame.
 
+    The derived class calls @ref bind_chain to obtain the synthetic
+    handle `h`, passes `&env_` to the child's `await_suspend`, and
+    resumes any non-noop handle returned by `await_suspend` (since
+    non-coroutine code cannot perform symmetric transfer).
+
     The derived class must provide:
     - `void on_resume()` - invoked when the awaited operation completes
       and transfers control to the synthetic root handle.
     - `void on_abandon() noexcept` - invoked when the chain is unwound
-      without completing.
+      without completing. Must destroy or reset the awaited child while
+      `chain_` and `env_` are still alive before destroying `*this`.
 
     @tparam Derived The derived operation state type (CRTP pattern).
 
@@ -237,7 +253,10 @@ class root_work_base : private frame_cb
     }
 
 protected:
+    /// The embedded chain state for this root segment.
     ::boost::capy::chain_state chain_;
+
+    /// The execution environment for this root segment.
     await_context env_;
 
 public:
@@ -247,7 +266,10 @@ public:
     {
     }
 
+    /// Copy construction is disabled.
     root_work_base(root_work_base const&) = delete;
+
+    /// Copy assignment is disabled.
     root_work_base& operator=(root_work_base const&) = delete;
 
     /** Bind this non-coroutine root's synthetic handle to `chain_` and `env_`.

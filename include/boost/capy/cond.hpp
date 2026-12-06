@@ -18,20 +18,20 @@
 namespace boost {
 namespace capy {
 
-/** Group error codes from capy operations into portable conditions.
+/** Portable error conditions for capy operations.
 
     These are the conditions callers should compare against when
-    handling errors from capy operations. Capy @ref error values map
-    to these conditions. So does any code equivalent to
-    `std::errc::operation_canceled` (for example `ECANCELED`) or
-    `std::errc::timed_out`.
+    handling errors from capy operations. Capy @ref error values
+    (except `error::test_failure`) map to these conditions, as does
+    any code equivalent to `std::errc::operation_canceled` (for
+    example `ECANCELED`) or `std::errc::timed_out`.
 
     @par Example
 
     @par !example example
 
 
-    @see @ref error
+    @see @ref error, @ref make_error_condition
 */
 enum class cond
 {
@@ -90,11 +90,13 @@ cond_cat() noexcept;
 
 } // detail
 
-/** Return an error_condition from a cond value.
+/** Return a `std::error_condition` from a @ref cond value.
+
+    This function does not throw.
 
     @param ev The library condition value.
 
-    @return An `std::error_condition` holding `ev` in the library's
+    @return A `std::error_condition` holding `ev` in the library's
         condition category.
 
     @see @ref cond

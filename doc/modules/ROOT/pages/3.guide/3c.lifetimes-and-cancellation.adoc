@@ -1,0 +1,242 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Lifetimes and Cancellation
+
+In xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors], we saw how to launch tasks with cpp:run_async[], manage thread pools, and control where coroutines resume.
+Before writing real concurrent code, you need a solid mental model for *how long* things live across `co_await` and *how* to bring running work to a clean stop.
+
+Ordinary functions train us to assume that once a call returns, its arguments and local buffers are no longer needed.
+Coroutines break that assumption: calling a coroutine only creates a lazy handle, and once started, it can suspend and resume long after the caller's stack frame has vanished.
+
+== Why Coroutine Lifetimes Differ
+
+When you call a normal function, its parameters and locals live on the call stack and vanish at the closing brace.
+When you call a coroutine, the compiler allocates a *coroutine frame* (owned by the returned cpp:task[task<T>]) and copies or moves every parameter into that frame.
+Locals declared inside the coroutine body live in that frame too, staying alive across every `co_await` until the coroutine finishes or is destroyed.
+
+Here is the catch: *a frame copies the parameter itself, not what a reference points to.*
+A `std::string` parameter puts an owned string inside the frame; a `std::string const&` parameter puts a raw reference inside the frame, with nothing keeping the caller's string alive.
+
+=== Pass by Value Unless Awaited in One Expression
+
+A reference parameter is safe when the caller awaits the task in the same full-expression that created its arguments.
+By {cpp} rules, temporaries live until the semicolon at the end of the full-expression, and `co_await` completes before that semicolon is reached:
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=ref_param_awaited]
+----
+
+Store that same task in a variable before awaiting it, and the temporary dies before the lazy coroutine body even begins:
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=ref_param_deferred]
+----
+<1> The temporary `std::string` is destroyed at the semicolon while `t` is still suspended at its initial suspend point.
+<2> `co_await` starts `count_bytes`, which reads a dangling reference.
+
+Tasks outlive the statement that creates them more often than you might expect.
+Launching a task with cpp:run_async[] dispatches it onto an executor that keeps running after the launching statement ends, and placing tasks in a container for `when_all` or `when_any` stores them too:
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=run_async_temporary,indent=0]
+----
+<1> Undefined behavior: `std::string("hello")` is destroyed at the semicolon, likely before the executor runs `count_bytes`.
+
+Taking the parameter by value moves the string into the coroutine frame, making both deferred `co_await` and `run_async` safe:
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=value_param]
+----
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=run_async_owned,indent=0]
+----
+
+The rule of thumb is simple: take coroutine parameters by value unless every caller awaits the task immediately in the same expression.
+Pass large shared objects by pointer or reference only when the caller guarantees that the pointed-to object outlives the entire asynchronous operation.
+
+=== Why Lambda Captures Dangle in IIFEs
+
+Lambda expressions are tempting for quick inline tasks, especially as an immediately invoked function expression (IIFE): `[&sock]() -> capy::task<> { ... }()`.
+When that task outlives the semicolon (stored in a variable, launched with `run_async`, or passed to `when_all`), this pattern is a silent use-after-free.
+
+A lambda is just an unnamed struct whose member variables hold its captures, and its `operator()` is a member function on that struct.
+When you invoke the lambda, the coroutine frame copies its parameters - which for a member function is only the closure's implicit `this` pointer, *not* the captured members themselves.
+Once the IIFE temporary is destroyed at the semicolon, the closure object is gone and reading any capture accesses freed memory - even for by-value captures and `[this]`:
+
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=dangling_capture]
+----
+
+Even if you `co_await` an IIFE lambda immediately in the same expression (where the temporary closure survives until the semicolon), refactoring it into `run_async` or a combinator later breaks silently.
+The same trap bites inside member functions when a lambda captures `[this]` and returns an IIFE task:
+
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=capture_this_broken]
+----
+
+You have three clean ways to avoid dangling lambda captures:
+
+* *Pass values as lambda parameters.* Function parameters *are* copied into the coroutine frame, so an IIFE with explicit parameters is completely safe:
++
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=iife_parameter]
+----
++
+Similarly, pass `this` explicitly as a `self` parameter instead of capturing `[this]`:
++
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=parameter_self_correct]
+----
+
+* *Use a named member coroutine.* In a normal member coroutine, `this` is an implicit function parameter, so the frame stores it directly:
++
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=named_member_coroutine]
+----
+
+* *Keep the closure alive.* If you name the lambda in a local variable (`auto handler = ...;`) and block or `co_await` until `handler()` finishes before the variable goes out of scope, the closure outlives the frame:
++
+[source,cpp]
+----
+include::example$snippets/4i_lambda_captures.cpp[tag=stored_lambda_safe]
+----
+
+=== Buffers Must Outlive `co_await`
+
+Capy buffers (`const_buffer`, `mutable_buffer`) are lightweight `(pointer, size)` views - passing a buffer to a stream never copies the underlying bytes.
+Because an asynchronous read or write writes into or reads from that address while suspended, the backing storage must outlive the entire `co_await`.
+
+Declaring buffer storage as a local variable inside the coroutine that awaits the I/O keeps it alive in the frame until the operation completes:
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=good_management,indent=0]
+----
+<1> `storage` lives on the coroutine frame, which stays suspended until `read_some` finishes.
+
+Never allocate buffer storage on a synchronous function's stack and return an unawaited I/O awaitable:
+
+[source,cpp]
+----
+include::example$snippets/5a_contiguous_buffers.cpp[tag=bad_management,indent=0]
+----
+<1> `storage` is destroyed as soon as `badManagement` returns, leaving the returned awaitable pointing at dead stack memory.
+
+For the same reason, if a coroutine takes a buffer sequence as a parameter, pass the buffer sequence by value so its descriptors live inside the coroutine frame, and keep the underlying byte storage alive until the operation finishes.
+
+== Cooperative Cancellation
+
+Long-running reads, periodic loops, and user-initiated aborts all require a clean way to stop work early.
+You might wonder why we do not simply call `coroutine_handle::destroy()` on a suspended task.
+Destroying an awaited frame directly is unsafe: it tears down the coroutine mid-flight without giving it a chance to close protocols gracefully, and because the awaiting parent still owns that handle, destroying it early causes undefined behavior (double destruction).
+
+Instead, Capy uses {cpp}20 *cooperative cancellation* via `std::stop_source` and `std::stop_token` (`<stop_token>`).
+You signal intent through a `std::stop_source`, and Capy propagates its `std::stop_token` automatically down every `co_await` through the coroutine's execution environment.
+
+[source,cpp]
+----
+include::example$snippets/8f_timeout_cancellation.cpp[tag=trigger_stop,indent=0]
+----
+
+Inside any task, inspect the active stop token with `co_await` cpp:this_coro::stop_token[]:
+
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=access_stop_token,indent=0]
+----
+
+NOTE: `std::stop_source` is *one-shot*. Once `request_stop()` has been called, every token from that source remains permanently signaled. If you need repeatable notifications, use cpp:async_event[] (covered in the next chapter) or construct a fresh `std::stop_source` for each cycle.
+
+=== Checking the Token, RAII Cleanup, and `cond::canceled`
+
+Because cooperative cancellation lets the coroutine resume and return through its own code, ordinary RAII destructors clean up local resources automatically on early exit:
+
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=raii_cleanup,indent=0]
+----
+
+When a task reports cancellation as an expected outcome via `results<Ts...>`, return cpp:error::canceled[error::canceled].
+Callers test for cancellation using the portable condition cpp:cond::canceled[cond::canceled], which matches both `capy::error::canceled` and `std::errc::operation_canceled`:
+
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=canceled_convention,indent=0]
+----
+
+You only need to poll `token.stop_requested()` inside CPU loops that do not suspend on stop-aware I/O.
+Capy's synchronization primitives (`async_mutex`, `async_event`, `async_waker`) and OS I/O awaitables (such as Corosio sockets) register a `std::stop_callback` on the active token while suspended, so calling `source.request_stop()` wakes a blocked operation immediately and resumes the coroutine with `cond::canceled`.
+
+=== Overriding the Stop Token for Cleanup with `run`
+
+Sometimes a coroutine exits its main loop *because* its stop token was triggered, yet still needs to send a final goodbye frame or commit a clean close before returning.
+If you `co_await send_goodbye(conn)` directly, `send_goodbye` inherits the already-signaled stop token and cancels its write immediately.
+
+Pass an empty `std::stop_token{}` (or a fresh shutdown-timeout token) to cpp:run[] without an executor argument; the child stays on your current executor while replacing only its stop token:
+
+[source,cpp]
+----
+include::example$snippets/4f_cancellation.cpp[tag=graceful_shutdown,indent=0]
+----
+
+Remember the two-call rule from xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors]: always construct `send_goodbye(conn)` inside the `run(...)(...)` call and `co_await` it in the same expression.
+
+== Shutdown Ordering
+
+Knowing both lifetimes and cancellation gives a clear three-step recipe for shutting down any Capy application cleanly:
+
+1. *Request stop* on your `std::stop_source` so suspended operations wake with `cond::canceled` and exit through their own code.
+2. *Wait for all work to finish* - call `pool.join()` on your cpp:thread_pool[] (or wait on a `std::latch` if using `get_system_context()`).
+3. *Destroy contexts and shared state* after `join()` returns, ensuring executors, memory resources, synchronization primitives, and sockets outlive every task that touched them.
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=shutdown_order,indent=0]
+----
+<1> The waiting task observes the stop request and completes cleanly.
+<2> `pool.join()` blocks until all `run_async` work finishes and joins the worker threads.
+<3> With no work left on the pool, both `pool` and `never_set` can be destroyed safely (declaring `never_set` before `pool` lets {cpp} destroy `pool` first automatically).
+
+=== What Happens When Queued Work Is Abandoned
+
+If you destroy an cpp:execution_context[] (like `thread_pool`) while suspended or unstarted tasks are still queued on it - for example, after calling `pool.stop()` without letting tasks run to completion - the context *abandons* the remaining work.
+
+Abandonment is not cancellation:
+
+* Suspended coroutines never resume after their `co_await` point.
+* No return value or exception is delivered, and `run_async` invokes neither its completion handler nor its error handler.
+* Instead, the frames unwind from the top down by running the destructors of every local variable currently alive in each suspended frame:
+
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=unwind]
+----
+<1> `slot_guard`'s destructor still runs and decrements `in_use`, whether the task finishes normally or is abandoned during teardown.
+<2> Code after `co_await ready.wait()` never runs if the task is abandoned while suspended.
+
+Even though RAII destructors keep local resources from leaking during abandonment, always prefer cooperative shutdown (`request_stop()` followed by `pool.join()`) whenever tasks reference shared objects or span multiple execution contexts.
+Also ensure no external thread calls `post()` or `dispatch()` on a context during or after its destruction.
+
+== Next
+
+You now know how coroutine frames hold data, how to keep lambdas and buffers safe across `co_await`, and how cooperative cancellation and clean teardown work together.
+Next, learn how to coordinate concurrent tasks and run them in parallel or in a race in xref:3.guide/3d.synchronization-and-composition.adoc[Synchronization and Composition].

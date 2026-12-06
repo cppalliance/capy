@@ -79,10 +79,15 @@ namespace capy {
 
     @par Cancellation
 
-    If the environment's stop token is triggered while suspended,
-    the wait completes with `error::canceled`. A wake that loses
-    the race against cancellation is latched for the next `wait()`
-    rather than dropped.
+    If a wakeup token is already latched, `wait()` consumes it and
+    completes immediately without consulting the stop token. Otherwise,
+    if the environment's stop token is triggered before or during
+    suspension, the wait completes with `error::canceled`. A `wake()`
+    that loses the race against cancellation is latched for the next
+    `wait()` rather than dropped. If the waker is destroyed while a
+    coroutine is suspended in `wait()`, that waiter completes with
+    `error::canceled` instead (or is abandoned if its executor can no
+    longer run it).
 
     @par Zero Allocation
 
@@ -92,12 +97,13 @@ namespace capy {
 
     Distinct objects: Safe.@n
     Shared objects: `wake()` may be called from any thread.
-    `wait()` must only be awaited by one coroutine at a time. The
-    executor must never run the coroutine's continuations
-    concurrently: use a single-threaded executor, or a strand over
-    a multi-threaded one. That is the same threading model as
-    `async_event` and `async_mutex`. Awaiting `wait()` directly
-    on a multi-threaded executor is undefined.
+    `wait()` must only be awaited by one coroutine at a time, and its
+    continuations must never run concurrently: await `wait()` on a
+    single-threaded executor or a shared @ref strand. That is the same
+    serialization model as @ref async_event and @ref async_mutex.
+    Awaiting `wait()` directly on a multi-threaded executor without a
+    shared strand is undefined behavior. Destroying the waker requires
+    that no `wake()` call is in progress or made afterward.
 
     This type is non-copyable and non-movable because a suspended
     waiter holds a pointer into the object.
@@ -105,6 +111,7 @@ namespace capy {
     @par Example
     @par !example example
 
+    @see @ref async_event, @ref async_mutex, @ref strand
 */
 class async_waker
 {
@@ -342,7 +349,8 @@ public:
             returned `std::noop_coroutine()` leaves the coroutine suspended
             and returns control to the resumer.
 
-            @return `h` if the wait ended without suspending, else `noop_coroutine()`.
+            @return `h` if the wait ended without suspending; otherwise
+                `std::noop_coroutine()`.
         */
         std::coroutine_handle<>
         await_suspend(
@@ -412,7 +420,8 @@ public:
             or a token consumed inline. An `error::canceled` result means
             the stop token won the race or the waker was destroyed.
 
-            @return Empty if woken, else `error::canceled`.
+            @return `results<>` - empty if woken, or `error::canceled`
+                if canceled or the waker was destroyed.
         */
         [[nodiscard]] results<> await_resume() noexcept
         {
@@ -498,16 +507,15 @@ public:
     /** Asynchronously wait until woken.
 
         If a token is latched, completes immediately and consumes
-        it. Otherwise suspends until `wake()` or the stop token
-        fires.
-
-        The awaitable's result is empty on wakeup, or
-        `error::canceled` if the stop token wins.
+        it without consulting the stop token. Otherwise suspends until
+        `wake()` or the stop token fires, or the waker is destroyed.
 
         @pre No other coroutine is currently waiting on this object; a
         coroutine woken or canceled but not yet resumed still is.
 
-        @return An awaitable that await-returns `(error_code)`.
+        @return An awaitable yielding `results<>` (`std::tuple<std::error_code>`),
+            empty when woken or `error::canceled` if canceled or the
+            waker is destroyed.
     */
     wait_awaiter wait() noexcept
     {

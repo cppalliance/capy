@@ -35,15 +35,15 @@ namespace capy {
        use the current frame allocator (see
        @ref get_current_frame_allocator).
 
-    2. **Environment storage** — The mixin stores a pointer to the `await_context`
+    2. **Environment storage** - The mixin stores a pointer to the `await_context`
        containing the executor, stop token, and allocator for this coroutine.
 
-    3. **Environment access** — Coroutine code can retrieve the environment
+    3. **Environment access** - Coroutine code can retrieve the environment
        via `co_await this_coro::environment`, or individual fields via
        `co_await this_coro::executor`, `co_await this_coro::stop_token`,
        and `co_await this_coro::frame_allocator`.
 
-    4. **Environment propagation** — Each @ref ContextAwaitable the
+    4. **Environment propagation** - Each @ref ContextAwaitable the
        coroutine awaits receives that environment.
 
     @par Basic Usage
@@ -70,7 +70,7 @@ namespace capy {
 
     @par Making Your Coroutine a ContextAwaitable
 
-    The mixin handles the "inside the coroutine" part—accessing the
+    The mixin handles the "inside the coroutine" part - accessing the
     environment. To receive the environment when your coroutine is awaited
     (satisfying @ref ContextAwaitable), implement the `await_suspend` overload
     on your coroutine return type:
@@ -124,11 +124,23 @@ class context_awaitable_promise_base
 
 public:
 #if !BOOST_CAPY_TASK_TAGGED_LENT
+    /** Record whether the coroutine frame is currently lent to an awaiting parent.
+
+        @param v `true` when lent; `false` otherwise.
+    */
     void set_lent(bool v) noexcept
     {
         lent_ = v;
     }
 
+    /** Destroy a coroutine frame owned by a task, enforcing lent-frame safety.
+
+        Calls `std::terminate()` if `h` is currently lent to an awaiting
+        coroutine and has not completed, unless its chain is being unwound
+        after abandonment.
+
+        @param h The coroutine handle to destroy (no-op if null).
+    */
     static void destroy_coro(
         std::coroutine_handle<Derived> h) noexcept
     {
@@ -262,6 +274,7 @@ public:
         @note An exception from a wrapped awaitable's `await_ready` or
         `await_suspend` calls `std::terminate`.
 
+        @tparam A The awaitable type.
         @param a The awaitable expression from `co_await a`.
 
         @return The transformed awaitable.
@@ -288,6 +301,7 @@ public:
         @pre @ref set_environment has been called with a non-null
         pointer, if `T` is one of the tag types.
 
+        @tparam T The awaited expression type.
         @param t The awaited expression.
 
         @return An awaiter for the expression.

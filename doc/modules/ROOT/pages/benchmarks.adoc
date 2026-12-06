@@ -8,7 +8,6 @@
 //
 
 = Benchmarks
-:page-mode: reference
 
 Capy ships four benchmark suites in
 https://github.com/cppalliance/capy/tree/develop/bench[`bench/`]. They measure

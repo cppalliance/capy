@@ -1,0 +1,284 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Custom Executors, Chain Ownership, and Frame Allocators
+
+An execution context in Capy does two distinct jobs: it schedules work items onto threads or event loops, and it cleanly tears down any suspended coroutine chains that remain queued when the context shuts down.
+Understanding how those two layers fit together - and how thread-local frame allocators travel across resumes - gives you everything you need to write a custom executor, reactor loop, or coroutine promise type.
+
+== The Two-Layer Execution Model
+
+Capy splits work scheduling across two headers with a deliberate dependency boundary:
+
+* *`<boost/capy/ex/work.hpp>`* - the coroutine-agnostic intrusive execution layer (`frame_cb`, `work_node`, `work_item`, `work_queue`). It depends only on `<utility>` and Capy's config header, with zero `<coroutine>` dependency, so {cpp}17 translation units, callback code, and P2300 sender code can include it directly.
+* *`<boost/capy/ex/coro_chain.hpp>`* - the {cpp}20 coroutine specialization (`coro_chain`, `chain_state`, `to_coroutine_handle`, `safe_resume`) built directly on `ex/work.hpp`.
+
+Because coroutine chains derive from the same intrusive node as reactor ops, callbacks, and P2300 `schedule` operation states, every queue in Capy (`thread_pool`, `strand`, `when_all`, `when_any`, and I/O reactors) interleaves all of them in a single FIFO order with zero heap allocation and zero pointer-tagging.
+
+=== The Coroutine-Agnostic Layer (`ex/work.hpp`)
+
+Four small types form the base layer:
+
+[cols="1,1,3"]
+|===
+| Type | Size | Role
+
+| cpp:frame_cb[]
+| 2 pointers
+| `{ resume, destroy }` function pointers matching the {cpp}20 coroutine frame prefix across MSVC, GCC, and Clang (`BOOST_CAPY_CORO_ABI` handles 32-bit x86 Clang calling convention).
+
+| cpp:work_node[]
+| 3 pointers
+| Derives from `frame_cb` and adds `work_node* next = nullptr`. Intrusive base for `chain_state`, reactor ops, P2300 `schedule` operation states, and arena-allocated callbacks.
+
+| cpp:work_item[]
+| 1 pointer
+| `\[[nodiscard]]` move-only RAII owner of a `work_node*`, and the parameter type of `Executor::post(work_item&&)`.
+
+| cpp:work_queue[]
+| 2 pointers
+| Move-only RAII intrusive FIFO queue linking `work_node*` through `next`.
+|===
+
+Any `work_node` owned by a `work_item` or `work_queue` must have non-null `resume` and `destroy` pointers (even sentinel nodes install no-op hooks), `destroy` must not throw, and the node must have a single owner with no active queue link at the moment it is enqueued.
+
+`work_item` provides five key operations:
+
+* `resume()` and `operator()` consume ownership of the held node first, then invoke `node->resume(node)` (which must dispose of the node even if it throws). Providing `operator()` lets you submit a `work_item` directly into foreign move-only callable queues such as `boost::asio::post`.
+* `reset()` and `~work_item()` consume ownership and invoke `node->destroy(node)`.
+* `target()` peeks at `work_node*` without consuming ownership (handy for sentinel comparisons in reactors).
+* `release()` yields `work_node*` without invoking `resume` or `destroy`.
+* Move assignment (`operator=`) destroys any previously held node *after* transferring `other`'s node into `*this`, keeping reentrant `post()` safe during teardown.
+
+`work_queue` links nodes with `push(work_item&&)`, `push(work_node*)`, `push_front(work_item&&)`, `pop()` (returning an empty `work_item` when empty), `O(1)` `splice()`, and `clear()`.
+If a `work_queue` goes out of scope while non-empty, `~work_queue()` pops and calls `reset()` on every remaining item.
+
+[source,cpp]
+----
+// Draining a work_queue in an event loop or shutdown path
+while (auto item = queue_.pop())
+    item.resume();   // runs work during normal execution
+
+while (auto item = queue_.pop())
+    item.reset();    // destroys or unwinds remaining items on teardown
+----
+
+=== The Coroutine Specialization (`ex/coro_chain.hpp`)
+
+On top of `ex/work.hpp`, `<boost/capy/ex/coro_chain.hpp>` adds the {cpp}20 coroutine machinery:
+
+* *cpp:chain_state[]* derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`). It stores `leaf_`, `root_`, `ex_`, `alloc_`, and `unwinding_`, and installs `do_resume` / `do_destroy` hooks in its `work_node` base.
+* *cpp:coro_chain[]* inherits publicly from `work_item`. Because of public inheritance, `coro_chain&&` binds directly to `Executor::post(work_item&&)` and `work_queue::push(work_item&&)` with zero wrapper temporary, zero extra instructions, and automatic preservation of the strong exception guarantee if `post` throws. It adds `dispatch()`, `release_handle()`, `handle()`, `post()`, plus `release_address()` and `from_address(void*)` for C APIs and kernel proactor queues.
+* *cpp:to_coroutine_handle[]* converts a `frame_cb&` prefix into a synthetic `std::coroutine_handle<>` whose `.resume()` and `.destroy()` call `cb.resume(&cb)` and `cb.destroy(&cb)`. Non-coroutine roots (`root_work_base`) use this to await any `ContextAwaitable` without allocating a trampoline frame.
+* *cpp:safe_resume[]* saves and restores the thread-local frame allocator around a raw `h.resume()` call.
+
+== Implementing a Custom `Executor` and `execution_context`
+
+To plug Capy into your own event loop, GUI thread, or custom thread pool, you derive a context from cpp:execution_context[] and provide an `executor_type` satisfying cpp:Executor[].
+
+[source,cpp]
+----
+include::example$include/boost/capy/concept/executor.hpp[tag=executor_concept]
+----
+
+Let's walk through the working single-threaded `run_loop` from https://github.com/cppalliance/capy/tree/develop/example/custom-executor/custom_executor.cpp[`example/custom-executor/custom_executor.cpp`].
+
+=== Deriving from `execution_context`
+
+Pass `this` typed as the most-derived class to `execution_context`'s protected constructor so `target<Derived>()` works, and tear the context down in five ordered steps inside the destructor:
+
+[source,cpp]
+----
+include::example$custom-executor/custom_executor.cpp[tag=inherit]
+----
+
+The five destructor steps (seen in `~run_loop()` and `~thread_pool()`) keep services and queued coroutines from touching destroyed members:
+
+1. Clear running state (`owner_ = {}` or join worker threads) so `dispatch()` stops resuming inline and `is_shutdown()` becomes the sole gate.
+2. Call `shutdown()`, which sets `is_shutdown()` to `true` and invokes `service::shutdown()` in reverse order of creation so services drop their held work.
+3. Drain the queue (`queue_.clear()` or `work_item::reset()`), unwinding any queued coroutine chains while all services still exist.
+4. Call `destroy()` to delete all services. No new service may be created after this returns.
+5. Drain the queue a second time to clean up any stray items posted while services were tearing down.
+
+`execution_context` also hosts a thread-safe service registry (`use_service<T>()`, `make_service<T>(args...)`, `find_service<T>()`, `has_service<T>()`) supporting optional `T::key_type` base-class lookup.
+Any service created after `shutdown()` has its `shutdown()` called immediately upon registration.
+
+=== `dispatch()` vs. `post()` and Exception Safety
+
+An executor implements `context()`, `on_work_started()`, `on_work_finished()`, `operator==`, `dispatch(coro_chain&&)`, and `post(work_item&&)`:
+
+[source,cpp]
+----
+include::example$custom-executor/custom_executor.cpp[tag=dispatch,indent=0]
+----
+
+[source,cpp]
+----
+include::example$custom-executor/custom_executor.cpp[tag=concept_check]
+----
+
+Keep four semantic rules in mind when writing `dispatch` and `post`:
+
+* **`dispatch(coro_chain&&)` returns a handle for symmetric transfer.** When it is safe to run inline (for example, `loop_->is_running_on_this_thread()` is `true`), consume the chain with `c.release_handle()` and return that handle; never call `.resume()` directly inside `dispatch`. Otherwise enqueue `std::move(c)` and return `std::noop_coroutine()`.
+* **`post(work_item&&)` always queues.** It accepts `work_item&&` (and therefore `coro_chain&&` directly), never executes inline, and returns `void`.
+* **Strong exception guarantee.** If `dispatch` or `post` throws, leave `c` or `w` intact in the caller without consuming or resetting it.
+* **Validity after `shutdown()`.** Once `ctx.shutdown()` has entered, `dispatch` and `post` must remain callable until the context destructor finishes, resetting or destroying submitted items instead of running them. When `post` resets an item inline, that `reset()` must be the executor's very last touch of both the `work_item` and `*this`, because unwinding a coroutine frame can destroy the executor handle itself.
+
+`on_work_started()` and `on_work_finished()` are `noexcept` hooks used by cpp:work_guard[] and cpp:run_async[] to track outstanding work when an execution context supports `join()`.
+A simple loop without `join()` can leave them as empty no-ops.
+
+=== Preserving TLS with `safe_resume()`
+
+Inside your event loop, dequeueing a `work_item` and calling `item.resume()` (or `item()`) automatically saves and restores the thread-local frame allocator when the item is a `coro_chain`, because `chain_state::resume()` brackets `leaf_.resume()` with an RAII TLS guard.
+
+If a custom loop or scheduler ever calls `.resume()` on a raw `std::coroutine_handle<>` directly, wrap that call with cpp:safe_resume[] (`<boost/capy/ex/coro_chain.hpp>`):
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=safe_resume,indent=0]
+----
+
+Without `safe_resume()`, a resumed coroutine's `await_resume` updates TLS to its own allocator and leaves the worker thread's TLS slot modified after returning, causing the next allocation on that thread to use the wrong memory resource.
+Note that `safe_resume()` is `noexcept`, so any exception escaping the resumed coroutine calls `std::terminate()`.
+
+== Coroutine Chain Ownership and Teardown
+
+Why does Capy store `chain_state` at the segment root instead of letting an executor queue just hold a raw leaf `std::coroutine_handle<>`?
+
+Consider a suspended call stack `root -> a -> b -> c` waiting in an executor queue or on an I/O reactor:
+
+* *Ownership points downward (`root -> a -> b -> c`).* `root` holds `a`'s handle, `a`'s suspended frame holds the `context_awaiter` temporary owning `b`, and `b`'s frame holds the temporary owning `c`.
+* *Resumption points upward (`c -> b -> a -> root`).* The queue or I/O operation at the bottom holds leaf handle `c`, while each promise stores a continuation handle pointing up to its caller.
+
+If a shutting-down queue called `c.destroy()` directly on the leaf handle:
+
+1. `c` would be freed while `b`, `a`, and `root` remained leaked on the heap with their local RAII destructors never running.
+2. Any later teardown of `root` or `b` would destroy `c` a second time, causing a double-free.
+3. `c`'s destructors would execute on whichever thread cleared the queue instead of the chain's bound executor.
+
+=== How `coro_chain` and `chain_state::abandon()` Unwind
+
+When an armed `coro_chain` (or a `work_item` holding a `chain_state`) is destroyed or `reset()` without being resumed, its `destroy` hook invokes `chain_state::abandon()`:
+
+1. `abandon()` atomically sets `unwinding_ = true`.
+2. *If `ex_` is bound and `!ex_.context().is_shutdown()`*: on the first abandon, `abandon()` redirects `leaf_ = root_`, clears `alloc_`, and posts `coro_chain{this}` back to `ex_`. When `ex_` runs that item, `root_` is resumed on the chain's own executor, sees the unwinding state, and tears down the segment (for example, `root_promise_base` skips `await_resume()` and lets the root frame unwind, and `root_work_base` calls `on_abandon()`).
+3. *If `ex_` is empty, `ex_.context().is_shutdown()` is `true`, or an already-posted unwind chain is discarded again (such as when a context drains remaining items during teardown)*: `abandon()` cannot defer to `ex_`, so if `root_` is non-null it calls `std::exchange(root_, nullptr).destroy()` right in place.
+
+Destroying from `root` unwinds the entire segment in exact reverse construction order (`c`, then `b`, then `a`): `a`'s `context_awaiter` for `b` was constructed after `a`'s earlier locals, so `a.destroy()` enters `b.destroy()`, which enters `c.destroy()` before running `b`'s and `a`'s earlier destructors.
+
+Meanwhile, `context_awaitable_promise_base` marks awaited child frames as *lent*: destroying a live lent `task` when `!env_ || !env_->is_unwinding()` calls `std::terminate()` immediately rather than letting double-destruction or leaks slip by silently.
+
+== Frame Allocators and `frame_alloc_mixin`
+
+Every coroutine invocation allocates a frame before its body begins.
+Capy routes these allocations through a `std::pmr::memory_resource*` stored in thread-local storage (`get_current_frame_allocator()` / `set_current_frame_allocator()`).
+
+=== `recycling_memory_resource`
+
+An `execution_context` defaults its frame allocator to cpp:get_recycling_memory_resource[] (note that `thread_pool` overrides this default with `std::allocator<void>{}` in its constructor; call `set_frame_allocator(capy::get_recycling_memory_resource())` if you want pooling on a `thread_pool`).
+
+cpp:recycling_memory_resource[] (`<boost/capy/ex/recycling_memory_resource.hpp>`) maintains lock-free thread-local pools backed by a mutex-guarded global pool across six power-of-two size classes (`64`, `128`, `256`, `512`, `1024`, and `2048` bytes, caching up to 256 KiB per class per pool):
+
+* Requests up to 2048 bytes hit the calling thread's lock-free pool first, then the global pool, then `::operator new`.
+* Requests larger than 2048 bytes bypass pooling and go straight to `::operator new` / `::operator delete`.
+* Every 4096 frees or global refills (`decay_period`), idle blocks in a thread-local pool decay back to the global pool or `::operator delete` so burst threads do not hoard memory.
+* Thread-local pools drain on thread exit (any frees happening afterward from earlier `thread_local` destructors bypass the local pool), and the global pool drains at process exit.
+
+WARNING: `recycling_memory_resource` ignores the `alignment` parameter on both `allocate_fast`/`do_allocate` and `deallocate_fast`/`do_deallocate`. Every block comes from unaligned `::operator new` and guarantees only `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, never over-aligned storage. If you need storage aligned stricter than `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, use another `std::pmr::memory_resource` instead.
+
+You can see the effect of frame pooling directly with a counting `std::pmr::memory_resource`:
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=recycling_observe_resource,indent=0]
+----
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=recycling_observe,indent=0]
+----
+
+=== HALO and Compiler Frame Sizing
+
+The compiler's *Heap Allocation eLision Optimization (HALO)* eliminates frame allocation altogether when the child coroutine's lifetime is provably nested in the caller's, its size is known at compile time, and optimization is enabled.
+cpp:task[task<T>] applies `\[[clang::coro_await_elidable]]` when supported to help Clang elide awaited child tasks:
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=task_elidable]
+----
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=halo_patterns,indent=0]
+----
+
+When frames are *not* elided, Clang and GCC compute frame sizes very differently:
+
+* *Clang (`-O1` and above)* performs frame layout after middle-end optimization. Wrapping short-lived buffers in explicit `{ ... }` scopes shrinks frames and lets non-overlapping buffers reuse the same frame bytes:
++
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=frame_scope_good]
+----
++
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=pipeline_overlap_good]
+----
+
+* *GCC* computes frame layout in the frontend before optimization. Block scoping does not shrink frames on GCC (with 4 KB buffers, Clang `-O2` shrinks `frame_scope` from 4128 bytes to 32 bytes and `pipeline_overlap` from 8224 bytes to 4128 bytes, while GCC stays at 4136 and 8224 bytes). On GCC, keep large buffers out of the coroutine frame - pass them by reference from the caller or allocate them externally - especially since frames above 2048 bytes bypass `recycling_memory_resource` pooling.
+
+=== TLS Propagation Across Two-Call `run_async`
+
+Because a coroutine's `operator new` runs *before* the coroutine body or promise constructor starts, the caller must install the target allocator in TLS before calling the coroutine function.
+That is why cpp:run_async[] and cpp:run[] use two-call syntax:
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=two_call,indent=0]
+----
+
+By {cpp}17 postfix evaluation order:
+
+1. `run_async(executor)` constructs a temporary `run_async_wrapper`, allocates the trampoline, saves the prior TLS pointer, and writes the chosen allocator into TLS.
+2. `my_task()` executes its `operator new`, reads that TLS pointer, and stores it on the frame.
+3. `operator()` takes `my_task()` and dispatches it; `~run_async_wrapper()` restores the saved TLS pointer at the semicolon.
+
+Never preconstruct the task into a local variable (`auto t = my_task(); run_async(executor)(std::move(t));`) - that allocates `t`'s frame before the TLS swap happens.
+
+Never rely on TLS remaining valid across a suspension point: a task may start later or resume on a different thread.
+Both `chain_state::resume()` and `context_awaiter::await_resume()` reinstall `env_->frame_allocator` into TLS before user code runs so child coroutines created inside the body always see the parent's allocator.
+
+NOTE: In static builds on MSVC, GCC, and Clang < 16, `detail::current_frame_allocator_ref()` is marked `BOOST_CAPY_NOINLINE` (and defined out-of-line in shared builds) so an optimizer never caches one thread's TLS address across a coroutine suspension that resumes on a different thread.
+
+=== `frame_alloc_mixin`
+
+When writing your own coroutine promise type, inherit from cpp:frame_alloc_mixin[] (`<boost/capy/ex/frame_alloc_mixin.hpp>`) to participate in the same TLS allocator fast path:
+
+[source,cpp]
+----
+include::example$snippets/4h_allocators.cpp[tag=frame_alloc_mixin]
+----
+
+`frame_alloc_mixin` supplies `operator new` and `operator delete` with four properties:
+
+1. `operator new` reads `get_current_frame_allocator()`, falling back to `std::pmr::get_default_resource()` if null.
+2. When that resource equals `get_recycling_memory_resource()`, it calls `allocate_fast` / `deallocate_fast` directly to skip virtual dispatch.
+3. It appends `sizeof(std::pmr::memory_resource*)` to `size`, allocates at `detail::frame_alignment` (`max(__STDCPP_DEFAULT_NEW_ALIGNMENT__, alignof(std::max_align_t))`), and writes the resource pointer into the trailing bytes via `std::memcpy`.
+4. `operator delete` reads that trailing pointer and returns the block to the *exact* resource that allocated it, even if TLS has changed or become `nullptr` in the meantime. That resource must outlive the frame.
+
+`frame_alloc_mixin` does not save or restore TLS on suspension or resumption; `chain_state::resume()`, `context_awaiter`, and `safe_resume()` maintain TLS around execution.
+Use `frame_alloc_mixin` directly when your promise type wants TLS frame allocation without the full environment and continuation machinery of `context_awaitable_promise_base`.
+
+== Next
+
+You now understand Capy's work queues, custom executors, chain teardown, and frame allocators.
+Next, learn how to build custom coroutine task types (`ContextRunnable`) and non-coroutine root bridges (`root_work_base` and `work_node`) in xref:4.extending/4c.custom-tasks.adoc[Custom Tasks and Non-Coroutine Roots].

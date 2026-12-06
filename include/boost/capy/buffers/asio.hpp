@@ -60,6 +60,7 @@ constexpr bool is_native_asio_v<BS,
 
     @tparam BufferSequence The source buffer sequence type.
     @tparam IsMutable Whether the target buffer type is mutable.
+    @tparam NativeAsio Whether the source sequence uses Asio buffer types.
 */
 template<
     class BufferSequence,
@@ -305,17 +306,21 @@ private:
 
     Returns a wrapper whose iterators dereference to
     `asio::mutable_buffer` or `asio::const_buffer`,
-    depending on whether the source is a
-    `MutableBufferSequence`.
+    depending on whether the source satisfies
+    @ref MutableBufferSequence. Range sequences must be
+    const-iterable bidirectional common ranges.
 
-    The result holds its own copy of `bs`, moved from it when `bs` is
-    an rvalue. The memory `bs` refers to must outlive the result.
-    The sequence type must be copy constructible.
+    The result stores its own copy of `bs` (moved when `bs` is an
+    rvalue). It does not own the underlying memory: any memory
+    regions and any buffer array referenced by a view such as
+    `std::span` must outlive the returned adaptor.
 
     @throws Any exception thrown by copying or moving `bs`.
 
     @param bs The capy buffer sequence to adapt.
     @return An adapted buffer sequence usable with Asio.
+
+    @see @ref from_asio, @ref ConstBufferSequence, @ref MutableBufferSequence
 */
 template<class BS>
     requires ConstBufferSequence<std::remove_cvref_t<BS>> &&
@@ -338,21 +343,24 @@ to_asio(BS&& bs)
 /** Adapt an Asio buffer sequence for use with capy.
 
     Returns a wrapper whose iterators dereference to
-    `capy::mutable_buffer` or `capy::const_buffer`,
-    depending on whether the source is convertible to
-    `asio::mutable_buffer`. Accepts single asio buffers
-    and ranges of asio buffers.
+    `capy::mutable_buffer` or `capy::const_buffer`. For a single
+    buffer, mutability is determined by convertibility to
+    `asio::mutable_buffer`; for a range, by convertibility of
+    its const range reference type to `asio::mutable_buffer`.
+    Accepts copy-constructible single Asio buffers and
+    const-iterable bidirectional common ranges of Asio buffers.
 
-    The result holds its own copy of `bs`, moved from it when `bs` is
-    an rvalue. The memory `bs` refers to must outlive the result.
-    The sequence type must be copy constructible.
-
-    @pre `bs` is an asio buffer or a range of asio buffers.
+    The result stores its own copy of `bs` (moved when `bs` is an
+    rvalue). It does not own the underlying memory: any memory
+    regions and any buffer array referenced by a view such as
+    `std::span` must outlive the returned adaptor.
 
     @throws Any exception thrown by copying or moving `bs`.
 
     @param bs The Asio buffer sequence to adapt.
     @return An adapted buffer sequence usable with capy.
+
+    @see @ref to_asio, @ref ConstBufferSequence, @ref MutableBufferSequence
 */
 template<class BS>
     requires detail::is_native_asio_v<std::remove_cvref_t<BS>> &&

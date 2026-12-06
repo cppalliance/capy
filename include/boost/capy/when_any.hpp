@@ -740,7 +740,7 @@ auto when_any_void_range_impl(RangeParam awaitables)
     the failures is reported: either an error_code at variant index 0,
     or a child's exception rethrown.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Takes ownership of the range, creates one wrapper coroutine per
     element, then posts every wrapper to the caller's executor. All
@@ -751,10 +751,10 @@ auto when_any_void_range_impl(RangeParam awaitables)
     Awaiting an empty range throws `std::invalid_argument` before any
     child is started.
 
-    The first child to await-return a zero `ec` claims the win. Claiming
+    The first child to return a zero `ec` claims the win. Claiming
     the win requests stop on the operation's own stop token, which every
     sibling observes through the stop token it was awaited with. A child
-    that await-returns a non-zero `ec`, or that exits via an exception,
+    that returns a non-zero `ec`, or that exits via an exception,
     does not claim the win and does not request stop. The operation keeps
     waiting for a success. A stop request on the caller's stop token is
     also forwarded to every child.
@@ -762,7 +762,7 @@ auto when_any_void_range_impl(RangeParam awaitables)
     The await completes only after every child has finished, regardless of
     whether a win was claimed.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type
     `std::variant<std::error_code, std::pair<std::size_t, PayloadT>>`,
     where `PayloadT` is the payload of one child's `results`. The
@@ -780,19 +780,19 @@ auto when_any_void_range_impl(RangeParam awaitables)
 
     If no child won and the failure selected for reporting is an
     exception rather than an `ec`, that exception is rethrown instead of
-    await-returning. The choice of child is unspecified.
+    returning a result. The choice of child is unspecified.
 
-    @par Await-postcondition
-    Every child has finished. If at least one child await-returned a zero
+    @par Postconditions when awaited
+    Every child has finished. If at least one child returned a zero
     `ec`, the result holds index 1. If producing the winner's payload
     threw, that exception is rethrown. Otherwise the result holds index 0,
     or a failed child's exception is rethrown.
 
     @par Remarks
     Cancellation follows the stop token of the caller's
-    @ref await_context. A canceled child await-returns a non-zero `ec`
+    @ref await_context. A canceled child returns a non-zero `ec`
     and so cannot win. It does not decide the overall result, which the
-    await-postcondition describes.
+    postconditions describe.
 
     @par Thread Safety
     The returned task must be awaited from a single execution context.
@@ -806,7 +806,7 @@ auto when_any_void_range_impl(RangeParam awaitables)
     failure is an exception, that child's exception is rethrown (which
     child is unspecified).
 
-    @throws std::invalid_argument From the await, if the range is empty.
+    @throws std::invalid_argument When awaited, if the range is empty.
 
     @note If a branch's coroutine is abandoned before it finishes,
         `when_any` requests stop on the remaining branches. Teardown
@@ -865,7 +865,7 @@ template<ContextAwaitableRange R>
     Only a child returning !ec can win. Returns the winner's index
     at variant index 1, or error_code at index 0 on all-fail.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Takes ownership of the range, creates one wrapper coroutine per
     element, then posts every wrapper to the caller's executor. All
@@ -876,10 +876,10 @@ template<ContextAwaitableRange R>
     Awaiting an empty range throws `std::invalid_argument` before any
     child is started.
 
-    The first child to await-return a zero `ec` claims the win. Claiming
+    The first child to return a zero `ec` claims the win. Claiming
     the win requests stop on the operation's own stop token, which every
     sibling observes through the stop token it was awaited with. A child
-    that await-returns a non-zero `ec`, or that exits via an exception,
+    that returns a non-zero `ec`, or that exits via an exception,
     does not claim the win and does not request stop. The operation keeps
     waiting for a success. A stop request on the caller's stop token is
     also forwarded to every child.
@@ -887,7 +887,7 @@ template<ContextAwaitableRange R>
     The await completes only after every child has finished, regardless of
     whether a win was claimed.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `std::variant<std::error_code, std::size_t>`.
 
     @li Index 1 holds the winner's position in the input range. The
@@ -898,18 +898,18 @@ template<ContextAwaitableRange R>
 
     If no child won and the failure selected for reporting is an
     exception rather than an `ec`, that exception is rethrown instead of
-    await-returning. The choice of child is unspecified.
+    returning a result. The choice of child is unspecified.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     Every child has finished. The result holds index 1 if at least one
-    child await-returned a zero `ec`. Otherwise the result holds index 0,
+    child returned a zero `ec`. Otherwise the result holds index 0,
     or a failed child's exception is rethrown.
 
     @par Remarks
     Cancellation follows the stop token of the caller's
-    @ref await_context. A canceled child await-returns a non-zero `ec`
+    @ref await_context. A canceled child returns a non-zero `ec`
     and so cannot win. It does not decide the overall result, which the
-    await-postcondition describes.
+    postconditions describe.
 
     @par Thread Safety
     The returned task must be awaited from a single execution context.
@@ -920,7 +920,7 @@ template<ContextAwaitableRange R>
     If all children fail and the reported failure is an exception,
     that child's exception is rethrown (which child is unspecified).
 
-    @throws std::invalid_argument From the await, if the range is empty.
+    @throws std::invalid_argument When awaited, if the range is empty.
 
     @note If a branch's coroutine is abandoned before it finishes,
         `when_any` requests stop on the remaining branches. Teardown
@@ -976,7 +976,7 @@ template<ContextAwaitableRange R>
     Only a child returning !ec can win. Errors and exceptions do
     not claim winner status.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Creates and posts one wrapper coroutine per argument to the caller's
     executor, in argument order. All children therefore run concurrently,
@@ -984,10 +984,10 @@ template<ContextAwaitableRange R>
     a stop token owned by this operation. The overload requires at least
     one awaitable, so there is no empty case.
 
-    The first child to await-return a zero `ec` claims the win. Claiming
+    The first child to return a zero `ec` claims the win. Claiming
     the win requests stop on the operation's own stop token, which every
     sibling observes through the stop token it was awaited with. A child
-    that await-returns a non-zero `ec`, or that exits via an exception,
+    that returns a non-zero `ec`, or that exits via an exception,
     does not claim the win and does not request stop. The operation keeps
     waiting for a success. A stop request on the caller's stop token is
     also forwarded to every child.
@@ -995,7 +995,7 @@ template<ContextAwaitableRange R>
     The await completes only after every child has finished, regardless of
     whether a win was claimed.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `std::variant<std::error_code, P1, ..., Pn>`, where
     `Pi` is the payload of the i-th child's `results`. The payload of
     `results<T>` is `T`. The payload of any other `results<Ts...>` is
@@ -1012,19 +1012,19 @@ template<ContextAwaitableRange R>
 
     If no child won and the failure selected for reporting is an
     exception rather than an `ec`, that exception is rethrown instead of
-    await-returning. The choice of child is unspecified.
+    returning a result. The choice of child is unspecified.
 
-    @par Await-postcondition
-    Every child has finished. If at least one child await-returned a zero
+    @par Postconditions when awaited
+    Every child has finished. If at least one child returned a zero
     `ec`, the result holds the index of the winning child. If producing
     the winner's payload threw, that exception is rethrown. Otherwise the
     result holds index 0, or a failed child's exception is rethrown.
 
     @par Remarks
     Cancellation follows the stop token of the caller's
-    @ref await_context. A canceled child await-returns a non-zero `ec`
+    @ref await_context. A canceled child returns a non-zero `ec`
     and so cannot win. It does not decide the overall result, which the
-    await-postcondition describes.
+    postconditions describe.
 
     @par Thread Safety
     The returned task must be awaited from a single execution context.

@@ -39,6 +39,7 @@ namespace capy {
     @li Copy construction creates a new work reference (calls
         `on_work_started()` again) if `other` owns work.
     @li Move construction transfers ownership without additional calls.
+    @li Copy assignment and move assignment are disabled.
 
     @par Thread Safety
 
@@ -49,7 +50,7 @@ namespace capy {
     @par !example work_guard
 
 
-    @tparam Ex A type satisfying the Executor concept.
+    @tparam Ex A type satisfying the @ref Executor concept.
 
     @see @ref make_work_guard, @ref Executor
 */

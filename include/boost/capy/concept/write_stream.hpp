@@ -26,7 +26,7 @@ namespace capy {
 
     A type satisfies `WriteStream` if it provides a `write_some`
     member function template that accepts any @ref ConstBufferSequence
-    and await-returns `(error_code, std::size_t)`.
+    and yields `(error_code, std::size_t)` when awaited.
 
     @par Syntactic Requirements
 
@@ -34,7 +34,7 @@ namespace capy {
         accepting any @ref ConstBufferSequence.
     @li The return type of `write_some` must satisfy @ref ContextAwaitable.
     @li The awaitable's result must decompose to
-        `(error_code,std::size_t)` via structured bindings.
+        `(error_code, std::size_t)` via structured bindings.
 
     @par Semantic Requirements
 
@@ -47,12 +47,12 @@ namespace capy {
         `n` bytes were written from the buffer sequence.
     @li If `ec`, then `n >= 0 && n < buffer_size( buffers )`.
         `n` is the number of bytes written before the I/O
-        contingency arose.
+        error arose.
 
     Equivalently, `n == buffer_size( buffers )` implies `!ec`. A
     completion that writes the entire buffer sequence is a success, even
-    when the underlying operation also signals a contingency. That
-    contingency is reported on a subsequent write. This lets generic
+    when the underlying operation also signals an error condition. That
+    condition is reported on a subsequent write. This lets generic
     composition algorithms such as `when_all` and `when_any` distinguish
     a completed transfer from a failure.
 
@@ -65,16 +65,16 @@ namespace capy {
     @par After an Error
 
     A subsequent `write_some` call is permitted. A conforming stream
-    may report the same contingency, report a different one, or
+    may report the same error, report a different one, or
     resume accepting data.
 
     @par Error Reporting
 
-    I/O contingencies arising from the underlying I/O system are
-    reported via the `error_code` component of the return value.
-    Examples are EOF, connection reset, and broken pipe. Failures
-    in the library wrapper itself (such as memory allocation
-    failure) are reported via exceptions.
+    I/O errors (including cancellation) arising from the underlying
+    I/O system are reported via the `error_code` component of the
+    return value. Examples are connection reset, broken pipe, and
+    cancellation. Failures in the library wrapper itself (such as
+    memory allocation failure) are reported via exceptions.
 
     @par Buffer Lifetime
 

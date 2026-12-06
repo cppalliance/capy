@@ -34,7 +34,8 @@ namespace capy {
     @par Thread Safety
     Affects only the calling thread.
 
-    @param name The name to set, as a null-terminated UTF-8 string.
+    @pre `name != nullptr`.
+    @param name The name to set, as a non-null, null-terminated UTF-8 string.
 */
 BOOST_CAPY_DECL
 void

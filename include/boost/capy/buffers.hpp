@@ -356,6 +356,8 @@ constexpr struct
 {
     /** Return a pointer to a single buffer, forming a one-element range.
 
+        The returned pointer remains valid only while `b` stays alive.
+
         @param b A single buffer.
 
         @return A pointer to `b`.
@@ -400,6 +402,8 @@ constexpr struct
 constexpr struct
 {
     /** Return a pointer one past a single buffer, forming a one-element range.
+
+        The returned pointer remains valid only while `b` stays alive.
 
         @param b A single buffer.
 
@@ -524,9 +528,10 @@ constexpr struct
     distance from `buffer_sequence_begin` to `buffer_sequence_end`.
 
     @par Exception Safety
-    Calls `std::terminate` if `buffer_sequence_begin` or
-    `buffer_sequence_end` throws; otherwise propagates exceptions
-    thrown by iterator traversal.
+    Calls `std::terminate` if obtaining the begin or end iterator
+    throws (`buffer_sequence_begin` and `buffer_sequence_end` are
+    `noexcept`); otherwise propagates exceptions thrown by iterator
+    traversal.
 
     @param bs The buffer sequence.
 

@@ -678,7 +678,7 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
     @li Exception always beats error_code.
     @li Completes only after all children have finished.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Takes ownership of the range, creates one wrapper coroutine per
     element, then posts every wrapper to the caller's executor. All
@@ -691,7 +691,7 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
 
     A stop request is made on the operation's own stop token when:
 
-    @li a child await-returns a non-zero `ec`, or
+    @li a child returns a non-zero `ec`, or
     @li a child exits via an exception, or
     @li the caller's stop token is triggered.
 
@@ -699,13 +699,13 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
     awaited with. The request does not end the operation: the await
     completes only after every child has finished.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<std::vector<PayloadT>>` destructuring as
     `[ec, values]`, where `PayloadT` is the payload of one child's
     `results`. The payload of `results<T>` is `T`. The payload of any
     other `results<Ts...>` is `std::tuple<Ts...>`.
 
-    `ec` is the first non-zero `ec` await-returned by a child, in
+    `ec` is the first non-zero `ec` returned by a child, in
     completion order rather than input order. The `ec` of every other
     child is discarded.
 
@@ -714,12 +714,12 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
     payloads of the children that did succeed are discarded.
 
     If any child exits via an exception, the first such exception is
-    rethrown instead of await-returning, even when a child also reported
-    an `ec`.
+    rethrown instead of returning a result, even when a child also
+    reported an `ec`.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     Every child has finished. `ec` is success only if every child
-    await-returned success. If `ec` is success, `values` holds one
+    returned success. If `ec` is success, `values` holds one
     payload per input awaitable; otherwise `values` is empty.
 
     @par Remarks
@@ -735,7 +735,7 @@ auto when_all_void_range_impl(RangeParam awaitables) -> task<results<>>
     If a child throws, the first child exception is rethrown after
     all children complete (exception beats error_code).
 
-    @throws std::invalid_argument From the await, if the range is empty.
+    @throws std::invalid_argument When awaited, if the range is empty.
 
     @note If a branch's coroutine is abandoned before it finishes,
         `when_all` requests stop on the remaining branches. Teardown
@@ -796,7 +796,7 @@ template<ContextAwaitableRange R>
     sibling observes, and is propagated. Exceptions always beat error
     codes.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Takes ownership of the range, creates one wrapper coroutine per
     element, then posts every wrapper to the caller's executor. All
@@ -809,7 +809,7 @@ template<ContextAwaitableRange R>
 
     A stop request is made on the operation's own stop token when:
 
-    @li a child await-returns a non-zero `ec`, or
+    @li a child returns a non-zero `ec`, or
     @li a child exits via an exception, or
     @li the caller's stop token is triggered.
 
@@ -817,21 +817,21 @@ template<ContextAwaitableRange R>
     awaited with. The request does not end the operation: the await
     completes only after every child has finished.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<>` destructuring as `[ec]`. The children
     have no payloads, so nothing else is reported.
 
-    `ec` is the first non-zero `ec` await-returned by a child, in
+    `ec` is the first non-zero `ec` returned by a child, in
     completion order rather than input order. The `ec` of every other
     child is discarded.
 
     If any child exits via an exception, the first such exception is
-    rethrown instead of await-returning, even when a child also reported
-    an `ec`.
+    rethrown instead of returning a result, even when a child also
+    reported an `ec`.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     Every child has finished. `ec` is success only if every child
-    await-returned success.
+    returned success.
 
     @par Remarks
     Cancellation follows the stop token of the caller's
@@ -846,7 +846,7 @@ template<ContextAwaitableRange R>
     If a child throws, the first child exception is rethrown after
     all children complete (exception beats error_code).
 
-    @throws std::invalid_argument From the await, if the range is empty.
+    @throws std::invalid_argument When awaited, if the range is empty.
 
     @note If a branch's coroutine is abandoned before it finishes,
         `when_all` requests stop on the remaining branches. Teardown
@@ -902,7 +902,7 @@ template<ContextAwaitableRange R>
     results. On success all values are returned; on failure the
     first error_code wins.
 
-    @par Await-effects
+    @par Effects when awaited
 
     Creates and posts one wrapper coroutine per argument to the caller's
     executor, in argument order. All children therefore run concurrently,
@@ -912,7 +912,7 @@ template<ContextAwaitableRange R>
 
     A stop request is made on the operation's own stop token when:
 
-    @li a child await-returns a non-zero `ec`, or
+    @li a child returns a non-zero `ec`, or
     @li a child exits via an exception, or
     @li the caller's stop token is triggered.
 
@@ -920,29 +920,29 @@ template<ContextAwaitableRange R>
     awaited with. The request does not end the operation: the await
     completes only after every child has finished.
 
-    @par Await-returns
+    @par Result when awaited
     An object of type `results<P1, ..., Pn>` destructuring as
     `[ec, v1, ..., vn]`, where `Pi` is the payload of the i-th child's
     `results`. The payload of `results<T>` is `T`. The payload of any
     other `results<Ts...>` is `std::tuple<Ts...>`.
 
-    `ec` is the first non-zero `ec` await-returned by a child, in
+    `ec` is the first non-zero `ec` returned by a child, in
     completion order rather than argument order. The `ec` of every other
     child is discarded.
 
-    Each `vi` is the payload the i-th child itself await-returned, even
+    Each `vi` is the payload the i-th child itself returned, even
     when that child or a sibling reported an `ec`. A failed child
     therefore still contributes whatever payload it produced. This
     differs from the range overloads, which discard all payloads once any
     child fails.
 
     If any child exits via an exception, the first such exception is
-    rethrown instead of await-returning, even when a child also reported
-    an `ec`.
+    rethrown instead of returning a result, even when a child also
+    reported an `ec`.
 
-    @par Await-postcondition
+    @par Postconditions when awaited
     Every child has finished. Each `vi` holds the i-th child's payload,
-    and `ec` is success only if every child await-returned success.
+    and `ec` is success only if every child returned success.
 
     @par Remarks
     Cancellation follows the stop token of the caller's

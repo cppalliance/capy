@@ -8,7 +8,6 @@
 //
 
 = Reference
-:page-mode: reference
 
 This page groups the public Capy API by purpose.
 Each name links to its generated reference page.
@@ -25,7 +24,7 @@ cpp:task[] is Capy's only task type, the return type for coroutines that perform
 A task's body does not run until the task is awaited or started.
 cpp:run_async[] and cpp:run[] start any type that satisfies cpp:ContextRunnable[].
 Authors of other task types build their promise type from the mixins in this section.
-See xref:4.coroutines/4b.tasks.adoc[The task Type] and xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
+See xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results], xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol], and xref:4.extending/4c.custom-tasks.adoc[Custom Tasks, Generators, and Non-Coroutine Roots].
 
 [cols="1,4"]
 |===
@@ -44,7 +43,7 @@ See xref:4.coroutines/4b.tasks.adoc[The task Type] and xref:4.coroutines/4e.cont
 A cpp:results[] value bundles an error code with the values an operation produces.
 Test an error code against the portable conditions in cpp:cond[], such as cpp:cond::canceled[cond::canceled].
 Capy's own codes are in cpp:error[].
-See xref:4.coroutines/4k.results.adoc[The results Type].
+See xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results].
 
 [cols="1,4"]
 |===
@@ -67,7 +66,7 @@ cpp:run_async[] starts a task from code that is not a coroutine.
 Inside a coroutine, `co_await` cpp:run[] to execute a task on a chosen executor, or with its own stop token or frame allocator.
 cpp:when_all[] and cpp:when_any[] concurrently run several awaitables that return cpp:results[].
 cpp:when_all[] waits for all of them, and cpp:when_any[] picks the first one that succeeds.
-See xref:4.coroutines/4c.launching.adoc[Starting Coroutines] and xref:4.coroutines/4g.composition.adoc[Concurrent Composition].
+See xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors] and xref:3.guide/3d.synchronization-and-composition.adoc#_concurrent_composition[Concurrent Composition].
 
 [cols="1,4"]
 |===
@@ -88,7 +87,7 @@ An execution context, such as cpp:thread_pool[], provides executors bound to its
 cpp:strand[] serializes the coroutines dispatched through it.
 Authors of custom executors queue cpp:work_item[] objects (including cpp:coro_chain[], for example in cpp:work_queue[]) and resume them with `w.resume()`.
 An execution context that owns worker threads can label them for debuggers with cpp:set_current_thread_name[].
-See xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts] and xref:8.examples/8n.custom-executor.adoc[Custom Executor].
+See xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors] and xref:4.extending/4b.executors-and-allocators.adoc[Custom Executors, Chain Ownership, and Frame Allocators].
 
 [cols="1,4"]
 |===
@@ -110,7 +109,7 @@ See xref:4.coroutines/4d.executors.adoc[Executors and Execution Contexts] and xr
 Each coroutine in a chain receives an cpp:await_context[] that carries its executor, stop token, frame allocator, and segment owner.
 Inside a task, `co_await` an object from cpp:this_coro[] to read the executor, stop token, or frame allocator, or cpp:this_coro::environment[] to read them all.
 For example, `co_await` cpp:this_coro::stop_token[] fetches the running coroutine's stop token.
-See xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol] and xref:4.coroutines/4f.cancellation.adoc[Stop Tokens and Cancellation].
+See xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol] and xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation].
 
 [cols="1,4"]
 |===
@@ -130,7 +129,7 @@ Authors of awaitables, streams, and combinators use these names.
 A cpp:ContextAwaitable[] receives the coroutine's environment when it suspends.
 cpp:immediate[] and cpp:ready[] wrap a result that is already available.
 A promise built on cpp:context_awaitable_promise_base[] passes its environment to each cpp:ContextAwaitable[] it awaits.
-See xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
+See xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol].
 
 [cols="1,4"]
 |===
@@ -155,7 +154,7 @@ See xref:4.coroutines/4e.context-awaitable.adoc[The ContextAwaitable Protocol].
 These primitives suspend a task instead of blocking its thread.
 cpp:async_mutex[] grants exclusive access, cpp:async_event[] resumes every waiter, and cpp:async_waker[] hands one wakeup to one waiter.
 To serialize all work without a lock, use the cpp:strand[] from <<executors-and-execution-contexts>>.
-See xref:8.examples/8l.async-mutex.adoc[Async Mutex], xref:8.examples/8b.producer-consumer.adoc[Producer-Consumer], and xref:8.examples/8f.timeout-cancellation.adoc[Timeout with Cancellation].
+See xref:3.guide/3d.synchronization-and-composition.adoc[Synchronization and Composition].
 
 [cols="1,4"]
 |===
@@ -173,7 +172,7 @@ cpp:run_async[] sets that allocator before it creates the task.
 Without an explicit allocator, it uses the execution context's frame allocator, which is the recycling allocator unless replaced.
 Code that resumes a coroutine handle directly calls cpp:safe_resume[], which restores the thread's frame allocator after the coroutine yields control.
 Promise types get allocator support from cpp:frame_alloc_mixin[], listed under <<tasks-and-promise-types>>.
-See xref:4.coroutines/4h.allocators.adoc[Frame Allocators].
+See xref:4.extending/4b.executors-and-allocators.adoc#_frame_allocators_and_frame_alloc_mixin[Frame Allocators].
 
 [cols="1,4"]
 |===
@@ -194,7 +193,7 @@ A holder that can never resume a suspended coroutine resets or destroys its cpp:
 Execution contexts and strands unwind queued cpp:coro_chain[] items automatically when they shut down.
 Abandonment also travels up a chain: when a coroutine started by cpp:when_all[], cpp:when_any[] or cpp:run[] is abandoned, its caller is abandoned too.
 A destroyed cpp:async_mutex[] or other primitive instead resumes its waiters with a canceled error.
-See xref:4.coroutines/4j.lifetimes.adoc[Lifetime and Ownership].
+See xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation] and xref:4.extending/4b.executors-and-allocators.adoc#_coroutine_chain_ownership_and_teardown[Coroutine Chain Ownership and Teardown].
 
 [cols="1,4"]
 |===
@@ -213,7 +212,7 @@ cpp:make_buffer[] makes a buffer from a region of memory, a string view, or a co
 The other functions measure a buffer sequence, copy it, return its first buffer, or iterate over its buffers or bytes.
 An archetype is a type for testing concept constraints in `requires`-clauses.
 Each archetype satisfies its sequence concept but has no default constructor.
-See xref:5.buffers/5.intro.adoc[Buffer Sequences].
+See xref:3.guide/3e.buffers-and-streams.adoc[Buffers and Streams].
 
 [cols="1,4"]
 |===
@@ -239,7 +238,7 @@ A stream reads into or writes from buffer sequences.
 cpp:read[] fills the whole buffer sequence, and cpp:write[] writes all of it, unless an error stops them first.
 Each function in this section is awaited with `co_await`.
 The type-erased wrappers accept any stream that satisfies the matching concept and hide its type.
-See xref:6.streams/6.intro.adoc[Streams].
+See xref:3.guide/3e.buffers-and-streams.adoc#_streams_partial_io_and_composed_algorithms[Streams].
 
 [cols="1,4"]
 |===
@@ -261,7 +260,7 @@ See xref:6.streams/6.intro.adoc[Streams].
 The tools in cpp:test[] drive tasks and streams without a real I/O backend.
 cpp:test::run_blocking[] starts a task and waits on the calling thread until it completes.
 cpp:test::fuse[] injects a failure at a different point on each pass.
-See xref:7.testing/7.intro.adoc[Testing].
+See xref:3.guide/3f.testing.adoc[Testing Asynchronous Code].
 
 [cols="1,4"]
 |===

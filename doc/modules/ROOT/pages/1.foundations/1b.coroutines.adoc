@@ -1,0 +1,131 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= What Is a {cpp}20 Coroutine?
+
+You already know how normal {cpp} functions work: you call one, it runs until it returns, and all of its local variables vanish when it exits.
+A *coroutine* is a function that can pause in the middle of its execution, hand control back to its caller or scheduler, and pick up later from the exact line where it stopped.
+
+== Stack Frames vs. Coroutine Frames
+
+To see why that matters, compare what happens in memory for a regular function versus a coroutine.
+
+Consider a regular function:
+
+[source,cpp]
+----
+include::example$snippets/2a_foundations.cpp[tag=compute,indent=0]
+----
+
+Calling `compute` pushes a *stack frame* onto the call stack to hold `x`, `y`, and `result`.
+Regular functions follow a *run-to-completion* rule: once `compute` returns to its caller, its stack frame is popped and those locals vanish.
+If it returned halfway through so the caller could reuse the thread, `x`, `y`, and `result` would be gone when it tried to pick back up.
+
+A coroutine removes that constraint by storing its state in a *coroutine frame* instead of on the call stack.
+The coroutine frame is typically allocated on the heap (though the compiler can optimize the allocation away when it proves the coroutine's lifetime fits within its caller).
+Inside that frame live:
+
+* The coroutine's parameters and local variables
+* A bookmark recording which suspension point the coroutine stopped at
+* A *promise* object (unrelated to `std::promise`) that controls how the coroutine starts, returns values, and handles exceptions - library types like cpp:task[capy::task] provide this for you
+
+Because the coroutine frame sits outside the call stack, the coroutine can suspend, return control up the call stack so the thread can run other work, and later resume with every local variable still intact.
+Any RAII objects declared inside the coroutine stay alive inside the coroutine frame while it is suspended, and their destructors run in reverse order when the coroutine finishes or is destroyed.
+
+== The Coroutine Keywords
+
+In {cpp}20, there is no `async` keyword in a function's signature - a coroutine's declaration looks just like a regular function.
+Its return type (such as `capy::task<T>`) tells callers what they get back, while using `co_await`, `co_return`, or `co_yield` inside the body tells the compiler to compile the function as a coroutine.
+(Once a function is a coroutine, it completes with `co_return` rather than plain `return`.)
+
+For asynchronous programming, two keywords do almost all the work.
+
+=== `co_await`
+
+`co_await` waits for an operation to complete (pausing the coroutine if the result is not ready yet), then produces the operation's result:
+
+[source,cpp]
+----
+include::example$snippets/2b_syntax.cpp[tag=co_await_example,indent=0]
+----
+
+As before, cpp:task[capy::task] is Capy's lazy coroutine return type, representing work that will eventually produce a `std::string`.
+When `fetch_page` reaches `co_await http_get(url)`, it starts `http_get(url)` and suspends until the HTTP response arrives, then resumes and binds `response` to the result.
+
+=== `co_return`
+
+`co_return` completes the coroutine and delivers its final result to whoever awaited it:
+
+[source,cpp]
+----
+include::example$snippets/2b_syntax.cpp[tag=co_return_example,indent=0]
+----
+
+For coroutines returning `capy::task<void>`, write `co_return;` with no value, or simply let execution fall off the end of the function body.
+
+=== A Note on `co_yield`
+
+{cpp}20 also provides a third keyword, `co_yield`, used by *generators* - coroutines that produce a sequence of values lazily, pausing after each value until the caller asks for the next one.
+Asynchronous I/O tasks rarely use `co_yield`.
+When you are ready to build generators or custom coroutine return types, see xref:4.extending/4c.custom-tasks.adoc[Custom Tasks and Generators].
+
+== What `co_await` Calls: The Awaiter Protocol
+
+You do not need special compiler magic to make a type work with `co_await`: the compiler lowers every `co_await` expression into a three-step protocol on an object called an *awaiter*.
+
+Whenever a coroutine evaluates `co_await awaiter`, the compiler generates code that calls three methods:
+
+1. `awaiter.await_ready()`: Called before suspending. If it returns `true`, the result is already available, so the coroutine skips suspension and moves straight to `await_resume()`. If it returns `false`, the coroutine suspends.
+2. `awaiter.await_suspend(handle)`: Called immediately after the coroutine frame is saved and paused. It receives a `std::coroutine_handle<>`, which is a lightweight, non-owning handle to the paused coroutine frame (the empty `<>` means it can point to any coroutine, regardless of return or promise type). The awaiter typically passes that handle to an I/O backend, timer, or executor. Once `await_suspend` returns, control goes back to the caller until something invokes `handle.resume()` (or `handle()`) to wake the coroutine up.
+3. `awaiter.await_resume()`: Called when the operation finishes (either right after `await_ready()` returned `true`, or once the coroutine resumes from suspension). Whatever `await_resume()` returns becomes the result of the `co_await` expression.
+
+NOTE: The standard library provides two tiny built-in awaiters for simple cases: `std::suspend_always` (`await_ready()` returns `false`) and `std::suspend_never` (`await_ready()` returns `true`). Library promise types often return them to control whether a coroutine pauses when it starts or finishes, as you will see in the example below.
+
+=== Stepping Through a Live Example
+
+The small program below puts all three awaiter methods in one place so you can trace `co_await` at runtime.
+For now, ignore the `ReturnObject` and `promise_type` scaffolding at the top - `capy::task` handles all of that for you in real code.
+Focus on `Awaiter`, `counter`, and `main`:
+
+[source,cpp]
+----
+include::example$programs/2b_syntax_counter.cpp[tag=full]
+----
+
+Output:
+
+[role=output]
+----
+counter: 0
+main: resuming
+counter: 1
+main: resuming
+counter: 2
+main: resuming
+counter: 3
+----
+
+Follow the execution step by step:
+
+1. `main` calls `counter(&h)`. Unlike `capy::task` (which starts paused), `ReturnObject` lets `counter` begin executing right away because its `initial_suspend()` returns `std::suspend_never`. So `counter` runs immediately, prints `counter: 0`, and reaches `co_await awaiter`.
+2. The compiler calls `awaiter.await_ready()`. It returns `false`, so `counter` saves its state in its coroutine frame and suspends.
+3. The compiler calls `awaiter.await_suspend(...)`, passing a `std::coroutine_handle<>` for `counter`. `await_suspend` writes that handle into `main`'s variable `h` through `handle_out` and returns, handing control back to `main`.
+4. Back in `main`, the loop prints `main: resuming` and invokes `h()` to resume `counter`.
+5. `counter` wakes up at `co_await awaiter`, calls `awaiter.await_resume()` (which returns `void`), increments `i`, prints `counter: 1`, and on the next iteration suspends at `co_await awaiter` again.
+6. After three iterations, `main` calls `h.destroy()` to tear down the suspended coroutine frame and free its memory (the infinite loop never runs again).
+
+Notice that `i` keeps its value across every pause and resume because `i` lives in `counter`'s coroutine frame, not on `main`'s call stack.
+
+In Capy, cpp:task[], executors, and I/O awaitables handle all `std::coroutine_handle<>` bookkeeping and frame destruction automatically, so your asynchronous code stays clean and leak-free.
+
+== Next
+
+You now know why asynchronous programs suspend and what the compiler does at every `co_await`.
+Time to write and run real Capy tasks: head to xref:2.tutorials/2a.first-task.adoc[Tutorial 1: Your First Task].

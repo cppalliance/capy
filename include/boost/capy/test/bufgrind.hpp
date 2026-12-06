@@ -185,7 +185,7 @@ public:
 
         @pre `static_cast<bool>( *this )` is `true`.
 
-        @return An awaitable that await-returns `split_type`.
+        @return An awaitable that yields `split_type`.
     */
     next_awaitable
     next() noexcept

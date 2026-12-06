@@ -1,0 +1,241 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= Tasks and Results
+
+Every asynchronous function in Capy follows two core conventions.
+First, coroutines return cpp:task[task<T>] - a lazy, move-only handle to work that runs when awaited or launched.
+Second, operations whose normal outcomes include expected I/O states such as end-of-stream or cancellation return cpp:results[results<Ts...>] - an error code paired with zero or more payload values - instead of throwing exceptions for routine control flow.
+
+Here is what declaring and using a task looks like:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=include_task]
+----
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=declaring]
+----
+
+You can include `<boost/capy/task.hpp>`, `<boost/capy/results.hpp>`, and `<boost/capy/cond.hpp>` individually in production code, or use the umbrella header `<boost/capy.hpp>` while learning.
+
+== Returning Values with `task<T>`
+
+Any function whose return type is cpp:task[task<T>] and whose body uses `co_await` or `co_return` is a Capy coroutine.
+`T` may be `void` or any cv-unqualified object type (reference types are not supported as `T`).
+The shorthand cpp:task[task<>] means `task<void>`.
+
+Use `co_return` to finish the task and hand its value back to whoever awaits it:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=returning]
+----
+
+For `task<void>`, you may write `co_return;` explicitly or let execution reach the closing brace of the function body.
+
+=== Awaiting Other Tasks
+
+Inside one task, you run another task and collect its result with `co_await`:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=awaiting]
+----
+
+When `full_operation()` executes `co_await step_one()`, it suspends, hands control directly to `step_one()`, and resumes with `a == 10` as soon as `step_one()` finishes.
+Non-coroutine code (such as `main()`) cannot use `co_await`, so it starts a root task using cpp:run_async[]:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=run,indent=0]
+----
+
+We will explore launching tasks, executors, and thread pools in full in xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors].
+
+== Lazy Execution
+
+Unlike `std::async` or eager future libraries, creating a `task` does nothing on its own.
+Its promise suspends unconditionally at `initial_suspend`, and `await_ready()` always returns `false`.
+Not a single line of the coroutine body executes until something awaits or starts the task:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=lazy]
+----
+
+*Output:*
+
+[role=output]
+----
+Task created
+Computing...
+Result: 42
+----
+
+Laziness prevents subtle startup races: the coroutine never starts running in the background before you have connected its continuation or set up its cancellation token.
+It also means a task you construct and discard before awaiting never runs its body.
+Because cpp:task[task<T>] is marked `\[[nodiscard]]`, the compiler warns if you call a task-returning function and ignore the returned object.
+
+== Move-Only Ownership
+
+A cpp:task[task<T>] owns a single xref:glossary.adoc#coroutine-frame[coroutine frame] - the heap-allocated (or compiler-elided) state holding the coroutine's parameters, locals, and promise.
+Copying a task would create two owners for one frame, so copy construction and copy assignment are deleted.
+You either `co_await` a temporary directly (`co_await compute()`) or move a named task into `co_await`:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=move_only]
+----
+
+Once you move from or `co_await` a `task`, its internal handle becomes null (`!t.handle()`).
+Two ownership rules keep your program well-defined:
+
+* *Never await the same task twice.* After the first `co_await`, the coroutine has already finished and released its handle.
+* *Never destroy or move-assign over a task while it is being awaited.* While a task is suspended inside `co_await`, its frame is *lent* to the awaiting chain; destroying or overwriting a live lent `task` calls `std::terminate()` (and moving from a lent `task` is undefined behavior). Destroying an unstarted or finished `task` is safe and cleanly destroys its frame.
+
+== Symmetric Transfer and Stack Safety
+
+Suppose task `a()` awaits `b()`, which awaits `c()`, and so on ten thousand levels deep:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=chain]
+----
+
+If each completion resumed its caller by calling `continuation.resume()` directly, deep coroutine chains would pile up stack frames until the thread overflowed its stack.
+Instead, `task` uses {cpp}20 *symmetric transfer*: both `await_suspend` (entering the child) and `final_suspend` (returning to the caller) return the target `std::coroutine_handle<>` directly to the runtime.
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=final_suspend,indent=0]
+----
+
+The compiler turns that returned handle into a tail jump.
+Returning from `c()` to `b()` to `a()` uses constant stack space regardless of depth and executes inline on the current thread without queuing on an executor.
+
+== Exception Propagation
+
+When an exception escapes a `task`'s body, `task::promise_type::unhandled_exception()` captures it in a `std::exception_ptr`.
+When the parent coroutine resumes at `await_resume()`, that exception is rethrown right at the `co_await` expression:
+
+[source,cpp]
+----
+include::example$snippets/4b_tasks.cpp[tag=exceptions]
+----
+
+Because exceptions travel cleanly across `co_await` boundaries, ordinary `try`/`catch` blocks work just as they do in synchronous {cpp}.
+If you destroy a finished `task` without ever awaiting it, any stored exception is destroyed along with its promise frame.
+
+[TIP]
+====
+How does a `task` know which executor, stop token, and frame allocator to pass down to its children?
+Every awaitable inside a `task` participates in forward context propagation - if you are curious how that works under the hood, see xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol] after finishing the User Guide.
+====
+
+== Expected Outcomes vs. Exceptions: `results<Ts...>`
+
+Throwing an exception makes sense for genuine bugs or resource exhaustion (such as `std::bad_alloc` when allocating a coroutine frame).
+In network and I/O code, however, many failures are routine events: the remote peer closed the connection, a deadline expired, or a caller canceled an operation.
+
+Capy separates those two worlds cleanly:
+
+* *Unexpected failures and allocation errors* throw exceptions.
+* *Expected I/O outcomes* return as values using cpp:results[results<Ts...>] from `<boost/capy/results.hpp>`.
+
+[source,cpp]
+----
+include::example$snippets/4k_results.cpp[tag=include_results]
+----
+
+cpp:results[results<Ts...>] is a type alias for `std::tuple<std::error_code, Ts...>`.
+The `std::error_code` always comes first, followed by zero or more payload values (`results<>` is `std::tuple<std::error_code>`).
+Whenever a `task` returns a `results<...>`, `await_resume()` is marked `\[[nodiscard]]`, so forgetting to check the error code triggers a compiler warning.
+
+=== Unpacking with Structured Bindings
+
+Unpack a `results` value with a structured binding and check `ec` before reading the payload:
+
+[source,cpp]
+----
+include::example$snippets/4k_results.cpp[tag=consume]
+----
+
+=== Reusing Variables in Loops with `std::tie`
+
+Structured bindings (`auto [ec, n] = ...`) declare fresh variables on every iteration of a loop.
+When you need to inspect `ec` after `break` or avoid shadowing inside a loop, declare `ec` and `n` once and assign into them with `std::tie`:
+
+[source,cpp]
+----
+include::example$snippets/4k_results.cpp[tag=tie]
+----
+
+You can pass `std::ignore` for any tuple slot you do not need.
+Because `results<Ts...>` is a `std::tuple`, `std::get`, `std::apply`, `std::tuple_cat`, and tuple comparisons all work directly.
+
+=== Partial Results Alongside Errors
+
+A non-zero `ec` does not always mean zero data was transferred.
+Many stream and composed operations report valid partial counts alongside an error code.
+For example, cpp:read[] stops as soon as the stream ends and returns both `cond::eof` and the exact number of bytes placed into the buffer before EOF arrived:
+
+[source,cpp]
+----
+include::example$snippets/4k_results.cpp[tag=partial]
+----
+
+If the stream held `"hi"`, `ec` equals `capy::cond::eof`, `n` is `2`, and `buf[0..2)` holds `"hi"`.
+Always check each operation's reference to see whether its payload is meaningful when `ec` is set.
+
+== Checking Conditions with `cond`
+
+Never compare `ec` directly against raw `capy::error` enumerators or platform-specific error numbers like `ECANCELED`.
+Instead, compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<boost/capy/cond.hpp>`):
+
+[source,cpp]
+----
+if (ec == capy::cond::canceled)
+    co_return;  // stopped via stop_token or cancel()
+else if (ec == capy::cond::eof)
+    finish_gracefully();
+else if (ec == capy::cond::timeout)
+    retry_or_abort();
+----
+
+The four portable conditions in cpp:cond[] are:
+
+* cpp:cond::eof[cond::eof] - end of stream (such as TCP FIN or file EOF).
+* cpp:cond::canceled[cond::canceled] - operation canceled via a stop token, `cancel()`, or OS cancellation (matches both `capy::error::canceled` and `std::errc::operation_canceled`).
+* cpp:cond::timeout[cond::timeout] - operation timed out (matches both `capy::error::timeout` and `std::errc::timed_out`).
+* cpp:cond::stream_truncated[cond::stream_truncated] - TLS peer closed the connection without sending a clean shutdown alert.
+
+NOTE: `capy::error::test_failure` is a dedicated unit-test error code with no `cond` mapping; compare against it directly when writing tests.
+
+== Writing Your Own `task<results<Ts...>>` Coroutines
+
+Your own higher-level async operations can follow the same convention by returning `task<results<Ts...>>`:
+
+[source,cpp]
+----
+include::example$snippets/4k_results.cpp[tag=produce]
+----
+
+Notice two convenient ergonomics:
+
+* For `task<results<>>` (zero payloads), `std::error_code` converts implicitly, so `co_return some_ec;` works on failure and `co_return {};` returns success (`std::error_code{}`).
+* For `task<results<Ts...>>` with payloads, construct the tuple explicitly - either with a `using result = capy::results<...>;` alias or `co_return {ec, value};`.
+
+== Next
+
+You now know how to write `task` coroutines and return structured `results`.
+Next, learn how to launch a task from non-coroutine code, manage thread pools, and control which executor runs each coroutine in xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors].

@@ -22,7 +22,8 @@ namespace capy {
     own, and the program does not want to own a pool. Nothing in the
     library uses it implicitly.
 
-    The pool has one worker thread per hardware thread and is destroyed
+    The pool has one worker thread per hardware thread (or one if
+    hardware concurrency cannot be determined) and is destroyed
     at program exit. Work must not be posted to it during or after its
     destruction. Like any @ref thread_pool, it allocates coroutine
     frames with `std::allocator<void>` unless

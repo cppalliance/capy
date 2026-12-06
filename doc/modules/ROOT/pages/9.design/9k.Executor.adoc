@@ -1,286 +1,91 @@
 = Executor Concept Design
-:page-mode: explanation
 
-== Overview
+The cpp:Executor[] concept determines where a suspended coroutine or work item runs. Every xref:glossary.adoc#io-awaitable[I/O awaitable] in Corosio uses it to dispatch completions back to the right xref:glossary.adoc#executor[executor].
 
-The cpp:Executor[] concept exists to answer one question: when a coroutine is ready to run, _where_ does it run? Every xref:glossary.adoc#io-awaitable[I/O awaitable] in Corosio -- sockets, acceptors, timers, resolvers -- depends on this concept to dispatch completions back to the correct xref:glossary.adoc#executor[executor].
+== Design Priorities
 
-== Definition
+Capy's work-execution architecture balances five priorities in strict order:
 
-The formal definition lives in the reference at cpp:Executor[]. An cpp:Executor[] provides exactly two scheduling operations:
-
-=== `dispatch(c)`: Execute If Safe
-
-If the executor determines it is safe (e.g., the current thread is already associated with the executor's context), returns `c.release_handle()` for xref:glossary.adoc#symmetric-transfer[symmetric transfer]. Otherwise, posts the cpp:coro_chain[] for later execution and returns `std::noop_coroutine()`. The caller uses the returned handle for symmetric transfer from `await_suspend`, or calls `.resume()` at the event loop pump level.
-
-=== `post(w)` - Always Queue
-
-Queues the cpp:work_item[] (such as a cpp:coro_chain[] or custom cpp:work_node[]) for later execution without ever executing it inline. It returns without waiting for the work item to run. The embedded cpp:work_node[] carries an intrusive queue link, so no per-post heap allocation occurs.
-
-=== `context()` -- Access the Execution Context
-
-Returns an lvalue reference to the cpp:execution_context[] that created this executor. The context provides service infrastructure, xref:glossary.adoc#frame-allocator[frame allocators], and shutdown coordination.
-
-=== `on_work_started()` / `on_work_finished()` -- Track Work
-
-Paired calls that track outstanding work. When the count reaches zero, the context's event loop (`run()`) returns. These calls must be balanced: each cpp:Executor::on_work_started[on_work_started] must have a matching cpp:Executor::on_work_finished[on_work_finished].
-
-=== `operator==` -- Equality Comparison
-
-Two executors are equal if they submit work to the same destination. This enables the same-executor optimization: when a completion's executor matches the caller's, the dispatch can skip the indirection.
+1. *Performance*: preserve zero-overhead xref:glossary.adoc#symmetric-transfer[symmetric transfer], compact 8-byte handles (`task<T>`, `work_item`, `coro_chain`), zero steady-state heap allocations, and minimal cache footprint.
+2. *User ergonomics*: let application code write plain coroutines and shut down contexts either cleanly via `stop_token` + `join()` or abruptly via destructor.
+3. *Resistance to misuse*: catch mistakes at compile time or clean up safely via `\[[nodiscard]]` move-only RAII handles instead of leaking or double-freeing frames.
+4. *Complexity in event loops and reactors*: concentrate concurrency and teardown rules inside the few scheduler backends (`thread_pool`, `strand`, and Corosio's OS reactors).
+5. *Low burden on framework authors*: keep contracts small for custom `ContextRunnable` tasks, `ContextAwaitable` operations, sender bridges, and callbacks.
 
 == Relationship to Asio
 
-Kohlhoff's Asio library established the executor-as-policy model that Capy inherits. As described in https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2015/p0113r0.html[P0113R0]:
+Capy adopts the executor-as-policy model from Asio (https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2015/p0113r0.html[P0113R0]): cpp:Executor::on_work_started[on_work_started] / cpp:Executor::on_work_finished[on_work_finished] for event-loop lifetime, cpp:Executor::dispatch[dispatch] / cpp:Executor::post[post] for execute-if-safe vs always-queue, cpp:execution_context[] for services and shutdown, and `operator==` for same-executor optimization.
 
-[quote]
-____
-An executor is to function execution as an allocator is to
-allocation.
-____
+Three deliberate changes adapt that model for {cpp}20 coroutines:
 
-Capy retains the core elements of this model:
+* **`defer` is dropped** - language-level symmetric transfer replaces it.
+* **`dispatch` returns `std::coroutine_handle<>`** instead of `void`.
+* **`post` accepts `work_item&&`** (and `dispatch` accepts `coro_chain&&`) instead of arbitrary callables, eliminating allocator-aware function erasure and per-post heap allocation.
 
-- **Work tracking.** cpp:Executor::on_work_started[on_work_started] / cpp:Executor::on_work_finished[on_work_finished] for graceful shutdown.
-- **cpp:Executor::dispatch[dispatch] / cpp:Executor::post[post] duality.** Execute-if-safe versus always-queue.
-- **cpp:execution_context[] base class.** Service infrastructure and context lifetime management.
-- **Equality comparison.** Same-executor optimization.
+Executors must also be nothrow copy- and move-constructible because they copy inside `await_suspend`, promise setup, and cpp:executor_ref[] where an exception would leave a suspended coroutine stranded.
 
-Capy removes or changes:
-
-- **`defer`.** Dropped entirely. See <<why-not-defer>>.
-- **Function object submission.** Asio executors accept arbitrary callables. Capy executors accept cpp:coro_chain[]`&&` in `dispatch` and cpp:work_item[]`&&` in `post` (with `coro_chain` inheriting publicly from `work_item`) - an 8-byte move-only RAII handle. This removes the need for allocator-aware function erasure, eliminates per-post heap allocation, and enables a simpler, cheaper xref:glossary.adoc#type-erased[type-erased] wrapper (cpp:executor_ref[]).
-- **cpp:Executor::dispatch[dispatch] return type.** Asio's `dispatch` returns void. Capy's cpp:Executor::dispatch[dispatch] returns `std::coroutine_handle<>` for symmetric transfer. See <<why-dispatch-returns-handle>>.
-
-[[why-dispatch-returns-handle]]
 == Why `dispatch` Returns `std::coroutine_handle<>`
 
-cpp:Executor::dispatch[dispatch] returns a `std::coroutine_handle<>` so that callers can use it for symmetric transfer from `await_suspend`. Returning `c.h` lets the compiler perform a tail-call transfer to the target coroutine; returning `std::noop_coroutine()` suspends the caller without resuming anything.
-
-A conforming implementation:
+Returning `std::coroutine_handle<>` lets `await_suspend` tail-call straight into the target coroutine when running inline is safe, avoiding the queue altogether:
 
 [source,cpp]
 ----
 include::example$snippets/9k_executor.cpp[tag=dispatch_impl,indent=0]
 ----
 
-This design lets the common fast path, a same-executor dispatch, avoid queuing entirely.
+I/O awaitables still return `std::noop_coroutine()` from `await_suspend` because hardware completion happens asynchronously later. Symmetric transfer from `dispatch` appears at higher boundaries - when the last child of cpp:when_all[] or cpp:when_any[] resumes its parent on the parent's executor, or when cpp:run_async[] launches a task.
 
-=== I/O Awaitables and Symmetric Transfer
+== Why `defer` Is Omitted
 
-I/O awaitables return `std::noop_coroutine()` from `await_suspend` rather than a handle for symmetric transfer. The I/O operation is initiated during `await_suspend`, but completion comes from the reactor or proactor asynchronously. The xref:glossary.adoc#awaitable[awaitable] cannot know which coroutine to transfer to at suspension time.
+In callback libraries, `defer` hints that a submitted handler is the caller's continuation so a thread pool can place it in a thread-local queue. In {cpp}20 coroutines, https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0913r1.html[P0913R1] symmetric transfer makes that optimization compile-time: returning the parent handle from `final_suspend` transfers control as a tail call without touching any executor queue. All five Corosio backends (epoll, io_uring, kqueue, IOCP, select) use only `dispatch` and `post`.
 
-Symmetric transfer from cpp:Executor::dispatch[dispatch] is used at a different level. When the last child of cpp:when_all[] or cpp:when_any[] finishes, its `final_suspend` dispatches the parent through the caller's executor. If the parent is on the same executor, cpp:Executor::dispatch[dispatch] returns the parent's handle for direct symmetric transfer. cpp:run_async[] also starts its task through cpp:Executor::dispatch[dispatch]. A plain cpp:task[] involves no executor at `final_suspend`: it transfers directly to its parent. cpp:run[] on another executor returns to the caller's executor through cpp:Executor::post[post].
+== Intrusive Queuing: `coro_chain : public work_item`
 
-[[why-not-defer]]
-== Why Two Operations, Not Three
+Capy splits work scheduling across two headers:
 
-Asio provides three submission methods: `dispatch`, `post`, and `defer`. Capy provides only cpp:Executor::dispatch[dispatch] and cpp:Executor::post[post].
+* *`<boost/capy/ex/work.hpp>`* (no `<coroutine>` dependency): defines `frame_cb` (`{ resume, destroy }` matching the ABI frame prefix), `work_node` (adds `work_node* next`), `work_item` (8-byte move-only RAII owner of a `work_node*`), and `work_queue` (16-byte intrusive FIFO queue). Non-coroutine callbacks and P2300 `schedule` ops derive directly from `work_node`.
+* *`<boost/capy/ex/coro_chain.hpp>`*: defines `chain_state : public work_node` (stored once at the root of a coroutine segment) and `coro_chain : public work_item`.
 
-=== What `defer` Does
+Because `coro_chain` inherits publicly from `work_item`, `ex.post(std::move(c))` binds `coro_chain&&` directly to `post(work_item&&)` with zero wrapper temporary, zero extra instructions, and automatic strong exception safety if `post` throws. Every queue in Capy and Corosio (`thread_pool`, `strand`, `when_all`/`when_any`, and all I/O reactors) uses a single `work_queue` to interleave coroutine chains, reactor ops, senders, and callbacks in FIFO order with zero heap allocation or pointer-tagging.
 
-https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2015/p0113r0.html[P0113R0] describes `defer`:
+If an armed `coro_chain` or `work_item` is destroyed without resuming (for example, during context teardown), `chain_state::abandon()` unwinds the entire suspended stack from its root in reverse construction order rather than calling `.destroy()` on the leaf handle - posting the unwind to `ex_` if `!ex_.context().is_shutdown()`, or destroying from `root_` in place once `shutdown()` has begun.
 
-[quote]
-____
-A defer operation is similar to a post operation... However, a
-defer operation also implies a relationship between the caller
-and the function object being submitted. It is intended for use
-when submitting a function object that represents a continuation
-of the caller.
-____
+== Work Tracking, Shutdown, and `context()`
 
-The optimization this enables is thread-local queuing. From P0113R0:
+`on_work_started()` and `on_work_finished()` stay public so users can write custom RAII guards alongside cpp:work_guard[]; when the work count drops to zero, the event loop exits `run()`. Once `execution_context::shutdown()` begins, executors remain valid until the context destructor finishes, and `dispatch`/`post` reset or destroy submitted items instead of running them so concurrent teardown races unwind cleanly.
 
-[quote]
-____
-If the caller is executing within the thread pool, saves the
-function object to a thread-local queue. Once control returns to
-the thread pool, the function object is scheduled for execution
-as soon as possible.
-____
-
-=== Why Coroutines Make `defer` Redundant
-
-In a callback-based library, when an asynchronous operation completes, the xref:glossary.adoc#completion-handler[completion handler] must be submitted to the executor as a function object. If the handler is the caller's continuation, `defer` tells the executor "this is my next step; optimize accordingly."
-
-In a coroutine-native library, this optimization is provided by the language itself. https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2018/p0913r1.html[P0913R1] introduced symmetric transfer specifically to eliminate the need for queues and xref:glossary.adoc#scheduler[schedulers] in coroutine-to-coroutine control transfer:
-
-[quote]
-____
-Currently Coroutines TS only supports asymmetric control transfer
-where suspend always returns control back to the current
-coroutine caller or resumer. In order to emulate symmetric
-coroutine to coroutine control transfer, one needs to build a
-queue and a scheduler.
-____
-
-When a completing task's `final_suspend` awaiter returns the parent's coroutine handle, the compiler performs a tail-call-like transfer directly to the parent. No queue, no executor submission, no `defer`. The optimization that `defer` provides through a runtime hint, symmetric transfer provides through a compile-time guarantee.
-
-Corosio confirms this in practice: its entire I/O layer -- sockets, acceptors, timers, resolvers, signals -- across all five backends (epoll, kqueue, io_uring, IOCP, select) uses only cpp:Executor::dispatch[dispatch] and cpp:Executor::post[post]. No code path requires `defer`.
-
-== Why `coro_chain` and `work_item`, Not Raw `coroutine_handle<>`
-
-The executor accepts cpp:coro_chain[]`&&` in `dispatch` and cpp:work_item[]`&&` in `post` rather than `std::coroutine_handle<>`. A cpp:work_item[] is an 8-byte move-only RAII handle to an intrusive cpp:work_node[]. A cpp:coro_chain[] inherits publicly from `work_item` and owns the chain state stored in the segment's root promise, providing an intrusive queue link for zero-allocation queuing and automatic RAII unwinding if the chain is given up instead of resumed:
-
-[source,cpp]
-----
-include::example$snippets/9k_executor.cpp[tag=continuation_struct]
-----
-
-This design has three consequences:
-
-- **Zero-allocation posting.** The thread pool links the cpp:work_item[] directly into its work queue through cpp:work_queue[]. No `new work(h)` per post. For coroutine chains, the queue node lives in the root promise that owns the segment.
-
-- **Type erasure remains possible.** cpp:executor_ref[] wraps any executor behind a uniform vtable. The vtable function pointers accept concrete types (`coro_chain&&` for `dispatch`, `work_item&&` for `post`). No templates on promise type are needed.
-
-- **I/O operation structures stay simple.** Every I/O awaitable embeds a cpp:coro_chain[] for the caller's chain and an cpp:executor_ref[] for the executor. Both are non-templated, keeping xref:glossary.adoc#io-backend[I/O backend] code non-generic and out of headers.
-
-The leaf handle within the chain is still type-erased (`std::coroutine_handle<>`) for the same reasons that applied before: executor implementations are independent of coroutine internals, and the handle provides the exact resumption interface needed.
-
-== Why Nothrow Copy and Move
-
-The concept requires `std::is_nothrow_copy_constructible_v<E>` and `std::is_nothrow_move_constructible_v<E>`.
-
-Executors propagate through coroutine machinery at points where exceptions cannot be handled: inside `await_suspend`, during promise construction, and through type-erased wrappers like cpp:executor_ref[]. An exception thrown from an executor copy at any of these points would leave the coroutine in an unrecoverable state -- suspended but with no executor to resume it through.
-
-The nothrow requirement eliminates this failure mode entirely. In practice, executors are lightweight handles -- a pointer to the xref:glossary.adoc#execution-context[execution context] and perhaps a xref:glossary.adoc#strand[strand] pointer or a priority value. The requirement does not impose a burden; it documents what is already true of every reasonable executor implementation.
-
-== Work Tracking, Shutdown, and Executor Validity
-
-The cpp:Executor::on_work_started[on_work_started] and cpp:Executor::on_work_finished[on_work_finished] operations serve three roles.
-
-=== Event Loop Lifetime
-
-When outstanding work reaches zero, `run()` returns. This is not bookkeeping -- it is the event loop's termination signal.
-
-In Corosio, cpp:Executor::on_work_finished[on_work_finished] triggers `stop()` when the atomic work count reaches zero:
-
-[source,cpp]
-----
-include::example$snippets/9k_executor.cpp[tag=on_work_finished,indent=0]
-----
-
-Every cpp:run_async[] call increments the count. When the task it starts completes, the count decrements. Without work tracking in the executor, the event loop would need a separate signaling mechanism or would spin indefinitely.
-
-=== Public Visibility
-
-These operations are public, not private with friendship. The reason is extensibility: cpp:work_guard[] is the library's RAII wrapper for work tracking, but users may define their own guards with additional behaviors (logging, metrics, timeout detection). Making work tracking private would require the library to grant friendship to types it cannot anticipate.
-
-=== Executor Validity
-
-Once a context's cpp:execution_context::shutdown[shutdown()] has begun, it runs no more work. Its executors stay valid until the context is destroyed:
-
-- cpp:Executor::dispatch[dispatch] and cpp:Executor::post[post] never run the work they are given. The executor resets or destroys the cpp:coro_chain[] or cpp:work_item[], at once or no later than the context's destruction, so any coroutine chain is unwound from its root.
-- cpp:Executor::on_work_started[on_work_started], cpp:Executor::on_work_finished[on_work_finished], copy, comparison and cpp:Executor::context[context()] remain valid.
-
-Calling any member after the context is destroyed is undefined behavior.
-
-This model exists because teardown races with work that is still in flight. A coroutine finishing on another thread may post to a context that is shutting down; refusing the post would leave its chain suspended forever, while xref:glossary.adoc#abandon[abandoning] it unwinds the chain the same way as work that was already queued.
-
-== Why `context()` Returns `execution_context&`
-
-The cpp:Executor::context[context()] operation returns a reference to the cpp:execution_context[] base class, not the concrete derived type.
-
-This serves two purposes:
-
-- **Type erasure.** cpp:executor_ref[] can wrap any executor without knowing its context type. If cpp:Executor::context[context()] returned a concrete type, the vtable would need a different return type per executor type.
-
-- **Service lookup.** The cpp:execution_context[] base class provides cpp:execution_context::use_service[use_service<T>()] and cpp:execution_context::make_service[make_service<T>()], which is sufficient for all runtime service discovery. I/O objects do not need the concrete context type to find their services.
-
-Corosio demonstrates this pattern throughout its public API. I/O objects accept any executor and extract the context via the base class reference:
+`context()` returns `execution_context&` rather than the concrete context type. That keeps cpp:executor_ref[]'s vtable independent of context types while giving I/O objects everything they need via `use_service<T>()` and `make_service<T>()`:
 
 [source,cpp]
 ----
 include::example$snippets/9k_executor.cpp[tag=socket_ctor,indent=0]
 ----
 
-The concrete context type -- `corosio::io_context` instantiated with a backend tag such as `epoll_t` or `iocp_t` -- is irrelevant to the socket.
+== The Two-Pointer `executor_ref` Design
 
-== The `executor_ref` Design
-
-cpp:executor_ref[] is a non-owning, type-erased wrapper for any executor satisfying the cpp:Executor[] concept. It is the mechanism by which I/O operations store and use executors without templates.
-
-=== Two Pointers
-
-The entire object is two pointers:
+cpp:executor_ref[] is a non-owning, type-erased executor handle consisting of two pointers that fit in two registers:
 
 [source,cpp]
 ----
 include::example$snippets/9k_executor.cpp[tag=executor_ref_layout]
 ----
 
-Two pointers fit in two registers. cpp:executor_ref[] can be passed by value as cheaply as passing a pointer.
+Unlike `std::function` or SBO wrappers, `executor_ref` never heap-allocates, uses no atomic reference counting, and adds no SBO branch. Unlike {cpp} virtual dispatch (where each object embeds a vptr and heterogeneous objects scatter `.rodata` lookups), `executor_ref` keeps one `static constexpr` vtable per executor type in `.rodata` hot in L1 cache and loads `ex_` and `vt_` together in one cache line. Its non-owning reference semantics match coroutine lifetimes because the segment root holds the concrete executor for the entire segment.
 
-=== Why Not `std::function` or `std::any`
+== I/O Completion Pattern
 
-`std::function` and small-buffer-optimized type erasure wrappers have overhead that executor usage cannot tolerate:
-
-- **Heap allocation.** `std::function` may allocate when the callable exceeds the SBO threshold. Executor dispatch happens on every I/O completion, and allocation on the hot path is unacceptable.
-
-- **Reference counting.** `std::shared_ptr`-based wrappers add atomic reference count operations on every copy. Executors are copied frequently as they propagate through coroutine chains.
-
-- **Indirection.** SBO wrappers store either inline data or a heap pointer, adding a branch on every operation.
-
-cpp:executor_ref[] avoids all three. The vtable pointer goes directly to a `static constexpr` structure in `.rodata`. One indirection, no branches, no allocation.
-
-=== Why Not {cpp} Virtual Functions
-
-{cpp} virtual dispatch places the vtable pointer inside each heap-allocated object. Every virtual call chases a pointer from the object to its vtable, which may reside at an unpredictable address in memory. When objects of different types are interleaved on the heap, their vtable pointers point to different locations in `.rodata`, defeating spatial prefetch and polluting the data cache.
-
-cpp:executor_ref[] separates the vtable from the object. The vtable is a `static constexpr` structure -- one per executor type, shared by all instances of that type. Because most programs use only one or two executor types (a thread pool executor and perhaps a strand), the vtable stays hot in L1 cache. The executor pointer and the vtable pointer sit adjacent in the cpp:executor_ref[] object, so both are loaded in a single cache line.
-
-=== Reference Semantics
-
-cpp:executor_ref[] stores a pointer to the executor, not a copy. The executor must outlive the cpp:executor_ref[]. This matches how executors propagate through coroutine chains. The executor lives in the frame that started the xref:glossary.adoc#segment[segment] (the cpp:run_async[] trampoline or the cpp:run[] awaitable), which outlives the segment. cpp:executor_ref[] is a lightweight handle passed through `await_suspend` and stored in I/O operation structures.
-
-== The I/O Completion Pattern
-
-The executor concept is designed around a single use case: I/O completion dispatch.
-
-=== Capture at Initiation
-
-When a coroutine `co_await`s an I/O awaitable, the awaitable's `await_suspend` receives the caller's handle and executor. The awaitable parks the handle in a cpp:coro_chain[] member:
+An I/O awaitable parks the caller's handle and executor in `await_suspend` and resumes through `ex_` when the OS completes the operation:
 
 [source,cpp]
 ----
 include::example$snippets/9k_executor.cpp[tag=capture_at_initiation,indent=0]
 ----
 
-=== Resume at Completion
-
-When the I/O completes (from the reactor thread for epoll, the completion port for IOCP, or the select loop), the awaitable resumes the chain through the stored executor. Posting it, as below, is the simplest valid choice:
-
 [source,cpp]
 ----
 include::example$snippets/9k_executor.cpp[tag=dispatch_at_completion,indent=0]
 ----
 
-No heap allocation occurs, because the queue node lives in the segment's root promise. A worker thread dequeues the cpp:work_item[] and calls `w.resume()`.
+NOTE: For the TLS save/restore protocol around `.resume()` calls (cpp:safe_resume[]), see xref:4.extending/4b.executors-and-allocators.adoc#_preserving_tls_with_safe_resume[Preserving TLS with safe_resume()].
 
-=== Platform Independence
-
-Corosio dispatches instead, so the chain resumes inline when the completion arrives on the context's own thread. This pattern is identical across all five Corosio backends: epoll and io_uring (Linux), kqueue (BSD/macOS), IOCP (Windows), and select (portable fallback). The executor concept and cpp:executor_ref[] provide the abstraction that makes this possible. The backend-specific code deals with I/O readiness or completion notification. The executor-specific code deals with coroutine scheduling.
-
-NOTE: For the TLS save/restore protocol required around `.resume()` calls (cpp:safe_resume[]), including which two call sites are deliberately exempt, see xref:4.coroutines/4h.allocators.adoc#_tls_preservation[TLS Preservation].
-
-== Why Not `std::execution` (P2300)
-
-Capy's launchers, cpp:run_async[] and cpp:run[], bind the executor before the task runs. The task's promise stores the executor and propagates it to nested awaitables via `await_transform`. Context flows from caller to callee at every level, never backward.
-
-A P2300 xref:glossary.adoc#sender[sender] takes the opposite direction: it queries its receiver for a scheduler after `connect()`. xref:9.design/9q.WhyNotStdExecution.adoc[Why Not std::execution?] compares the two models, including why the direction decides whether a xref:glossary.adoc#coroutine-frame[coroutine frame]'s allocator is known before the frame is allocated.
-
-== Conforming Signatures
-
-A minimal executor implementation:
-
-[source,cpp]
-----
-include::example$snippets/9k_executor.cpp[tag=minimal_executor]
-----
-
-== Summary
-
-The cpp:Executor[] concept provides cpp:Executor::dispatch[dispatch] and cpp:Executor::post[post] for coroutine scheduling, work tracking for event loop lifetime, and cpp:Executor::context[context()] for service access. The design descends from Asio's executor model but is adapted for coroutines: `defer` is replaced by symmetric transfer, function objects are replaced by cpp:coro_chain[]`&&` and cpp:work_item[]`&&` for zero-allocation intrusive queuing, and cpp:Executor::dispatch[dispatch] returns `std::coroutine_handle<>` for symmetric transfer.
-
-cpp:executor_ref[] type-erases any executor into two pointers, enabling platform-independent I/O completion dispatch with zero allocation and predictable cache behavior. The capture-at-initiation / resume-at-completion pattern is the fundamental use case the concept serves.
+For how Capy's forward executor propagation compares with P2300's backward receiver queries, see xref:9.design/9q.WhyNotStdExecution.adoc[Why Not std::execution?].

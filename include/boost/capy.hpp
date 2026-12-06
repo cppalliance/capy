@@ -11,10 +11,12 @@
 #define BOOST_CAPY_HPP
 
 /** @file
-    @brief Master header including all public capy components.
+    @brief Convenience header including the core public capy components.
 
-    Including this header provides access to the complete capy library:
-    coroutine tasks, executors, I/O operations, buffers, and concepts.
+    Including this header provides access to core coroutine tasks and
+    results, error codes and conditions, I/O algorithms, buffers,
+    concepts, execution utilities, and type-erased streams. It excludes
+    test helpers (`<boost/capy/test.hpp>`) and Asio adapters.
 */
 
 // Core types

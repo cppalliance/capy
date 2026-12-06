@@ -246,6 +246,11 @@ public:
         @par Thread Safety
         Thread-safe.
 
+        @throws std::invalid_argument If a different service with the
+            same `key_type` already exists.
+        @throws std::bad_alloc If memory allocation fails.
+        @throws Any exception thrown by `T`'s constructor.
+
         @tparam T The type of service to retrieve or create.
 
         @return A reference to the service.

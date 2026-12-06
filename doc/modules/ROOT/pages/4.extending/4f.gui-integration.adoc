@@ -1,0 +1,109 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+// Copyright (c) 2026 Michael Vandeberg
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+= GUI Event Loops and Other Examples
+
+GUI toolkits such as Qt, GTK, wxWidgets, and Win32 share a strict threading rule: widgets live on the GUI thread, and touching a widget from a background thread causes undefined behavior.
+Every toolkit also gives you one primitive to schedule work back onto that main thread (`QMetaObject::invokeMethod`, `g_idle_add`, `wxEvtHandler::CallAfter`, or `PostMessage`).
+
+Wrap that single primitive as a Capy cpp:Executor[] and start your UI coroutines on it.
+Your coroutine can hop to a cpp:thread_pool[] for slow work via cpp:run[], await a toolkit dialog that completes on a foreign thread, and update widgets after every `co_await` without writing thread hops by hand:
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=coroutine]
+----
+
+== Wrapping the Toolkit Event Loop
+
+In `example/gui-integration/gui_integration.cpp`, `gui_app` stands in for the toolkit's application object (`QApplication`, `GtkApplication`, `wxApp`).
+It derives from cpp:execution_context[], owns a queue of cpp:work_item[]s, and exposes `post_to_gui_thread`:
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=gui_app]
+----
+
+Notice how `~gui_app()` follows the standard five-step shutdown sequence: mark the context closed, call `shutdown()`, drain queued `work_item`s via `c.reset()`, call `destroy()`, and drain once more so any remaining coroutine chains unwind cleanly.
+
+The event loop itself pulls items off the queue and invokes `c.resume()`:
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=run,indent=0]
+----
+
+Calling `c.resume()` on a `work_item` automatically restores and preserves the thread-local frame allocator when the item is a `coro_chain` (loops that resume raw `std::coroutine_handle<>` values directly wrap the call in cpp:safe_resume[]).
+
+All that remains for the Capy binding is a lightweight `executor_type` forwarding `post` to `post_to_gui_thread` and resuming inline in `dispatch` only when already on the GUI thread:
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=executor]
+----
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=concept_check]
+----
+
+== Bridging Toolkit Completions and Thread-Pool Work
+
+Once `refresh` runs on `app.get_executor()`, two contracts keep every widget update on the GUI thread:
+
+1. *Offloading work*: `co_await capy::run(pool.get_executor())(count_rows(app))` runs the `count_rows` subtree on the pool and posts `refresh` back through `app.get_executor()` on completion.
+2. *Toolkit-owned operations*: when a toolkit dialog reports its answer from its own thread, a small cpp:ContextAwaitable[] (`show_dialog`) parks `h` into `chain_` and posts `std::move(chain_)` back through `env_->executor`:
+
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=dialog_awaitable]
+----
+
+In a real application, swap five pieces from the stand-in while keeping `executor_type` and `show_dialog` unchanged: forward `post_to_gui_thread` to your toolkit's post primitive (invoking `c.resume()` on arrival and `~work_item()` on teardown), replace `gui_app::run` and `gui_app::quit` with the toolkit's loop and quit calls, and replace `label` and `dialog` with your real widgets.
+
+.Full `gui_integration.cpp` listing
+[%collapsible]
+====
+[source,cpp]
+----
+include::example$gui-integration/gui_integration.cpp[tag=full]
+----
+====
+
+See https://github.com/cppalliance/capy/tree/develop/example/gui-integration[`example/gui-integration/`] for the full project and build configuration.
+
+== More Examples in the Repository
+
+Beyond the guides in this section, the `example/` directory contains several specialized and platform-specific programs:
+
+[cols="2,3,3"]
+|===
+| Directory | What it demonstrates | Requirements and build target
+
+| https://github.com/cppalliance/capy/tree/develop/example/echo-server-corosio[`example/echo-server-corosio/`]
+| Complete TCP echo server built on Boost.Corosio sockets and acceptors.
+| Built by default when `Boost::corosio` is available, or via its own `Jamfile`.
+
+| https://github.com/cppalliance/capy/tree/develop/example/cuda[`example/cuda/`]
+| Four CUDA programs (`batched-write/`, `datamovement/`, `notification-strategies/`, and `pipeline/` combining Capy tasks with NVIDIA `nvexec` `stream_scheduler`).
+| `BOOST_CAPY_BUILD_CUDA_EXAMPLES=ON`, CUDA toolkit, {cpp}20 (`cuda/pipeline/` also requires `BOOST_CAPY_BUILD_NVEXEC_EXAMPLES=ON`, `BOOST_CAPY_BUILD_STDEXEC_EXAMPLES=ON`, and {cpp}23).
+
+| https://github.com/cppalliance/capy/tree/develop/example/fabrics[`example/fabrics/`]
+| Compile-only HPC fabric library examples (from P4251R0).
+| Default CMake build; each fabric target builds when its fabric library is found.
+
+| https://github.com/cppalliance/capy/tree/develop/example/awaitable-sender[`example/awaitable-sender/`]
+| Exposing Capy `ContextAwaitable` operations as `stdexec` senders (`as_sender`, `awaitable_sender_base`, `split_ec`).
+| `BOOST_CAPY_BUILD_P2300_EXAMPLES=ON` and {cpp}23 (`capy_example_awaitable_sender_test`).
+
+| https://github.com/cppalliance/capy/tree/develop/example/any-sender-size[`example/any-sender-size/`]
+| Measuring the operation state size and `connect`/`start` heap allocations of `exec::any_sender`.
+| `BOOST_CAPY_BUILD_P2300_EXAMPLES=ON` and {cpp}23 (`capy_example_any_sender_size`).
+|===

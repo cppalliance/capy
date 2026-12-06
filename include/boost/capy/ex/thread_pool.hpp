@@ -283,24 +283,25 @@ public:
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const;
 
-    /** Post a coroutine chain to the thread pool.
+    /** Post a work item to the thread pool.
 
-        The chain is resumed on one of the pool's worker
-        threads, unless the pool stops first. The pool stops when
+        The work item is resumed on one of the pool's worker threads,
+        unless the pool stops first. The pool stops when
         @ref thread_pool::stop is called, or when
         @ref thread_pool::join has finished waiting for outstanding
-        work. A chain still queued when the pool stops, or
+        work. A work item still queued when the pool stops, or
         posted after it stops, is not run. It stays queued until
-        the pool is destroyed, which unwinds it.
+        the pool is destroyed, which resets it via @ref work_item::reset
+        (unwinding any queued coroutine chain).
 
         A call that races with @ref thread_pool::stop on another
         thread can therefore go either way, and nothing in the call
         tells the caller which.
 
-        @param c The coroutine chain to execute; ownership is transferred on success.
+        @param w The work item to execute; ownership is transferred on success.
 
         @throws std::system_error If this call must start the pool's
-            worker threads, and a thread cannot be started. `c` is not
+            worker threads, and a thread cannot be started. `w` is not
             queued and remains held by the caller.
             Threads that did start keep running, and a later call
             starts only the missing ones.

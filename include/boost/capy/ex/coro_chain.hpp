@@ -95,10 +95,10 @@ safe_resume(std::coroutine_handle<> h) noexcept
     from `work_item`, `coro_chain&&` binds directly to
     `Executor::post(work_item&&)` and `work_queue::push(work_item&&)`.
 
-    If a non-empty `coro_chain` is destroyed or @ref reset without being
-    resumed, it automatically unwinds the coroutine chain from its root
-    frame so local destructors run innermost-first (`c`, then `b`,
-    then `a`).
+    If a non-empty `coro_chain` is destroyed or @ref work_item::reset
+    without being resumed, it automatically unwinds the coroutine chain
+    from its root frame so local destructors run innermost-first (`c`,
+    then `b`, then `a`).
 
     @par Thread Safety
     Distinct objects: Safe.
@@ -145,7 +145,10 @@ public:
     /// Destroy the handle, unwinding any still-held coroutine chain.
     ~coro_chain() = default;
 
+    /// Copy construction is disabled.
     coro_chain(coro_chain const&) = delete;
+
+    /// Copy assignment is disabled.
     coro_chain& operator=(coro_chain const&) = delete;
 
     /** Consume ownership, restore the chain's frame allocator, and resume the leaf.
@@ -209,7 +212,7 @@ public:
     /** Reconstruct an owning `coro_chain` from an opaque pointer.
 
         @param addr Pointer previously returned by @ref release_address,
-            or a `chain_state*`.
+            a `chain_state*`, or `nullptr` (producing an empty `coro_chain`).
         @return An owning `coro_chain`.
     */
     static coro_chain from_address(void* addr) noexcept;
@@ -224,12 +227,12 @@ public:
 namespace boost {
 namespace capy {
 
-/** Shared state for a coroutine chain segment, stored in the root promise.
+/** Shared state for a coroutine chain segment, stored in the root promise or `root_work_base`.
 
     Derives from @ref work_node so a `chain_state` can be linked into
     a @ref work_queue and submitted to `Executor::post(work_item&&)`.
 
-    @see @ref coro_chain, @ref work_node, @ref work_queue, @ref root_promise_base
+    @see @ref coro_chain, @ref work_node, @ref work_queue, @ref root_promise_base, @ref root_work_base
 */
 class chain_state : public work_node
 {
@@ -259,7 +262,10 @@ public:
     {
     }
 
+    /// Copy construction is disabled.
     chain_state(chain_state const&) = delete;
+
+    /// Copy assignment is disabled.
     chain_state& operator=(chain_state const&) = delete;
 
     /** Bind the state to its multi-frame segment root and executor.
@@ -284,6 +290,8 @@ public:
         Avoids writing `leaf_` twice when launching a root with an initial
         child coroutine.
 
+        @pre No unconsumed parked handle is currently held (`!is_parked()`
+            in debug builds).
         @param root The root coroutine handle that owns the segment.
         @param leaf The initial leaf coroutine handle to park.
         @param ex The executor the segment runs on; must outlive the chain.
@@ -324,6 +332,8 @@ public:
 
     /** Record the leaf handle currently suspended on this chain.
 
+        @pre No unconsumed parked handle is currently held (`!is_parked()`
+            in debug builds).
         @param leaf The suspended coroutine handle.
         @param alloc The active frame allocator for resumption.
     */
@@ -427,7 +437,13 @@ public:
         return ex.dispatch(std::move(c));
     }
 
-    /// Unwind the segment on its executor, or in place if already shut down.
+    /** Unwind the segment on its bound executor, or destroy the root in place.
+
+        If a bound executor's context is still running, redirects `leaf_` to
+        `root_` and posts `coro_chain{this}` back to `ex_`. If the context
+        has entered shutdown, no executor is bound, or an already-posted
+        unwind chain is discarded again, destroys `root_` in place.
+    */
     BOOST_CAPY_NOINLINE void abandon() noexcept
     {
         parked_ = false;

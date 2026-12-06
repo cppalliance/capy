@@ -204,7 +204,7 @@ public:
 
         @throws std::bad_alloc If memory allocation fails.
 
-        @throws Any exception thrown when copying or moving `ex`.
+        @tparam Ex A copyable type satisfying @ref Executor other than @ref strand.
 
         @param ex The executor to wrap. A copy is stored internally.
     */
@@ -282,19 +282,18 @@ public:
         return p_->dispatch(std::move(c));
     }
 
-    /** Post a coroutine chain to the wrapped executor.
+    /** Post a work item to the wrapped executor.
 
-        Posts the chain to the executor for later execution
-        and returns. The caller should transfer to `std::noop_coroutine()`
-        after calling this.
+        Posts the work item to the executor for later execution
+        and returns.
 
         @pre This instance holds a valid executor.
 
         @par Exception Safety
         Propagates any exception from the wrapped executor; if an
-        exception is thrown, `c` remains held by the caller.
+        exception is thrown, `w` remains held by the caller.
 
-        @param c The coroutine chain to post; ownership is transferred on success.
+        @param w The work item to post; ownership is transferred on success.
     */
     void post(work_item&& w) const
     {

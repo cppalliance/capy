@@ -9,11 +9,10 @@
 //
 
 = Design
-:page-mode: explanation
 
 Capy's public interface (tasks, buffers, streams) is intentionally small. Behind that interface are design decisions that determine how concepts compose, where responsibility boundaries fall, and what guarantees the library can make.
 
-Each page examines one concept or facility in depth: the rationale behind its design, the alternatives that were considered, and the tradeoffs that were made. Formal definitions live in the header reference, reached through `cpp:` symbol links. These documents are reference material for library contributors and advanced users. They assume familiarity with the tutorial sections.
+Each page examines one concept or facility in depth: the rationale behind its design, the alternatives considered, and the tradeoffs made. Formal definitions live in the header reference, reached through `cpp:` symbol links. These documents are reference material for library contributors and advanced users and assume familiarity with the guide and tutorials.
 
 == What This Section Covers
 
@@ -26,6 +25,5 @@ Each page examines one concept or facility in depth: the rationale behind its de
 * xref:9.design/9l.RunApi.adoc[Run API]: Why `run_async` and `run` use a two-phase `f(ex)(task)` call syntax.
 * xref:9.design/9m.WhyNotAsio.adoc[Why Not Asio?]: What Capy keeps from Boost.Asio, and what changes once the xref:glossary.adoc#continuation[continuation] is always a coroutine.
 * xref:9.design/9n.WhyNotCobalt.adoc[Why Not Cobalt?]: How Capy's foundation differs from Boost.Cobalt's Asio-based design.
-* xref:9.design/9o.WhyNotCobaltConcepts.adoc[Why Not Cobalt Concepts?]: A side-by-side look at xref:glossary.adoc#type-erased[type-erased] write-stream algorithms in both libraries.
 * xref:9.design/9p.WhyNotTMC.adoc[Why Not TooManyCooks?]: Choosing between Capy and TooManyCooks by workload: network I/O versus compute.
 * xref:9.design/9q.WhyNotStdExecution.adoc[Why Not std::execution?]: Why Capy carries context forward instead of building on P2300 xref:glossary.adoc#sender[senders], and how to use both.

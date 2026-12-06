@@ -22,20 +22,21 @@
 namespace boost {
 namespace capy {
 
-/** Provides serialized coroutine execution for any executor type.
+/** Provides serialized execution for any executor type.
 
-    A strand wraps an inner executor and ensures that coroutines
-    dispatched through it never run concurrently. At most one
-    coroutine executes at a time within a strand, even when the
-    underlying executor runs on multiple threads.
+    A strand wraps an inner executor and ensures that work items
+    and coroutines submitted through it never run concurrently. At
+    most one work item or coroutine executes at a time within a
+    strand, even when the underlying executor runs on multiple
+    threads.
 
     Strands are lightweight handles that can be copied freely.
     Copies share the same internal serialization state, so
-    coroutines dispatched through any copy are serialized with
-    respect to all other copies.
+    work submitted through any copy is serialized with respect
+    to all other copies.
 
     @par Invariant
-    Coroutines resumed through a strand shall not run concurrently.
+    Work items and coroutines executed through a strand shall not run concurrently.
 
     @par Executor Concept
     This class satisfies the `Executor` concept, providing:
@@ -265,17 +266,17 @@ public:
 
         @par Ordering
         Callers requiring strict FIFO ordering should use post()
-        instead, which always queues the continuation.
+        instead, which always queues the work item.
 
         @par Exception Safety
         If this throws, `c` is not queued and the caller still holds it.
 
-        @throws std::bad_alloc If allocation fails.
         @throws Any exception thrown by the inner executor's `post`.
 
         @param c The chain to dispatch.
 
-        @return A handle for symmetric transfer or `std::noop_coroutine()`.
+        @return The leaf handle for symmetric transfer when already in
+            this strand, or `std::noop_coroutine()` otherwise.
     */
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const

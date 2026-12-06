@@ -222,8 +222,8 @@ public:
     /** Asynchronously write some data from the buffer sequence.
 
         Writes data from the provided buffer sequence. The operation
-        completes when at least one byte is written, or an error
-        occurs.
+        completes when at least one byte is written, the buffer
+        sequence is empty, or an error occurs.
 
         @pre The wrapper must contain a valid stream (`has_value() == true`).
 
@@ -245,9 +245,12 @@ public:
 
         @param buffers The buffer sequence containing data to write.
             Passed by value to ensure the sequence lives in the
-            coroutine frame across suspension points.
+            coroutine frame across suspension points; the underlying
+            memory regions referenced by `buffers` must remain valid
+            until the operation completes.
 
-        @return An awaitable that await-returns `(error_code,std::size_t)`.
+        @return An awaitable yielding `results<std::size_t>`
+            (`(std::error_code, std::size_t)`).
     */
     template<ConstBufferSequence CB>
     auto
