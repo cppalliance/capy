@@ -53,6 +53,8 @@ class executor_ref;
 
 #if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
 #define BOOST_CAPY_CORO_ABI __attribute__((fastcall))
+#elif defined(_MSC_VER) && defined(_M_IX86)
+#define BOOST_CAPY_CORO_ABI __cdecl
 #else
 #define BOOST_CAPY_CORO_ABI
 #endif
@@ -82,8 +84,8 @@ struct frame_cb
     std::coroutine_handle<> handle() noexcept
     {
         void* p = this;
-#if defined(__clang__)
-        __asm__("" : "+r"(p));
+#if defined(__GNUC__) || defined(__clang__)
+        __asm__("" : "+r"(p) : "m"(*this));
 #endif
         return std::coroutine_handle<>::from_address(p);
     }
@@ -231,19 +233,19 @@ public:
         @pre `static_cast<bool>(*this)` is `true` and its `chain_state` has a bound executor.
         @return The coroutine handle to transfer to, or `std::noop_coroutine()`.
     */
-    std::coroutine_handle<> dispatch();
+    [[nodiscard]] std::coroutine_handle<> dispatch();
 
     /** Consume ownership and return the raw leaf handle for inline symmetric transfer.
 
         @return The leaf coroutine handle, or `{}` if `*this` was empty.
     */
-    std::coroutine_handle<> release_handle() noexcept;
+    [[nodiscard]] std::coroutine_handle<> release_handle() noexcept;
 
     /** Peek at the raw leaf handle without consuming ownership.
 
         @return The leaf coroutine handle, or `{}` if `*this` is empty.
     */
-    std::coroutine_handle<> handle() const noexcept;
+    [[nodiscard]] std::coroutine_handle<> handle() const noexcept;
 
     /** Release ownership as an opaque pointer for C APIs and kernel proactor queues.
 
@@ -252,7 +254,7 @@ public:
 
         @return Opaque pointer representing the chain state, or `nullptr`.
     */
-    void* release_address() noexcept
+    [[nodiscard]] void* release_address() noexcept
     {
         return std::exchange(state_, nullptr);
     }
@@ -315,11 +317,9 @@ public:
     {
         if(this != &other)
         {
-            auto* h = std::exchange(other.head_, nullptr);
-            auto* t = std::exchange(other.tail_, nullptr);
-            clear();
-            head_ = h;
-            tail_ = t;
+            chain_queue old(std::move(*this));
+            head_ = std::exchange(other.head_, nullptr);
+            tail_ = std::exchange(other.tail_, nullptr);
         }
         return *this;
     }
@@ -366,6 +366,15 @@ public:
         @param other The queue to transfer from; left empty.
     */
     void splice(chain_queue&& other) noexcept;
+
+    /** Append all elements of `other` to the back of `*this` in O(1).
+
+        @param other The queue to transfer from; left empty.
+    */
+    void splice(chain_queue& other) noexcept
+    {
+        splice(std::move(other));
+    }
 
     /// Pop and unwind every queued chain in the current batch.
     void clear() noexcept;
@@ -502,7 +511,7 @@ public:
 
         @return The previously held `work_node*`, or `nullptr`.
     */
-    work_node* release() noexcept
+    [[nodiscard]] work_node* release() noexcept
     {
         return std::exchange(node_, nullptr);
     }
@@ -564,11 +573,9 @@ public:
     {
         if(this != &other)
         {
-            auto* h = std::exchange(other.head_, nullptr);
-            auto* t = std::exchange(other.tail_, nullptr);
-            clear();
-            head_ = h;
-            tail_ = t;
+            work_queue old(std::move(*this));
+            head_ = std::exchange(other.head_, nullptr);
+            tail_ = std::exchange(other.tail_, nullptr);
         }
         return *this;
     }
@@ -713,7 +720,9 @@ class chain_state : public work_node
     executor_ref ex_;
     std::pmr::memory_resource* alloc_ = nullptr;
     std::atomic<bool> unwinding_{false};
+#ifndef NDEBUG
     bool parked_ = false;
+#endif
 
     static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
     {
@@ -725,19 +734,24 @@ class chain_state : public work_node
         static_cast<chain_state*>(p)->abandon();
     }
 
-    BOOST_CAPY_NOINLINE void
-    resume_with_alloc(std::pmr::memory_resource* saved)
+    /// Unwind the segment on its executor, or in place if already shut down.
+    BOOST_CAPY_NOINLINE void abandon() noexcept
     {
-        struct guard
+#ifndef NDEBUG
+        parked_ = false;
+#endif
+        if(!unwinding_.exchange(true, std::memory_order_acq_rel) &&
+            ex_ && !ex_.context().is_shutdown())
         {
-            std::pmr::memory_resource* saved;
-            ~guard()
-            {
-                set_current_frame_allocator(saved);
-            }
-        } g{saved};
-        set_current_frame_allocator(alloc_);
-        leaf_.resume();
+            leaf_ = root_;
+            alloc_ = nullptr;
+            auto ex = ex_;
+            ex.post(coro_chain{this});
+        }
+        else if(root_)
+        {
+            std::exchange(root_, nullptr).destroy();
+        }
     }
 
 public:
@@ -786,8 +800,8 @@ public:
     {
 #ifndef NDEBUG
         BOOST_CAPY_ASSERT(!parked_);
-#endif
         parked_ = true;
+#endif
         root_ = root;
         leaf_ = leaf;
         ex_ = ex;
@@ -821,8 +835,8 @@ public:
     {
 #ifndef NDEBUG
         BOOST_CAPY_ASSERT(!parked_);
-#endif
         parked_ = true;
+#endif
         leaf_ = leaf;
         alloc_ = alloc;
     }
@@ -853,30 +867,44 @@ public:
     }
 #endif
 
-    /// Mark this state as armed for an initial root launch.
+    /// Mark this state as armed for an initial root start.
     void arm_root() noexcept
     {
+#ifndef NDEBUG
+        BOOST_CAPY_ASSERT(!parked_);
         parked_ = true;
+#endif
     }
 
     /// Clear the parked debug flag and return the leaf handle.
     std::coroutine_handle<> consume_leaf() noexcept
     {
+#ifndef NDEBUG
         parked_ = false;
+#endif
         return leaf_;
     }
 
     /// Resume the parked leaf coroutine with frame-allocator TLS protection.
     void resume()
     {
+#ifndef NDEBUG
         parked_ = false;
-        auto* saved = get_current_frame_allocator();
-        if(saved == alloc_)
+#endif
+        BOOST_CAPY_ASSERT(leaf_);
+        auto*& slot = detail::current_frame_allocator_ref();
+        struct guard
         {
-            leaf_.resume();
-            return;
-        }
-        resume_with_alloc(saved);
+            std::pmr::memory_resource** slot;
+            std::pmr::memory_resource* saved;
+            ~guard() noexcept
+            {
+                *slot = saved;
+            }
+        } g{&slot, slot};
+        if(g.saved != alloc_)
+            slot = alloc_;
+        leaf_.resume();
     }
 
     /** Post `c` through the bound executor.
@@ -903,29 +931,11 @@ public:
         @param c The coroutine chain to dispatch.
         @return The coroutine handle to transfer to, or `std::noop_coroutine()`.
     */
-    std::coroutine_handle<> dispatch(coro_chain&& c)
+    [[nodiscard]] std::coroutine_handle<> dispatch(coro_chain&& c)
     {
         BOOST_CAPY_ASSERT(static_cast<bool>(ex_));
         auto ex = ex_;
         return ex.dispatch(std::move(c));
-    }
-
-    /// Unwind the segment on its executor, or in place if already shut down.
-    BOOST_CAPY_NOINLINE void abandon() noexcept
-    {
-        parked_ = false;
-        if(!unwinding_.exchange(true, std::memory_order_acq_rel) &&
-            ex_ && !ex_.context().is_shutdown())
-        {
-            leaf_ = root_;
-            alloc_ = nullptr;
-            auto ex = ex_;
-            ex.post(coro_chain{this});
-        }
-        else if(root_)
-        {
-            std::exchange(root_, nullptr).destroy();
-        }
     }
 };
 
