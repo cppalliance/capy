@@ -76,7 +76,7 @@ struct run_async_op : frame_cb
         alignof(unit_alloc) <= frame_alignment,
         "Alloc must not be over-aligned");
 
-    work_guard<Ex> wg_;
+    Ex ex_;
     Handlers handlers_;
     frame_memory_resource<Alloc> resource_;
     await_context env_;
@@ -87,10 +87,11 @@ struct run_async_op : frame_cb
 
     run_async_op(Ex& ex, Handlers& h, unit_alloc&& ua) noexcept
         : frame_cb{&do_resume, &do_destroy}
-        , wg_(std::move(ex))
+        , ex_(std::move(ex))
         , handlers_(std::move(h))
         , resource_(unit_alloc_tag{}, std::move(ua))
     {
+        ex_.on_work_started();
     }
 
     static run_async_op*
@@ -104,14 +105,15 @@ struct run_async_op : frame_cb
     static void
     destroy_and_deallocate(run_async_op* op) noexcept
     {
-        // Move work_guard out before freeing `op` so on_work_finished()
+        // Move executor out before freeing `op` so on_work_finished()
         // cannot unblock join() while `op` is still being deallocated.
-        work_guard<Ex> wg(std::move(op->wg_));
+        Ex ex(std::move(op->ex_));
         unit_alloc ua(std::move(op->resource_.unit_allocator()));
         op->~run_async_op();
         ua.deallocate(
             reinterpret_cast<frame_unit*>(op),
             frame_units(sizeof(run_async_op)));
+        ex.on_work_finished();
     }
 
     static void BOOST_CAPY_CORO_ABI
@@ -183,7 +185,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
 {
     using invoke_fn = void(*)(void*, Handlers&);
 
-    work_guard<Ex> wg_;
+    Ex ex_;
     Handlers handlers_;
     std::pmr::memory_resource* mr_;
     await_context env_;
@@ -195,10 +197,11 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
     run_async_op(
         Ex& ex, Handlers& h, std::pmr::memory_resource* mr) noexcept
         : frame_cb{&do_resume, &do_destroy}
-        , wg_(std::move(ex))
+        , ex_(std::move(ex))
         , handlers_(std::move(h))
         , mr_(mr)
     {
+        ex_.on_work_started();
     }
 
     static run_async_op*
@@ -218,7 +221,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
     destroy_and_deallocate(run_async_op* op) noexcept
     {
         static auto* const rmr = get_recycling_memory_resource();
-        work_guard<Ex> wg(std::move(op->wg_));
+        Ex ex(std::move(op->ex_));
         auto* mr = op->mr_;
         op->~run_async_op();
         if(mr == rmr)
@@ -226,6 +229,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
                 ->deallocate_fast(op, sizeof(run_async_op), frame_alignment);
         else
             mr->deallocate(op, sizeof(run_async_op), frame_alignment);
+        ex.on_work_finished();
     }
 
     static void BOOST_CAPY_CORO_ABI
@@ -473,7 +477,7 @@ public:
 
         // Setup task's continuation to return to run_async_op
         task_promise.set_continuation(op_h);
-        op->env_ = {op->wg_.executor(), st_, op->get_resource(), &op->chain_};
+        op->env_ = {op->ex_, st_, op->get_resource(), &op->chain_};
         task_promise.set_environment(&op->env_);
 
         // Start task through executor.
@@ -482,11 +486,11 @@ public:
         // If dispatch throws, the destructor destroys op_
         // and the unstarted task with it.
         auto task_chain = op->chain_.bind_and_park(
-            op_h, task_h, op->wg_.executor(), op->get_resource());
+            op_h, task_h, op->ex_, op->get_resource());
         std::coroutine_handle<> next;
         try
         {
-            next = op->wg_.executor().dispatch(std::move(task_chain));
+            next = op->ex_.dispatch(std::move(task_chain));
         }
         catch(...)
         {

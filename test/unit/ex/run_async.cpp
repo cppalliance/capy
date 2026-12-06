@@ -192,10 +192,14 @@ struct refusing_executor
     }
 };
 
+BOOST_CAPY_NOINLINE
 task<>
 make_throwing_task()
 {
-    throw_test_exception("argument");
+    static volatile bool always = true;
+    if(always)
+        throw_test_exception("argument");
+    return []() -> task<> { co_return; }();
 }
 
 // Gives exactly the alignment requested and no more: a block asked
