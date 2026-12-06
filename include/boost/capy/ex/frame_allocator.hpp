@@ -56,10 +56,13 @@ current_frame_allocator_ref() noexcept;
 
 #else
 
-// MSVC may keep an inlined thread_local's address in a coroutine
-// frame across a suspension, so a resumption on another thread
-// would write the first thread's slot.
-#if BOOST_CAPY_WORKAROUND(BOOST_CAPY_MSVC, >= 1)
+// MSVC, GCC, and Clang < 16 may keep an inlined thread_local's address
+// in a coroutine frame across a suspension, so a resumption on another
+// thread would access the first thread's slot. Clang >= 16 preserves
+// coroutine TLS semantics when inlined.
+#if BOOST_CAPY_WORKAROUND(BOOST_CAPY_MSVC, >= 1) || \
+    (!defined(__clang__) && defined(__GNUC__)) || \
+    (defined(__clang__) && __clang_major__ < 16)
 BOOST_CAPY_NOINLINE
 #endif
 inline std::pmr::memory_resource*&
