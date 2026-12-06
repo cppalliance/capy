@@ -658,6 +658,18 @@ struct make_buffer_test
     }
 
     void
+    testVolatileRejected()
+    {
+        constexpr auto can_make = []<class T>() {
+            return requires(T x) { make_buffer(x); };
+        };
+        static_assert(!can_make.template operator()<volatile char (&)[4]>());
+        static_assert(!can_make.template operator()<char const volatile (&)[4]>());
+        static_assert(!can_make.template operator()<std::span<volatile char>>());
+        static_assert(!can_make.template operator()<std::span<char const volatile>>());
+    }
+
+    void
     run()
     {
         testMutableBuffer();
@@ -674,6 +686,7 @@ struct make_buffer_test
 #endif
         testStringLiteral();
         testConstViewAndNonConstIterable();
+        testVolatileRejected();
     }
 };
 

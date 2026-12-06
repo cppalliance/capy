@@ -223,7 +223,9 @@ concept non_buffer_contiguous_range =
     std::ranges::sized_range<T> &&
     !std::convertible_to<T, const_buffer> &&
     !std::convertible_to<T, mutable_buffer> &&
-    std::is_trivially_copyable_v<std::ranges::range_value_t<T>>;
+    std::is_trivially_copyable_v<std::ranges::range_value_t<T>> &&
+    !std::is_volatile_v<std::remove_reference_t<
+        std::ranges::range_reference_t<T>>>;
 
 template<class T>
 concept mutable_contiguous_range =
