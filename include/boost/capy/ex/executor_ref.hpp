@@ -147,6 +147,7 @@ public:
     */
     executor_ref& operator=(executor_ref const& other) = default;
 
+#if !BOOST_CAPY_HAS_CONCEPTS || (defined(__GNUC__) && !defined(__clang__))
     /** Construct from any executor type.
 
         Captures a reference to the given executor and stores a pointer
@@ -161,12 +162,25 @@ public:
                   concept. A pointer to this object is stored
                   internally; the executor must outlive this wrapper.
     */
-#if !BOOST_CAPY_HAS_CONCEPTS || (defined(__GNUC__) && !defined(__clang__))
     // GCC constraint satisfaction caching bug workaround and C++17 fallback
     template<class Ex,
         std::enable_if_t<!std::is_same_v<
             std::decay_t<Ex>, executor_ref>, int> = 0>
 #else
+    /** Construct from any executor type.
+
+        Captures a reference to the given executor and stores a pointer
+        to the type-specific vtable. The executor must remain valid for
+        the lifetime of this `executor_ref` instance.
+
+        @note The constructor accepts a temporary executor. Binding to a
+        temporary leaves a dangling reference once the full expression
+        ends.
+
+        @param ex The executor to wrap. Must satisfy the @ref Executor
+                  concept. A pointer to this object is stored
+                  internally; the executor must outlive this wrapper.
+    */
     template<class Ex>
         requires (!std::same_as<std::decay_t<Ex>, executor_ref>)
 #endif

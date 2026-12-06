@@ -22,6 +22,7 @@
 namespace boost {
 namespace capy {
 
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 /** Hold work on an executor so its execution context does not finish.
 
     This class holds "work" on an executor. That keeps the execution
@@ -56,7 +57,6 @@ namespace capy {
 
     @see @ref make_work_guard, @ref Executor
 */
-#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 template<Executor Ex>
 #else
 template<class Ex>
@@ -214,6 +214,7 @@ public:
     }
 };
 
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 /** Create a work guard from an executor.
 
     @par Exception Safety
@@ -225,7 +226,6 @@ public:
 
     @see @ref work_guard
 */
-#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 template<Executor Ex>
 #else
 template<class Ex>

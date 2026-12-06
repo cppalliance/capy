@@ -25,6 +25,7 @@ namespace capy {
 */
 constexpr struct
 {
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Copy the contents of a buffer sequence into another buffer sequence.
 
         Copies bytes from the constant buffer sequence `src` into the
@@ -45,7 +46,6 @@ constexpr struct
 
         @see @ref buffer_size, @ref ConstBufferSequence, @ref MutableBufferSequence
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<
         MutableBufferSequence MB,
         ConstBufferSequence CB>

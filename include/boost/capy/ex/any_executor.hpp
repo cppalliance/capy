@@ -203,6 +203,7 @@ public:
     */
     any_executor& operator=(any_executor const& other) = default;
 
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
     /** Construct from any copyable executor other than a @ref strand.
 
         Allocates storage for a copy of the given executor and
@@ -221,7 +222,6 @@ public:
 
         @param ex The executor to wrap. A copy is stored internally.
     */
-#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
     template<class Ex>
         requires (
             !std::same_as<std::decay_t<Ex>, any_executor> &&

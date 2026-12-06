@@ -27,12 +27,12 @@ BOOST_CAPY_MSVC_WARNING_DISABLE(4459)
 namespace boost {
 namespace capy {
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return the buffer unchanged.
 
     @param b The buffer to return.
     @return A `mutable_buffer` referring to the same storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<MutableBuffer B>
 #else
 template<class B,
@@ -46,6 +46,7 @@ make_buffer(
     return b;
 }
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return the buffer, clamped to a maximum size.
 
     The result's size is the smaller of `b.size()` and `max_size`.
@@ -54,7 +55,6 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<MutableBuffer B>
 #else
 template<class B,
@@ -110,12 +110,12 @@ make_buffer(
         size < max_size ? size : max_size);
 }
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return the buffer unchanged.
 
     @param b The buffer to return.
     @return A `const_buffer` referring to the same storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBuffer B>
 #else
 template<class B,
@@ -130,6 +130,7 @@ make_buffer(
     return b;
 }
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return the buffer, clamped to a maximum size.
 
     The result's size is the smaller of `b.size()` and `max_size`.
@@ -138,7 +139,6 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBuffer B>
 #else
 template<class B,
@@ -306,6 +306,7 @@ struct contiguous_range_traits<T, std::void_t<
 
 } // detail
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return a buffer from a mutable contiguous range.
 
     Accepts any sized, contiguous range of trivially-copyable,
@@ -327,7 +328,6 @@ struct contiguous_range_traits<T, std::void_t<
 
     @return A buffer referring to the range's storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::mutable_contiguous_range T>
 [[nodiscard]] constexpr
 mutable_buffer
@@ -353,6 +353,7 @@ make_buffer(T&& data) noexcept
 }
 #endif
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return a buffer from a mutable contiguous range, clamped to a maximum size.
 
     Like the unclamped overload, but the result is no larger than
@@ -364,7 +365,6 @@ make_buffer(T&& data) noexcept
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the range's storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::mutable_contiguous_range T>
 [[nodiscard]] constexpr
 mutable_buffer
@@ -396,6 +396,7 @@ make_buffer(
 }
 #endif
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return a buffer from a const contiguous range.
 
     Accepts any sized, contiguous range of trivially copyable,
@@ -414,7 +415,6 @@ make_buffer(
 
     @return A buffer referring to the range's storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::const_contiguous_range T>
 [[nodiscard]] constexpr
 const_buffer
@@ -440,6 +440,7 @@ make_buffer(T&& data) noexcept
 }
 #endif
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return a buffer from a const contiguous range, clamped to a maximum size.
 
     Like the unclamped overload, but the result is no larger than
@@ -451,7 +452,6 @@ make_buffer(T&& data) noexcept
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the range's storage.
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::const_contiguous_range T>
 [[nodiscard]] constexpr
 const_buffer

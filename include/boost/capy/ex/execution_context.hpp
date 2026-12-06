@@ -394,6 +394,7 @@ public:
         frame_alloc_ = mr;
     }
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Set the frame allocator from a standard Allocator.
 
         The allocator is wrapped in an internal memory resource
@@ -415,7 +416,6 @@ public:
 
         @see @ref get_frame_allocator
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<class Allocator>
         requires (!std::is_pointer_v<Allocator> &&
             !std::is_null_pointer_v<Allocator>)

@@ -32,6 +32,7 @@ namespace capy {
 */
 constexpr struct
 {
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return the first mutable buffer, or an empty buffer.
 
         Does not skip empty buffers in `bs`: if the first element has
@@ -45,7 +46,6 @@ constexpr struct
 
         @see @ref buffers_empty, @ref buffer_sequence_begin
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<MutableBufferSequence MB>
 #else
     template<class MB,
@@ -61,6 +61,7 @@ constexpr struct
         return {};
     }
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return the first const buffer, or an empty buffer.
 
         Does not skip empty buffers in `bs`: if the first element has
@@ -74,7 +75,6 @@ constexpr struct
 
         @see @ref buffers_empty, @ref buffer_sequence_begin
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
 #else
     template<class CB,

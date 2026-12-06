@@ -433,6 +433,7 @@ struct is_mutable_buffer_sequence : std::conjunction<
 */
 constexpr struct
 {
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer to a single buffer, forming a one-element range.
 
         The returned pointer remains valid only while `b` stays alive.
@@ -441,7 +442,6 @@ constexpr struct
 
         @return A pointer to `b`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBuffer ConvertibleToBuffer>
 #else
     template<class ConvertibleToBuffer,
@@ -452,13 +452,13 @@ constexpr struct
         return std::addressof(b);
     }
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return an iterator to the first buffer of a sequence.
 
         @param bs The buffer sequence.
 
         @return An iterator to the first buffer of `bs`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS const& bs) const noexcept
@@ -475,13 +475,13 @@ constexpr struct
     }
 #endif
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return an iterator to the first buffer of a sequence.
 
         @param bs The buffer sequence.
 
         @return An iterator to the first buffer of `bs`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS& bs) const noexcept
@@ -505,6 +505,7 @@ constexpr struct
 */
 constexpr struct
 {
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer one past a single buffer, forming a one-element range.
 
         The returned pointer remains valid only while `b` stays alive.
@@ -513,7 +514,6 @@ constexpr struct
 
         @return A pointer one past `b`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBuffer ConvertibleToBuffer>
 #else
     template<class ConvertibleToBuffer,
@@ -524,13 +524,13 @@ constexpr struct
         return std::addressof(b) + 1;
     }
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return an iterator past the last buffer of a sequence.
 
         @param bs The buffer sequence.
 
         @return An iterator one past the last buffer of `bs`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS const& bs) const noexcept
@@ -547,13 +547,13 @@ constexpr struct
     }
 #endif
 
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return an iterator past the last buffer of a sequence.
 
         @param bs The buffer sequence.
 
         @return An iterator one past the last buffer of `bs`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
     constexpr auto operator()(BS& bs) const noexcept
@@ -587,6 +587,7 @@ constexpr struct
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Return the total byte count across all buffers in a sequence.
 
         Sums the `size()` of each buffer in the sequence. This differs
@@ -599,7 +600,6 @@ constexpr struct
 
         @return The sum of the sizes of all buffers in `bs`.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
 #else
     template<class CB,
@@ -630,13 +630,13 @@ constexpr struct
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
+#if BOOST_CAPY_HAS_CONCEPTS
     /** Check if a buffer sequence contains no data.
 
         @param bs The buffer sequence.
 
         @return `true` if every buffer is empty or the sequence has none.
     */
-#if BOOST_CAPY_HAS_CONCEPTS
     template<ConstBufferSequence CB>
 #else
     template<class CB,
@@ -660,6 +660,7 @@ constexpr struct
 #endif
 } buffers_empty {};
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return the number of buffer elements in a sequence.
 
     Counts the number of individual buffer objects, not bytes.
@@ -678,7 +679,6 @@ constexpr struct
 
     @see @ref buffer_size
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<ConstBufferSequence CB>
 constexpr std::size_t
 buffers_count(CB const& bs)

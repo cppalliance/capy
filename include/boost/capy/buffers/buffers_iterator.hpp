@@ -89,6 +89,14 @@ struct is_byte_like : std::integral_constant<bool,
 
 } // detail
 
+#if BOOST_CAPY_HAS_CONCEPTS
+# define BOOST_CAPY_ITER_REQUIRES \
+    requires detail::common_buffer_sequence<BufferSequence> && \
+        detail::byte_like<ByteType>
+#else
+# define BOOST_CAPY_ITER_REQUIRES
+#endif
+
 /** Iterate over the bytes of a buffer sequence as one continuous run.
 
     A buffer sequence stores its bytes in several separate regions.
@@ -141,16 +149,16 @@ struct is_byte_like : std::integral_constant<bool,
     @see @ref buffers_begin, @ref buffers_end,
     @ref buffer_sequence_begin
 */
-#if BOOST_CAPY_HAS_CONCEPTS
-template<class BufferSequence, class ByteType = char>
-    requires detail::common_buffer_sequence<BufferSequence> &&
-        detail::byte_like<ByteType>
-#else
-template<class BufferSequence, class ByteType = char,
-    class = std::enable_if_t<
+template<
+    class BufferSequence,
+    class ByteType = char
+#if !BOOST_CAPY_HAS_CONCEPTS
+    , class = std::enable_if_t<
         detail::is_common_buffer_sequence<BufferSequence>::value &&
-        detail::is_byte_like<ByteType>::value>>
+        detail::is_byte_like<ByteType>::value>
 #endif
+>
+BOOST_CAPY_ITER_REQUIRES
 class buffers_iterator
 {
     using sequence_iterator = decltype(
@@ -561,6 +569,9 @@ public:
 #endif
 };
 
+#undef BOOST_CAPY_ITER_REQUIRES
+
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return an iterator to the first byte of a buffer sequence.
 
     @param bs The buffer sequence. It must outlive the iterator.
@@ -569,7 +580,6 @@ public:
 
     @see @ref buffers_iterator, @ref buffers_end
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
 #else
 template<class BufferSequence,
@@ -582,8 +592,8 @@ buffers_begin(BufferSequence const& bs) noexcept
     return buffers_iterator<BufferSequence>::begin(bs);
 }
 
-/// Rejects a temporary sequence, since the iterator would dangle.
 #if BOOST_CAPY_HAS_CONCEPTS
+/// Rejects a temporary sequence, since the iterator would dangle.
 template<detail::common_buffer_sequence BufferSequence>
 #else
 template<class BufferSequence,
@@ -593,6 +603,7 @@ template<class BufferSequence,
 buffers_iterator<BufferSequence>
 buffers_begin(BufferSequence const&& bs) = delete;
 
+#if BOOST_CAPY_HAS_CONCEPTS
 /** Return an iterator past the last byte of a buffer sequence.
 
     @param bs The buffer sequence. It must outlive the iterator.
@@ -601,7 +612,6 @@ buffers_begin(BufferSequence const&& bs) = delete;
 
     @see @ref buffers_iterator, @ref buffers_begin
 */
-#if BOOST_CAPY_HAS_CONCEPTS
 template<detail::common_buffer_sequence BufferSequence>
 #else
 template<class BufferSequence,
@@ -614,8 +624,8 @@ buffers_end(BufferSequence const& bs) noexcept
     return buffers_iterator<BufferSequence>::end(bs);
 }
 
-/// Rejects a temporary sequence, since the iterator would dangle.
 #if BOOST_CAPY_HAS_CONCEPTS
+/// Rejects a temporary sequence, since the iterator would dangle.
 template<detail::common_buffer_sequence BufferSequence>
 #else
 template<class BufferSequence,
