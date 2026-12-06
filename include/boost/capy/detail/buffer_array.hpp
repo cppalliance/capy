@@ -14,9 +14,13 @@
 #include <boost/capy/detail/except.hpp>
 #include <boost/capy/buffers.hpp>
 
+#include <concepts>
 #include <cstddef>
+#include <cstring>
+#include <iterator>
 #include <new>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 namespace boost {
@@ -43,6 +47,7 @@ namespace detail {
     @tparam IsConst If true, holds const_buffer; otherwise mutable_buffer.
 */
 template<std::size_t N, bool IsConst>
+    requires (N > 0)
 class buffer_array
 {
 public:
@@ -50,23 +55,40 @@ public:
     */
     using value_type = std::conditional_t<IsConst, const_buffer, mutable_buffer>;
 
+    static_assert(std::is_trivially_copyable_v<value_type>);
+    static_assert(std::is_trivially_destructible_v<value_type>);
+
 private:
     std::size_t n_ = 0;
     std::size_t size_ = 0;
-    union {
-        int dummy_;
-        value_type arr_[N];
-    };
+    alignas(value_type) unsigned char storage_[N * sizeof(value_type)];
+
+    value_type*
+    data_ptr() noexcept
+    {
+        return std::launder(reinterpret_cast<value_type*>(storage_));
+    }
+
+    value_type const*
+    data_ptr() const noexcept
+    {
+        return std::launder(reinterpret_cast<value_type const*>(storage_));
+    }
+
+    void
+    emplace_next(value_type const& b) noexcept
+    {
+        ::new(storage_ + n_ * sizeof(value_type)) value_type(b);
+        ++n_;
+        size_ += b.size();
+    }
 
 public:
     /** Construct a default instance.
 
         Constructs an empty buffer array.
     */
-    buffer_array() noexcept
-        : dummy_(0)
-    {
-    }
+    buffer_array() noexcept = default;
 
     /** Construct a copy.
     */
@@ -74,8 +96,8 @@ public:
         : n_(other.n_)
         , size_(other.size_)
     {
-        for(std::size_t i = 0; i < n_; ++i)
-            ::new(&arr_[i]) value_type(other.arr_[i]);
+        if(n_ != 0)
+            std::memcpy(storage_, other.storage_, n_ * sizeof(value_type));
     }
 
     /** Construct from a single buffer.
@@ -83,14 +105,9 @@ public:
         @param b The buffer to store.
     */
     buffer_array(value_type const& b) noexcept
-        : dummy_(0)
     {
         if(b.size() != 0)
-        {
-            ::new(&arr_[0]) value_type(b);
-            n_ = 1;
-            size_ = b.size();
-        }
+            emplace_next(b);
     }
 
     /** Construct from a buffer sequence.
@@ -107,7 +124,6 @@ public:
             && (!std::same_as<std::remove_cvref_t<BS>, value_type>)
             && (IsConst ? ConstBufferSequence<BS> : MutableBufferSequence<BS>)
     buffer_array(BS const& bs) noexcept
-        : dummy_(0)
     {
         auto it = capy::buffer_sequence_begin(bs);
         auto const last = capy::buffer_sequence_end(bs);
@@ -115,10 +131,7 @@ public:
         {
             value_type b(*it);
             if(b.size() != 0)
-            {
-                ::new(&arr_[n_++]) value_type(b);
-                size_ += b.size();
-            }
+                emplace_next(b);
             ++it;
         }
     }
@@ -136,7 +149,6 @@ public:
     template<class BS>
         requires (IsConst ? ConstBufferSequence<BS> : MutableBufferSequence<BS>)
     buffer_array(std::in_place_t, BS const& bs)
-        : dummy_(0)
     {
         auto it = capy::buffer_sequence_begin(bs);
         auto const last = capy::buffer_sequence_end(bs);
@@ -147,8 +159,7 @@ public:
             {
                 if(n_ >= N)
                     detail::throw_length_error();
-                ::new(&arr_[n_++]) value_type(b);
-                size_ += b.size();
+                emplace_next(b);
             }
             ++it;
         }
@@ -161,20 +172,17 @@ public:
         N non-empty buffers, excess buffers are silently ignored.
 
         @param first Iterator to the first buffer descriptor.
-        @param last Iterator past the last buffer descriptor.
+        @param last Sentinel past the last buffer descriptor.
     */
-    template<class Iterator>
-    buffer_array(Iterator first, Iterator last) noexcept
-        : dummy_(0)
+    template<std::input_iterator It, std::sentinel_for<It> S>
+        requires std::constructible_from<value_type, std::iter_reference_t<It>>
+    buffer_array(It first, S last) noexcept
     {
         while(first != last && n_ < N)
         {
             value_type b(*first);
             if(b.size() != 0)
-            {
-                ::new(&arr_[n_++]) value_type(b);
-                size_ += b.size();
-            }
+                emplace_next(b);
             ++first;
         }
     }
@@ -185,14 +193,14 @@ public:
         `[first, last)` into the internal array.
 
         @param first Iterator to the first buffer descriptor.
-        @param last Iterator past the last buffer descriptor.
+        @param last Sentinel past the last buffer descriptor.
 
         @throws std::length_error if the range contains more
         than N non-empty buffers.
     */
-    template<class Iterator>
-    buffer_array(std::in_place_t, Iterator first, Iterator last)
-        : dummy_(0)
+    template<std::input_iterator It, std::sentinel_for<It> S>
+        requires std::constructible_from<value_type, std::iter_reference_t<It>>
+    buffer_array(std::in_place_t, It first, S last)
     {
         while(first != last)
         {
@@ -201,8 +209,7 @@ public:
             {
                 if(n_ >= N)
                     detail::throw_length_error();
-                ::new(&arr_[n_++]) value_type(b);
-                size_ += b.size();
+                emplace_next(b);
             }
             ++first;
         }
@@ -210,11 +217,7 @@ public:
 
     /** Destructor.
     */
-    ~buffer_array()
-    {
-        while(n_--)
-            arr_[n_].~value_type();
-    }
+    ~buffer_array() = default;
 
     /** Assign by copying.
     */
@@ -223,12 +226,10 @@ public:
     {
         if(this != &other)
         {
-            while(n_--)
-                arr_[n_].~value_type();
             n_ = other.n_;
             size_ = other.size_;
-            for(std::size_t i = 0; i < n_; ++i)
-                ::new(&arr_[i]) value_type(other.arr_[i]);
+            if(n_ != 0)
+                std::memcpy(storage_, other.storage_, n_ * sizeof(value_type));
         }
         return *this;
     }
@@ -238,7 +239,7 @@ public:
     value_type*
     begin() noexcept
     {
-        return arr_;
+        return data_ptr();
     }
 
     /** Return an iterator to the beginning.
@@ -246,7 +247,7 @@ public:
     value_type const*
     begin() const noexcept
     {
-        return arr_;
+        return data_ptr();
     }
 
     /** Return an iterator to the end.
@@ -254,7 +255,7 @@ public:
     value_type*
     end() noexcept
     {
-        return arr_ + n_;
+        return data_ptr() + n_;
     }
 
     /** Return an iterator to the end.
@@ -262,7 +263,7 @@ public:
     value_type const*
     end() const noexcept
     {
-        return arr_ + n_;
+        return data_ptr() + n_;
     }
 
     /** Return a span of the buffers.
@@ -270,7 +271,7 @@ public:
     std::span<value_type>
     to_span() noexcept
     {
-        return { arr_, n_ };
+        return { data_ptr(), n_ };
     }
 
     /** Return a span of the buffers.
@@ -278,21 +279,21 @@ public:
     std::span<value_type const>
     to_span() const noexcept
     {
-        return { arr_, n_ };
+        return { data_ptr(), n_ };
     }
 
     /** Conversion to mutable span.
     */
     operator std::span<value_type>() noexcept
     {
-        return { arr_, n_ };
+        return { data_ptr(), n_ };
     }
 
     /** Conversion to const span.
     */
     operator std::span<value_type const>() const noexcept
     {
-        return { arr_, n_ };
+        return { data_ptr(), n_ };
     }
 
     /** Return the total byte count in O(1).

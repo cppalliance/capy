@@ -30,6 +30,8 @@ static_assert(std::ranges::contiguous_range<detail::const_buffer_array<4>>);
 
 static_assert(ConstBufferSequence<detail::const_buffer_array<4>>);
 static_assert(!MutableBufferSequence<detail::const_buffer_array<4>>);
+static_assert(std::is_trivially_destructible_v<detail::const_buffer_array<4>>);
+static_assert(!std::is_constructible_v<detail::const_buffer_array<4>, int, int>);
 
 // std::ranges concepts for detail::mutable_buffer_array
 
@@ -42,6 +44,8 @@ static_assert(std::ranges::contiguous_range<detail::mutable_buffer_array<4>>);
 
 static_assert(ConstBufferSequence<detail::mutable_buffer_array<4>>);
 static_assert(MutableBufferSequence<detail::mutable_buffer_array<4>>);
+static_assert(std::is_trivially_destructible_v<detail::mutable_buffer_array<4>>);
+static_assert(!std::is_constructible_v<detail::mutable_buffer_array<4>, int, int>);
 
 struct buffer_array_test
 {
@@ -83,7 +87,21 @@ struct buffer_array_test
             detail::const_buffer_array<4> ba(v);
             BOOST_TEST_EQ(ba.to_span().size(), 3);
             BOOST_TEST_EQ(buffer_size(ba), pat.size());
+            BOOST_TEST_EQ(ba.byte_size(), pat.size());
             BOOST_TEST_EQ(test::make_string(ba), pat);
+        }
+
+        // iterator-sentinel constructor
+        {
+            std::vector<const_buffer> v;
+            v.emplace_back(pat.data(), 3);
+            v.emplace_back(pat.data() + 3, 5);
+            v.emplace_back(pat.data() + 8, 0);
+            auto view = v | std::views::take_while(
+                [](const_buffer b) { return b.size() > 0; });
+            detail::const_buffer_array<4> ba(view.begin(), view.end());
+            BOOST_TEST_EQ(ba.to_span().size(), 2);
+            BOOST_TEST_EQ(ba.byte_size(), 8);
         }
 
         // copy constructor
