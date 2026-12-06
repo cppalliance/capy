@@ -348,7 +348,8 @@ to_asio(BS&& bs)
     `asio::mutable_buffer`; for a range, by convertibility of
     its const range reference type to `asio::mutable_buffer`.
     Accepts copy-constructible single Asio buffers and
-    const-iterable bidirectional common ranges of Asio buffers.
+    copy-constructible, const-iterable bidirectional common ranges
+    of Asio buffers.
 
     The result stores its own copy of `bs` (moved when `bs` is an
     rvalue). It does not own the underlying memory: any memory

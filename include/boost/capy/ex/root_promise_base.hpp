@@ -220,9 +220,14 @@ public:
     a trampoline coroutine frame.
 
     The derived class calls @ref bind_chain to obtain the synthetic
-    handle `h`, passes `&env_` to the child's `await_suspend`, and
-    resumes any non-noop handle returned by `await_suspend` (since
-    non-coroutine code cannot perform symmetric transfer).
+    handle `h`, checks `await_ready()` first (invoking `on_resume()`
+    directly when ready), and otherwise calls `await_suspend(h, &env_)`.
+    If `await_suspend` returns `void`, the operation has suspended; if
+    it returns `bool`, `false` means ready (`on_resume()`); if it
+    returns a `std::coroutine_handle<>`, non-noop handles must be
+    resumed explicitly via `.resume()` (since non-coroutine code cannot
+    perform symmetric transfer). `detail::call_await_suspend` normalizes
+    all three return forms.
 
     The derived class must provide:
     - `void on_resume()` - invoked when the awaited operation completes

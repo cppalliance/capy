@@ -23,7 +23,7 @@ const SEE_LINE = /^(\s*)(\/\/\/)?\s*[@\\]see\b(.*)$/;
 const SEE_REF = /[@\\]ref\s+[\w:~<>]+(?:\([^)]*\))?/g;
 const NOT_REF = /^[@\\](?!ref\b)\w/;
 
-function scanPage(lines, rel, findings) {
+function scanPage(lines, rel, fileDir, findings) {
   const stack = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i], trimmed = line.trim();
@@ -46,7 +46,8 @@ function scanPage(lines, rel, findings) {
     for (const m of line.matchAll(/xref:([^\s\[]+)\[/g)) {
       const target = m[1].split('#')[0];
       if (!target || target.includes(':')) continue;
-      if (!fs.existsSync(path.join(PAGES_DIR, target))) {
+      const baseDir = (target.startsWith('./') || target.startsWith('../')) ? fileDir : PAGES_DIR;
+      if (!fs.existsSync(path.join(baseDir, target))) {
         findings.XREF.push({ file: rel, line: i + 1, message: `broken xref target '${m[1]}'` });
       }
     }
@@ -80,7 +81,7 @@ function scanSeeLines(lines, rel, findings) {
 
 const findings = { ANCHOR: [], XREF: [], B6: [] };
 for (const file of walk(PAGES_DIR, '.adoc')) {
-  scanPage(fs.readFileSync(file, 'utf8').split(/\r?\n/), path.relative(PAGES_DIR, file), findings);
+  scanPage(fs.readFileSync(file, 'utf8').split(/\r?\n/), path.relative(PAGES_DIR, file), path.dirname(file), findings);
 }
 for (const file of walk(HEADERS_DIR, '.hpp', 'detail')) {
   scanSeeLines(fs.readFileSync(file, 'utf8').split(/\r?\n/), path.join('include/boost/capy', path.relative(HEADERS_DIR, file)), findings);

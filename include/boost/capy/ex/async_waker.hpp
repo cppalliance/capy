@@ -79,10 +79,11 @@ namespace capy {
 
     @par Cancellation
 
-    If a wakeup token is already latched, `wait()` consumes it and
-    completes immediately without consulting the stop token. Otherwise,
-    if the environment's stop token is triggered before or during
-    suspension, the wait completes with `error::canceled`. A `wake()`
+    If a wakeup token is already latched (or arrives before suspension
+    finishes arming), `wait()` consumes it and completes immediately
+    without failing as canceled. Once armed, if the environment's stop
+    token is triggered before or during the wait, the wait completes
+    with `error::canceled`. A `wake()`
     that loses the race against cancellation is latched for the next
     `wait()` rather than dropped. If the waker is destroyed while a
     coroutine is suspended in `wait()`, that waiter completes with
