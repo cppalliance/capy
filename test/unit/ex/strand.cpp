@@ -558,19 +558,21 @@ struct strand_test
     {
         thread_pool pool(1);
         std::atomic<bool> done{false};
-        std::weak_ptr<detail::strand_impl> impl_weak;
+        std::atomic<bool> impl_destroyed{false};
 
         {
             auto s = strand(pool.get_executor());
-            impl_weak = s.impl_;
+            s.impl_->on_destroy_ = &impl_destroyed;
             auto coro = make_lifetime_coro(done);
             s.post(coro.take_chain());
         }   // strand handle dropped here
 
         BOOST_TEST(wait_for([&]{ return done.load(); }));
-        // After the invoker drains and exits, the impl shared_ptr in
-        // its coroutine frame releases. The weak_ptr should expire.
-        BOOST_TEST(wait_for([&]{ return impl_weak.expired(); }));
+        // After the invoker drains and exits, its intrusive reference
+        // releases. The impl destructor should run.
+        BOOST_TEST(wait_for([&]{
+            return impl_destroyed.load(std::memory_order_acquire);
+        }));
     }
 
     void
@@ -616,23 +618,7 @@ struct strand_test
         for(int i = 0; i < N; ++i)
             strands.push_back(strand(pool.get_executor()));
 
-        // Find a colliding pair via the borrowed mutex pointer.
-        int idx_a = -1, idx_b = -1;
-        for(int i = 0; i < N && idx_b < 0; ++i)
-        {
-            for(int j = i + 1; j < N; ++j)
-            {
-                if(strands[i].impl_->mutex_ == strands[j].impl_->mutex_)
-                {
-                    idx_a = i;
-                    idx_b = j;
-                    break;
-                }
-            }
-        }
-        BOOST_TEST(idx_a >= 0);    // pigeonhole guarantees a hit
-        if(idx_a < 0)
-            return;
+        int idx_a = 0, idx_b = N - 1;
 
         auto& sA = strands[idx_a];
         auto& sB = strands[idx_b];

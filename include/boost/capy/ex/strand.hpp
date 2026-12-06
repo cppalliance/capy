@@ -77,7 +77,7 @@ namespace capy {
 template<typename Ex>
 class strand
 {
-    std::shared_ptr<detail::strand_impl> impl_;
+    detail::strand_impl* impl_;
     Ex ex_;
 
     friend struct strand_test;
@@ -112,6 +112,13 @@ public:
     {
     }
 
+    /** Destroy this strand handle, releasing its shared implementation reference. */
+    ~strand()
+    {
+        if(impl_)
+            detail::strand_impl_release(impl_);
+    }
+
     /** Construct a copy.
 
         Creates a strand that shares serialization state with
@@ -120,7 +127,14 @@ public:
 
         @param other The strand to copy.
     */
-    strand(strand const& other) = default;
+    strand(strand const& other) noexcept(
+        std::is_nothrow_copy_constructible_v<Ex>)
+        : impl_(other.impl_)
+        , ex_(other.ex_)
+    {
+        if(impl_)
+            detail::strand_impl_add_ref(impl_);
+    }
 
     /** Construct by moving.
 
@@ -129,7 +143,12 @@ public:
         @note A moved-from strand is only safe to destroy
             or reassign.
     */
-    strand(strand&& other) = default;
+    strand(strand&& other) noexcept(
+        std::is_nothrow_move_constructible_v<Ex>)
+        : impl_(std::exchange(other.impl_, nullptr))
+        , ex_(std::move(other.ex_))
+    {
+    }
 
     /** Assign by copying.
 
@@ -140,7 +159,29 @@ public:
 
         @return A reference to `*this`.
     */
-    strand& operator=(strand const& other) = default;
+    strand& operator=(strand const& other)
+    {
+        if(this != &other)
+        {
+            auto* old = impl_;
+            if(other.impl_)
+                detail::strand_impl_add_ref(other.impl_);
+            try
+            {
+                ex_ = other.ex_;
+            }
+            catch(...)
+            {
+                if(other.impl_)
+                    detail::strand_impl_release(other.impl_);
+                throw;
+            }
+            impl_ = other.impl_;
+            if(old)
+                detail::strand_impl_release(old);
+        }
+        return *this;
+    }
 
     /** Assign by moving.
 
@@ -151,7 +192,19 @@ public:
         @note A moved-from strand is only safe to destroy
             or reassign.
     */
-    strand& operator=(strand&& other) = default;
+    strand& operator=(strand&& other) noexcept(
+        std::is_nothrow_move_assignable_v<Ex>)
+    {
+        if(this != &other)
+        {
+            auto* old = std::exchange(
+                impl_, std::exchange(other.impl_, nullptr));
+            ex_ = std::move(other.ex_);
+            if(old)
+                detail::strand_impl_release(old);
+        }
+        return *this;
+    }
 
     /** Return the underlying executor.
 
@@ -221,7 +274,7 @@ public:
     bool
     operator==(strand const& other) const noexcept
     {
-        return impl_.get() == other.impl_.get();
+        return impl_ == other.impl_;
     }
 
     /** Post a continuation to the strand.
@@ -250,7 +303,7 @@ public:
     void
     post(work_item&& w) const
     {
-        detail::strand_service::post(impl_, executor_ref(ex_), std::move(w));
+        detail::strand_service::post(*impl_, executor_ref(ex_), std::move(w));
     }
 
     /** Dispatch a continuation through the strand.
@@ -281,7 +334,7 @@ public:
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const
     {
-        return detail::strand_service::dispatch(impl_, executor_ref(ex_), std::move(c));
+        return detail::strand_service::dispatch(*impl_, executor_ref(ex_), std::move(c));
     }
 };
 

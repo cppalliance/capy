@@ -16,8 +16,6 @@
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 
-#include <memory>
-
 namespace boost {
 namespace capy {
 
@@ -33,11 +31,19 @@ struct is_strand : std::false_type {};
 template<typename E>
 struct is_strand<strand<E>> : std::true_type {};
 
+/** Increment the intrusive reference count of a `strand_impl`. */
+BOOST_CAPY_DECL
+void
+strand_impl_add_ref(strand_impl* impl) noexcept;
+
+/** Decrement the intrusive reference count of a `strand_impl`, deleting it at zero. */
+BOOST_CAPY_DECL
+void
+strand_impl_release(strand_impl* impl) noexcept;
+
 /** Service that manages strand implementations.
 
-    Allocates one `strand_impl` per strand. Maintains a shared pool of
-    mutexes that strand_impls borrow, sized to keep memory bounded as
-    strand count grows.
+    Allocates one `strand_impl` per strand.
 
     @par Thread Safety
     The service operations are thread-safe.
@@ -52,13 +58,12 @@ public:
 
     /** Allocate a new strand implementation.
 
-        Each call returns a fresh `strand_impl` owned by the returned
-        `shared_ptr`. The implementation borrows a mutex from the
-        service's shared pool.
+        Each call returns a fresh `strand_impl` with an initial
+        intrusive reference count of one.
 
-        @return shared_ptr to the new strand_impl.
+        @return Pointer to the new `strand_impl`.
     */
-    virtual std::shared_ptr<strand_impl>
+    virtual strand_impl*
     create_implementation() = 0;
 
     /** Check if THIS thread is currently executing in the strand. */
@@ -68,14 +73,14 @@ public:
     /** Dispatch through strand; returns handle for symmetric transfer. */
     static std::coroutine_handle<>
     dispatch(
-        std::shared_ptr<strand_impl> const& impl,
+        strand_impl& impl,
         executor_ref ex,
         coro_chain&& c);
 
     /** Post to strand queue. */
     static void
     post(
-        std::shared_ptr<strand_impl> const& impl,
+        strand_impl& impl,
         executor_ref ex,
         work_item&& w);
 

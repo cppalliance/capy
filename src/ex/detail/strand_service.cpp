@@ -13,28 +13,90 @@
 #include <boost/capy/detail/config.hpp>
 #include <coroutine>
 #include <memory>
+#include <mutex>
 #include <tuple>
 #include <utility>
+
+#if BOOST_CAPY_STRAND_SRWLOCK
+# ifndef NOMINMAX
+#  define NOMINMAX
+# endif
+# ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+# endif
+# include <windows.h>
+#endif
 
 namespace boost {
 namespace capy {
 namespace detail {
 
+namespace {
+
+struct strand_call_frame
+{
+    strand_impl const* impl;
+    strand_call_frame* prev;
+};
+
+#if defined(BOOST_CAPY_TLS_KEYWORD)
+BOOST_CAPY_TLS_KEYWORD strand_call_frame* tl_strand_top = nullptr;
+#else
+thread_local strand_call_frame* tl_strand_top = nullptr;
+#endif
+
+struct scoped_active_strand
+{
+    strand_call_frame frame;
+
+    explicit scoped_active_strand(strand_impl const* impl) noexcept
+        : frame{impl, tl_strand_top}
+    {
+        tl_strand_top = &frame;
+    }
+
+    ~scoped_active_strand() noexcept
+    {
+        tl_strand_top = frame.prev;
+    }
+};
+
+} // namespace
+
 struct strand_service_state
 {
-    static constexpr std::size_t num_mutexes = 193;
-
+#if BOOST_CAPY_STRAND_SRWLOCK
+    strand_srw_mutex mutex_;
+#elif BOOST_CAPY_STRAND_SLIM_MUTEX
+    strand_slim_mutex mutex_;
+#else
     std::mutex mutex_;
-    std::size_t salt_ = 0;
-    std::unique_ptr<std::mutex> mutexes_[num_mutexes];
+#endif
     intrusive_list<strand_impl> impl_list_;
     bool shutdown_ = false;
 };
 
+#if BOOST_CAPY_STRAND_SRWLOCK
+static_assert(sizeof(strand_srw_mutex) == sizeof(SRWLOCK));
+static_assert(alignof(strand_srw_mutex) == alignof(SRWLOCK));
+
+void
+strand_srw_mutex::lock() noexcept
+{
+    AcquireSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&ptr_));
+}
+
+void
+strand_srw_mutex::unlock() noexcept
+{
+    ReleaseSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&ptr_));
+}
+#endif
+
 /** Concrete strand_service.
 
-    Holds a shared mutex pool (193 entries) and a linked list of live
-    impls (for shutdown traversal).
+    Allocates one `strand_impl` per strand and tracks live impls
+    in an intrusive list for shutdown traversal.
 */
 class strand_service_impl : public strand_service
 {
@@ -47,53 +109,65 @@ public:
     {
     }
 
-    std::shared_ptr<strand_impl>
+    strand_impl*
     create_implementation() override
     {
-        auto new_impl = std::make_shared<strand_impl>();
+        auto* new_impl = new strand_impl();
+        new_impl->invoker_.resume = &do_invoker_resume;
+        new_impl->invoker_.destroy = &do_invoker_destroy;
+        new_impl->invoker_.impl = new_impl;
 
-        std::lock_guard<std::mutex> lock(state_->mutex_);
+        std::lock_guard lock(state_->mutex_);
         if(state_->shutdown_)
         {
-            // Born closed, like the strands shutdown() closed: it
-            // borrows nothing from this service.
+            // Born closed, like the strands shutdown() closed.
             new_impl->locked_ = true;
             return new_impl;
         }
 
-        std::size_t s = state_->salt_++;
-        std::size_t idx = reinterpret_cast<std::size_t>(new_impl.get());
-        idx += idx >> 3;
-        idx ^= s + 0x9e3779b9 + (idx << 6) + (idx >> 2);
-        idx %= strand_service_state::num_mutexes;
-        if(!state_->mutexes_[idx])
-            state_->mutexes_[idx] = std::make_unique<std::mutex>();
-        new_impl->mutex_ = state_->mutexes_[idx].get();
         new_impl->state_ = state_;
 
-        state_->impl_list_.push_back(new_impl.get());
+        state_->impl_list_.push_back(new_impl);
         new_impl->service_.store(this, std::memory_order_release);
 
         return new_impl;
     }
 
+#if BOOST_CAPY_STRAND_SRWLOCK
+    static strand_srw_mutex& impl_mutex(strand_impl& impl) noexcept
+    {
+        return impl.mutex_;
+    }
+#elif BOOST_CAPY_STRAND_SLIM_MUTEX
+    static strand_slim_mutex& impl_mutex(strand_impl& impl) noexcept
+    {
+        return impl.mutex_;
+    }
+#else
+    static std::mutex& impl_mutex(strand_impl& impl) noexcept
+    {
+        return impl.mutex_;
+    }
+#endif
+
     // Returns true when the caller must post the strand invoker.
     static bool
     enqueue(strand_impl& impl, work_item&& w)
     {
-        // A closed strand never locks: the mutex it borrowed may have
-        // gone with its service.
+        // A closed strand never locks: if using the fallback pool,
+        // the borrowed mutex may have gone with its service.
         if(impl.service_.load(std::memory_order_acquire))
         {
-            std::lock_guard<std::mutex> lock(*impl.mutex_);
+            std::lock_guard lock(impl_mutex(impl));
             if(impl.service_.load(std::memory_order_relaxed))
             {
-                impl.pending_.push(std::move(w));
                 if(!impl.locked_)
                 {
                     impl.locked_ = true;
+                    impl.first_.store(w.release(), std::memory_order_release);
                     return true;
                 }
+                impl.pending_.push(std::move(w));
                 return false;
             }
         }
@@ -114,17 +188,21 @@ public:
     static withdrawal
     withdraw(strand_impl& impl, work_item& out) noexcept
     {
-        std::lock_guard<std::mutex> lock(*impl.mutex_);
+        std::lock_guard lock(impl_mutex(impl));
         if(!impl.service_.load(std::memory_order_relaxed))
             return withdrawal::taken;
-        // Nothing takes from the queue while it waits for an invoker,
-        // so the item is still first.
-        out = impl.pending_.pop_front();
-        BOOST_CAPY_ASSERT(static_cast<bool>(out));
+        auto* f = impl.first_.exchange(nullptr, std::memory_order_acq_rel);
+        BOOST_CAPY_ASSERT(f != nullptr);
+        out = work_item{f};
         // Posts queued behind `out` returned trusting its invoker, so
         // the strand stays locked until one runs them.
         if(!impl.pending_.empty())
+        {
+            impl.first_.store(
+                impl.pending_.pop_front().release(),
+                std::memory_order_release);
             return withdrawal::followed;
+        }
         impl.locked_ = false;
         return withdrawal::alone;
     }
@@ -133,82 +211,68 @@ public:
     static void
     abandon_pending(strand_impl& impl) noexcept
     {
+        work_item first;
         strand_queue::taken_batch batch;
         {
-            std::lock_guard<std::mutex> lock(*impl.mutex_);
+            std::lock_guard lock(impl_mutex(impl));
             if(!impl.service_.load(std::memory_order_relaxed))
                 return;
+            first = work_item{
+                impl.first_.exchange(nullptr, std::memory_order_acq_rel)};
             batch = impl.pending_.take_all();
             impl.locked_ = false;
         }
+        first.reset();
         strand_queue::abandon_batch(batch);
-    }
-
-    static void
-    dispatch_pending(strand_impl& impl)
-    {
-        strand_queue::taken_batch batch;
-        {
-            std::lock_guard<std::mutex> lock(*impl.mutex_);
-            batch = impl.pending_.take_all();
-        }
-        impl.pending_.dispatch_batch(batch);
-    }
-
-    static bool
-    try_unlock(strand_impl& impl)
-    {
-        std::lock_guard<std::mutex> lock(*impl.mutex_);
-        if(impl.pending_.empty())
-        {
-            impl.dispatch_thread_.store(
-                std::thread::id{}, std::memory_order_relaxed);
-            impl.locked_ = false;
-            return true;
-        }
-        return false;
-    }
-
-    static void
-    set_dispatch_thread(strand_impl& impl) noexcept
-    {
-        impl.dispatch_thread_.store(
-            std::this_thread::get_id(), std::memory_order_relaxed);
     }
 
     static void BOOST_CAPY_CORO_ABI
     do_invoker_resume(frame_cb* p)
     {
-        auto* node = static_cast<strand_impl::invoker_node*>(p);
-        auto keepalive = std::move(node->keepalive);
-        auto* impl = keepalive.get();
+        auto* impl = static_cast<strand_impl::invoker_node*>(p)->impl;
+        // Declared before active_guard so active_guard restores TLS
+        // before ref_guard drops the last reference to impl.
+        struct release_guard
+        {
+            strand_impl* impl;
+            ~release_guard() noexcept { strand_impl_release(impl); }
+        } ref_guard{impl};
+        scoped_active_strand active_guard(impl);
+
+        if(auto* f = impl->first_.exchange(nullptr, std::memory_order_acq_rel))
+            work_item{f}.resume();
+
         for(;;)
         {
-            set_dispatch_thread(*impl);
-            dispatch_pending(*impl);
-            if(try_unlock(*impl))
-                return;
+            strand_queue::taken_batch batch;
+            {
+                std::lock_guard lock(impl_mutex(*impl));
+                if(impl->pending_.empty())
+                {
+                    impl->locked_ = false;
+                    return;
+                }
+                batch = impl->pending_.take_all();
+            }
+            strand_queue::dispatch_batch(batch);
         }
     }
 
     static void BOOST_CAPY_CORO_ABI
     do_invoker_destroy(frame_cb* p) noexcept
     {
-        auto* node = static_cast<strand_impl::invoker_node*>(p);
-        auto keepalive = std::move(node->keepalive);
-        (void)keepalive;
+        strand_impl_release(
+            static_cast<strand_impl::invoker_node*>(p)->impl);
     }
 
     static void
     post_invoker(
-        std::shared_ptr<strand_impl> const& impl,
+        strand_impl& impl,
         executor_ref ex)
     {
-        auto& node = impl->invoker_;
-        node.resume = &do_invoker_resume;
-        node.destroy = &do_invoker_destroy;
+        auto& node = impl.invoker_;
         node.next = nullptr;
-        node.keepalive = impl;
+        strand_impl_add_ref(&impl);
         work_item w{&node};
         try
         {
@@ -217,7 +281,7 @@ public:
         catch(...)
         {
             std::ignore = w.release();
-            node.keepalive.reset();
+            strand_impl_release(&impl);
             throw;
         }
     }
@@ -228,12 +292,14 @@ protected:
     {
         strand_queue::taken_batch doomed;
         {
-            std::lock_guard<std::mutex> lock(state_->mutex_);
+            std::lock_guard lock(state_->mutex_);
             state_->shutdown_ = true;
             while(auto* p = state_->impl_list_.pop_front())
             {
-                std::lock_guard<std::mutex> impl_lock(*p->mutex_);
+                std::lock_guard impl_lock(impl_mutex(*p));
                 p->locked_ = true;
+                if(auto* f = p->first_.exchange(nullptr, std::memory_order_acq_rel))
+                    doomed.push(f);
                 doomed.splice(p->pending_.take_all());
                 p->service_.store(nullptr, std::memory_order_release);
             }
@@ -249,7 +315,7 @@ protected:
 static
 void
 post_or_withdraw(
-    std::shared_ptr<strand_impl> const& impl,
+    strand_impl& impl,
     executor_ref ex,
     work_item& caller_w)
 {
@@ -260,7 +326,7 @@ post_or_withdraw(
     catch(...)
     {
         using withdrawal = strand_service_impl::withdrawal;
-        auto const w = strand_service_impl::withdraw(*impl, caller_w);
+        auto const w = strand_service_impl::withdraw(impl, caller_w);
         if(w == withdrawal::taken)
             return;
         if(w == withdrawal::followed)
@@ -271,32 +337,51 @@ post_or_withdraw(
             }
             catch(...)
             {
-                strand_service_impl::abandon_pending(*impl);
+                strand_service_impl::abandon_pending(impl);
             }
         }
         throw;
     }
 }
 
+void
+strand_impl_add_ref(strand_impl* impl) noexcept
+{
+    impl->refs_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void
+strand_impl_release(strand_impl* impl) noexcept
+{
+    if(impl->refs_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete impl;
+}
+
 strand_impl::~strand_impl()
 {
+    work_item first;
     strand_queue::taken_batch batch;
     if(state_)
     {
-        std::lock_guard<std::mutex> lock(state_->mutex_);
+        std::lock_guard lock(state_->mutex_);
         if(service_.load(std::memory_order_relaxed))
         {
             state_->impl_list_.remove(this);
             service_.store(nullptr, std::memory_order_relaxed);
         }
+        first = work_item{first_.exchange(nullptr, std::memory_order_acq_rel)};
         batch = pending_.take_all();
     }
     else
     {
+        first = work_item{first_.exchange(nullptr, std::memory_order_acq_rel)};
         batch = pending_.take_all();
     }
     // Nothing can run these any more: give them up.
+    first.reset();
     strand_queue::abandon_batch(batch);
+    if(on_destroy_)
+        on_destroy_->store(true, std::memory_order_release);
 }
 
 strand_service::
@@ -312,21 +397,28 @@ bool
 strand_service::
 running_in_this_thread(strand_impl& impl) noexcept
 {
-    return impl.dispatch_thread_.load(
-        std::memory_order_relaxed) == std::this_thread::get_id();
+    auto* top = tl_strand_top;
+    if(!top)
+        return false;
+    if(top->impl == &impl)
+        return true;
+    for(auto* p = top->prev; p; p = p->prev)
+        if(p->impl == &impl)
+            return true;
+    return false;
 }
 
 std::coroutine_handle<>
 strand_service::
 dispatch(
-    std::shared_ptr<strand_impl> const& impl,
+    strand_impl& impl,
     executor_ref ex,
     coro_chain&& c)
 {
-    if(running_in_this_thread(*impl))
+    if(running_in_this_thread(impl))
         return c.release_handle();
 
-    if(strand_service_impl::enqueue(*impl, std::move(c)))
+    if(strand_service_impl::enqueue(impl, std::move(c)))
         post_or_withdraw(impl, ex, c);
     return std::noop_coroutine();
 }
@@ -334,11 +426,11 @@ dispatch(
 void
 strand_service::
 post(
-    std::shared_ptr<strand_impl> const& impl,
+    strand_impl& impl,
     executor_ref ex,
     work_item&& w)
 {
-    if(strand_service_impl::enqueue(*impl, std::move(w)))
+    if(strand_service_impl::enqueue(impl, std::move(w)))
         post_or_withdraw(impl, ex, w);
 }
 
