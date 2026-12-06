@@ -35,10 +35,14 @@ void
 execution_context::
 shutdown() noexcept
 {
-    if(shutdown_.exchange(true, std::memory_order_acq_rel))
-        return;
+    service* p = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(shutdown_.exchange(true, std::memory_order_acq_rel))
+            return;
+        p = head_;
+    }
 
-    service* p = head_;
     while(p)
     {
         p->shutdown();
