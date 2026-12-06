@@ -28,6 +28,7 @@
 #include <memory>
 #include <queue>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <system_error>
