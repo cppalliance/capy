@@ -19,8 +19,8 @@
 #include <boost/capy/detail/consuming_buffers.hpp>
 #include <boost/capy/concept/read_stream.hpp>
 
-#include <algorithm>
 #include <cstddef>
+#include <system_error>
 
 namespace boost {
 namespace capy {
@@ -100,6 +100,8 @@ read(S& stream, MB buffers) ->
     while(total_read < total_size)
     {
         auto [ec, n] = co_await stream.read_some(consuming.data());
+        BOOST_CAPY_ASSERT(ec || n > 0);
+        BOOST_CAPY_ASSERT(n <= total_size - total_read);
         consuming.consume(n);
         total_read += n;
         // A contingency that still completed the transfer is a success:

@@ -120,13 +120,15 @@ read_at_least(S& stream, MB buffers, std::size_t n) ->
     std::size_t const total_size = buffer_size(buffers);
 
     if(n > total_size)
-        co_return {make_error_code(std::errc::invalid_argument), 0};
+        co_return {std::make_error_code(std::errc::invalid_argument), 0};
 
     std::size_t total_read = 0;
 
     while(total_read < n)
     {
         auto [ec, m] = co_await stream.read_some(consuming.data());
+        BOOST_CAPY_ASSERT(ec || m > 0);
+        BOOST_CAPY_ASSERT(m <= total_size - total_read);
         consuming.consume(m);
         total_read += m;
         // A contingency that still satisfied the request is a success:

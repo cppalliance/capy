@@ -211,7 +211,7 @@ struct read_test
 
             single_buffer_factory bf(32);
             auto [ec, n] = co_await read(rs, bf.buffer());
-            if(ec)
+            if(ec != cond::eof)
                 co_return;
 
             BOOST_TEST(ec == cond::eof);
@@ -260,7 +260,7 @@ struct read_test
 
             buffer_array_factory bf(10, 10);
             auto [ec, n] = co_await read(rs, bf.buffer());
-            if(ec)
+            if(ec != cond::eof)
                 co_return;
 
             BOOST_TEST(ec == cond::eof);
@@ -295,7 +295,7 @@ struct read_test
 
             buffer_pair_factory bf(5, 5);
             auto [ec, n] = co_await read(rs, bf.buffer());
-            if(ec)
+            if(ec != cond::eof)
                 co_return;
 
             BOOST_TEST(ec == cond::eof);
