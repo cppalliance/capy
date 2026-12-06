@@ -19,6 +19,7 @@
 
 #include <boost/capy.hpp>
 
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <iostream>
