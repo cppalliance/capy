@@ -100,6 +100,8 @@ The "buffered source" implementation needs to read the n bytes requested by the 
 
 I don't have a motivating example for write_at_least, but we should provide it for consistency and symmetry.
 
+Note (later decision): `write_at_least` was removed because reading and writing are asymmetric. `read_at_least` lets a single `read_some` pull buffered extra bytes beyond `n` that are already sitting in the kernel, whereas every byte passed to `write_at_least` is already owned by the caller in user memory and still has to be sent. Stopping once `n` bytes enter the kernel send buffer leaves an arbitrary unsent tail that the caller still has to track and advance past manually - putting partial-consumption bookkeeping right back on the caller. In practice, callers that want the whole payload sent use `write` (or `write_now`), and callers draining a partial send queue under backpressure call `write_some` directly without paying for a coroutine frame or `consuming_buffers`.
+
 The one subtlety here is that it's possible for the user to pass parameters that are impossible to satisfy (if the requested minimum amount of bytes exceeds buffer_size(buffers). In this case, I believe that the function should fail immediately, with {EINVAL, 0}.
 
 ---

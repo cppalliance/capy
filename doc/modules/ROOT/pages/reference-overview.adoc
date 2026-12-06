@@ -251,7 +251,7 @@ See xref:3.guide/3e.buffers-and-streams.adoc#_streams_partial_io_and_composed_al
 | cpp:any_read_stream[], cpp:any_write_stream[], cpp:any_stream[]
 
 | Functions
-| cpp:read[], cpp:read_at_least[], cpp:write[], cpp:write_at_least[]
+| cpp:read[], cpp:read_at_least[], cpp:write[]
 |===
 
 [#testing]

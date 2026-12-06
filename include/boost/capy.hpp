@@ -79,6 +79,5 @@
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/read_at_least.hpp>
 #include <boost/capy/io/write.hpp>
-#include <boost/capy/io/write_at_least.hpp>
 
 #endif

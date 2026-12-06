@@ -212,10 +212,10 @@ Two edge cases complete the contract:
 * *Empty buffers:* when `buffers_empty(buffers)` is `true`, `n == 0`. Passing a zero-size buffer is not an error in itself, though `ec` may reflect stream state.
 * *Subsequent calls:* calling `read_some` or `write_some` again after an error is permitted by the concept.
 
-=== Composed Algorithms: `read`, `write`, `read_at_least`, `write_at_least`, and `write_now`
+=== Composed Algorithms: `read`, `write`, `read_at_least`, and `write_now`
 
 Writing a manual `read_some` / `write_some` loop every time you need an exact header size or a complete message quickly gets repetitive.
-Capy provides five composed operations that drive `read_some` and `write_some` in a loop for you, tracking partially consumed buffer sequences and honoring the caller's `stop_token` automatically:
+Capy provides four composed operations that drive `read_some` and `write_some` in a loop for you, tracking partially consumed buffer sequences and honoring the caller's `stop_token` automatically:
 
 [cols="1,2"]
 |===
@@ -230,17 +230,14 @@ Capy provides five composed operations that drive `read_some` and `write_some` i
 | cpp:write[]`(stream, buffers)` (`<boost/capy/io/write.hpp>`)
 | Loops `write_some` until all `buffer_size(buffers)` bytes are written or an error occurs before completion.
 
-| cpp:write_at_least[]`(stream, buffers, n)` (`<boost/capy/io/write_at_least.hpp>`)
-| Loops `write_some` until at least `n` bytes are written (including any extra bytes sent by the final `write_some`).
-
 | cpp:write_now[]`<Stream>` (`<boost/capy/io/write_now.hpp>`)
 | Reusable writer with a one-slot coroutine frame cache that tries to finish synchronously when `write_some` is immediately ready, suspending only if the underlying stream cannot complete inline.
 |===
 
-All five follow the exact-fill contract:
+All four follow the exact-fill contract:
 
-* If `buffer_size(buffers) == 0` (or `n == 0` in `*_at_least`), they return `{ {}, 0 }` immediately without touching the stream.
-* In `read_at_least` and `write_at_least`, requesting `n > buffer_size(buffers)` fails immediately with `{std::errc::invalid_argument, 0}` without calling the stream.
+* If `buffer_size(buffers) == 0` (or `n == 0` in `read_at_least`), they return `{ {}, 0 }` immediately without touching the stream.
+* In `read_at_least`, requesting `n > buffer_size(buffers)` fails immediately with `{std::errc::invalid_argument, 0}` without calling the stream.
 * If the final `read_some` or `write_some` reaches the target count (`buffer_size(buffers)` or `n`) alongside an error or EOF, the composed algorithm discards that trailing `ec` and returns success (`!ec`), leaving the condition for the next call.
 
 A classic echo loop pairs raw `read_some` (to grab whatever chunk arrives right now) with `capy::write` (to send every byte of that chunk before reading again):
