@@ -35,12 +35,6 @@ struct work_node;
 class work_item;
 class work_queue;
 
-#if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
-#define BOOST_CAPY_CORO_ABI __attribute__((fastcall))
-#else
-#define BOOST_CAPY_CORO_ABI
-#endif
-
 /** Callback frame prefix for synthetic coroutine handles and work nodes.
 
     The two function pointers match the C++20 coroutine frame layout

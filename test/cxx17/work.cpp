@@ -14,16 +14,16 @@
 
 #include <utility>
 
-#if defined(_MSVC_LANG)
-# if _MSVC_LANG != 201703L
-#  error "test/cxx17/work.cpp must be compiled as C++17"
-# endif
-#elif __cplusplus != 201703L
+#if BOOST_CAPY_CXX_VERSION != 201703L
 # error "test/cxx17/work.cpp must be compiled as C++17"
 #endif
 
-#ifdef __cpp_impl_coroutine
+#if BOOST_CAPY_HAS_COROUTINES
 # error "C++20 coroutines must not be enabled in test/cxx17/work.cpp"
+#endif
+
+#if BOOST_CAPY_HAS_CONCEPTS
+# error "C++20 concepts must not be enabled in test/cxx17/work.cpp"
 #endif
 
 namespace boost {

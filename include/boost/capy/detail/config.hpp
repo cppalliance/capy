@@ -16,6 +16,52 @@
 # define BOOST_CAPY_ASSERT(expr) assert(expr)
 #endif
 
+#if defined(__has_include)
+# if __has_include(<version>)
+#  include <version>
+# endif
+#endif
+
+//------------------------------------------------
+//
+// C++ standard and feature detection
+//
+//------------------------------------------------
+
+// Effective C++ standard version (MSVC reports 199711L in __cplusplus
+// unless /Zc:__cplusplus is enabled)
+#if defined(_MSVC_LANG) && _MSVC_LANG > __cplusplus
+# define BOOST_CAPY_CXX_VERSION _MSVC_LANG
+#else
+# define BOOST_CAPY_CXX_VERSION __cplusplus
+#endif
+
+// C++20 coroutine support (user may predefine BOOST_CAPY_NO_COROUTINES
+// or BOOST_CAPY_HAS_COROUTINES)
+#ifndef BOOST_CAPY_HAS_COROUTINES
+# if defined(BOOST_CAPY_NO_COROUTINES)
+#  define BOOST_CAPY_HAS_COROUTINES 0
+# elif defined(__cpp_impl_coroutine) && (__cpp_impl_coroutine >= 201902L) && \
+       defined(__cpp_lib_coroutine) && (__cpp_lib_coroutine >= 201902L)
+#  define BOOST_CAPY_HAS_COROUTINES 1
+# else
+#  define BOOST_CAPY_HAS_COROUTINES 0
+# endif
+#endif
+
+// C++20 concepts support (user may predefine BOOST_CAPY_NO_CONCEPTS
+// or BOOST_CAPY_HAS_CONCEPTS)
+#ifndef BOOST_CAPY_HAS_CONCEPTS
+# if defined(BOOST_CAPY_NO_CONCEPTS)
+#  define BOOST_CAPY_HAS_CONCEPTS 0
+# elif defined(__cpp_concepts) && (__cpp_concepts >= 201907L) && \
+       defined(__cpp_lib_concepts) && (__cpp_lib_concepts >= 202002L)
+#  define BOOST_CAPY_HAS_CONCEPTS 1
+# else
+#  define BOOST_CAPY_HAS_CONCEPTS 0
+# endif
+#endif
+
 //------------------------------------------------
 //
 // Compiler bug workarounds
@@ -120,13 +166,11 @@
 # endif
 #endif
 
-// Prevent inlining of cold slow paths so fast paths stay small and tail-callable
-#if defined(_MSC_VER) && !defined(__clang__)
-# define BOOST_CAPY_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-# define BOOST_CAPY_NOINLINE __attribute__((noinline))
+// Calling convention for C++20 coroutine frame resume/destroy pointers
+#if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
+# define BOOST_CAPY_CORO_ABI __attribute__((fastcall))
 #else
-# define BOOST_CAPY_NOINLINE
+# define BOOST_CAPY_CORO_ABI
 #endif
 
 // GCC 13 loses alias tracking for __builtin_coro_done when a coroutine handle
@@ -204,6 +248,7 @@
 # define BOOST_CAPY_CORO_AWAIT_ELIDABLE
 #endif
 
+// Prevent inlining of cold slow paths so fast paths stay small and tail-callable
 #if defined(_MSC_VER) && !defined(__clang__)
 # define BOOST_CAPY_NOINLINE __declspec(noinline)
 # define BOOST_CAPY_COLD

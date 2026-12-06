@@ -9,3 +9,7 @@
 
 // Test that header file is self-contained.
 #include <boost/capy/detail/config.hpp>
+
+static_assert(BOOST_CAPY_CXX_VERSION >= 202002L);
+static_assert(BOOST_CAPY_HAS_COROUTINES == 1);
+static_assert(BOOST_CAPY_HAS_CONCEPTS == 1);
