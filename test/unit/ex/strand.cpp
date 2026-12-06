@@ -1613,8 +1613,64 @@ struct strand_test
     }
 
     void
+    testStrandDestructionRacesContextShutdown()
+    {
+        struct local_context : execution_context
+        {
+            ~local_context()
+            {
+                shutdown();
+                destroy();
+            }
+        };
+
+        struct local_executor
+        {
+            local_context* ctx_;
+            bool operator==(local_executor const& o) const noexcept
+            {
+                return ctx_ == o.ctx_;
+            }
+            local_context& context() const noexcept { return *ctx_; }
+            void on_work_started() const noexcept {}
+            void on_work_finished() const noexcept {}
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
+            {
+                c.reset();
+                return std::noop_coroutine();
+            }
+            void post(coro_chain&& c) const
+            {
+                c.reset();
+            }
+        };
+
+        for(int i = 0; i < 500; ++i)
+        {
+            auto ctx = std::make_unique<local_context>();
+            auto s = std::make_unique<strand<local_executor>>(
+                local_executor{ctx.get()});
+
+            std::atomic<bool> ready{false};
+            std::atomic<bool> go{false};
+            std::thread dropper([&] {
+                ready.store(true, std::memory_order_release);
+                while(!go.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+                s.reset();
+            });
+            while(!ready.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            go.store(true, std::memory_order_release);
+            ctx.reset();
+            dropper.join();
+        }
+    }
+
+    void
     run()
     {
+        testStrandDestructionRacesContextShutdown();
         testShutdownDestroysQueuedAcrossStrands();
         testShutdownLeavesNothingForStrandDestructor();
         testShutdownDestroysQueuedParentedChain();

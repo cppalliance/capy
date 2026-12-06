@@ -24,6 +24,17 @@ namespace detail {
 // in-flight invokers from repopulating a freed cache slot.
 inline void* const kCacheClosed = reinterpret_cast<void*>(1);
 
+struct strand_service_state
+{
+    static constexpr std::size_t num_mutexes = 193;
+
+    std::mutex mutex_;
+    std::size_t salt_ = 0;
+    std::unique_ptr<std::mutex> mutexes_[num_mutexes];
+    intrusive_list<strand_impl> impl_list_;
+    bool shutdown_ = false;
+};
+
 /** Concrete strand_service.
 
     Holds a shared mutex pool (193 entries), a linked list of live
@@ -37,14 +48,9 @@ inline void* const kCacheClosed = reinterpret_cast<void*>(1);
 class strand_service_impl : public strand_service
 {
 public:
-    static constexpr std::size_t num_mutexes = 193;
-
-    std::mutex mutex_;
-    std::size_t salt_ = 0;
-    std::shared_ptr<std::mutex> mutexes_[num_mutexes];
-    intrusive_list<strand_impl> impl_list_;
+    std::shared_ptr<strand_service_state> state_ =
+        std::make_shared<strand_service_state>();
     std::atomic<void*> invoker_frame_cache_{nullptr};
-    bool shutdown_ = false;
 
     explicit
     strand_service_impl(execution_context&)
@@ -56,8 +62,8 @@ public:
     {
         auto new_impl = std::make_shared<strand_impl>();
 
-        std::lock_guard<std::mutex> lock(mutex_);
-        if(shutdown_)
+        std::lock_guard<std::mutex> lock(state_->mutex_);
+        if(state_->shutdown_)
         {
             // Born closed, like the strands shutdown() closed: it
             // borrows nothing from this service.
@@ -65,16 +71,17 @@ public:
             return new_impl;
         }
 
-        std::size_t s = salt_++;
+        std::size_t s = state_->salt_++;
         std::size_t idx = reinterpret_cast<std::size_t>(new_impl.get());
         idx += idx >> 3;
         idx ^= s + 0x9e3779b9 + (idx << 6) + (idx >> 2);
-        idx %= num_mutexes;
-        if(!mutexes_[idx])
-            mutexes_[idx] = std::make_shared<std::mutex>();
-        new_impl->mutex_ = mutexes_[idx].get();
+        idx %= strand_service_state::num_mutexes;
+        if(!state_->mutexes_[idx])
+            state_->mutexes_[idx] = std::make_unique<std::mutex>();
+        new_impl->mutex_ = state_->mutexes_[idx].get();
+        new_impl->state_ = state_;
 
-        impl_list_.push_back(new_impl.get());
+        state_->impl_list_.push_back(new_impl.get());
         new_impl->service_.store(this, std::memory_order_release);
 
         return new_impl;
@@ -195,14 +202,14 @@ protected:
     {
         strand_queue::taken_batch doomed;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            shutdown_ = true;
-            while(auto* p = impl_list_.pop_front())
+            std::lock_guard<std::mutex> lock(state_->mutex_);
+            state_->shutdown_ = true;
+            while(auto* p = state_->impl_list_.pop_front())
             {
                 std::lock_guard<std::mutex> impl_lock(*p->mutex_);
                 p->locked_ = true;
-                p->service_.store(nullptr, std::memory_order_release);
                 doomed.splice(p->pending_.take_all());
+                p->service_.store(nullptr, std::memory_order_release);
             }
         }
         // Outside the mutexes: a destroyed frame may drop the last
@@ -373,13 +380,22 @@ post_or_withdraw(
 
 strand_impl::~strand_impl()
 {
-    if(auto* svc = service_.load(std::memory_order_acquire))
+    strand_queue::taken_batch batch;
+    if(state_)
     {
-        std::lock_guard<std::mutex> lock(svc->mutex_);
-        svc->impl_list_.remove(this);
+        std::lock_guard<std::mutex> lock(state_->mutex_);
+        if(service_.load(std::memory_order_relaxed))
+        {
+            state_->impl_list_.remove(this);
+            service_.store(nullptr, std::memory_order_relaxed);
+        }
+        batch = pending_.take_all();
+    }
+    else
+    {
+        batch = pending_.take_all();
     }
     // Nothing can run these any more: give them up.
-    auto batch = pending_.take_all();
     strand_queue::abandon_batch(batch);
 }
 
