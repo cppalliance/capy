@@ -1,0 +1,24 @@
+#
+# Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+#
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+#
+# Official repository: https://github.com/cppalliance/capy
+#
+
+import testing ;
+
+project
+    : requirements
+      <cxxstd>17
+      <include>../../include
+      <source>../../extra/test_suite/test_main.cpp
+      <source>../../extra/test_suite/test_suite.cpp
+      <include>../../extra/test_suite
+      <warnings>extra
+      <warnings-as-errors>on
+      <target-os>darwin,<undefined-sanitizer>norecover:<link>static
+    ;
+
+run work.cpp : target-name cxx17_work ;
