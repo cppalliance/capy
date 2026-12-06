@@ -648,17 +648,27 @@ struct abandon_test
         BOOST_TEST(inner_thread != caller_thread);
     }
 
-    // A segment is unwound once however many times it is abandoned.
+    // A segment is posted for unwind once; discarding the posted
+    // unwind chain destroys the root frame in place without re-posting.
     void testSecondAbandonDoesNothing()
     {
         int posts = 0;
+        int down = 0;
+        auto probe = [](destroy_count_t) -> task<void> { co_return; };
+        auto t = probe(destroy_count_t(down));
         counting_executor ex{&posts};
         chain_state owner;
-        owner.bind(std::noop_coroutine(), ex);
-        owner.abandon();
-        owner.abandon();
+        owner.bind(t.handle(), ex);
+        owner.arm_root();
+        t.release();
+        coro_chain::from_address(&owner).reset();
         BOOST_TEST(owner.abandoned());
         BOOST_TEST_EQ(posts, 1);
+        BOOST_TEST_EQ(down, 0);
+        // Discarding the posted unwind chain destroys root_ in place without re-posting.
+        coro_chain::from_address(&owner).reset();
+        BOOST_TEST_EQ(posts, 1);
+        BOOST_TEST_EQ(down, 1);
     }
 
     // A standalone root chain_state with no executor is destroyed directly.

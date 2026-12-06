@@ -320,12 +320,135 @@ struct coro_chain_test
         BOOST_TEST(ctx.is_shutdown());
     }
 
+    void testResumeRestoresTlsWhenSavedEqualsAlloc()
+    {
+        auto* alloc_a = std::pmr::new_delete_resource();
+        auto* alloc_b = std::pmr::null_memory_resource();
+
+        struct spoiler
+        {
+            struct promise_type
+            {
+                std::pmr::memory_resource* target;
+                spoiler get_return_object() noexcept
+                {
+                    return {std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept { return {}; }
+                std::suspend_always final_suspend() noexcept { return {}; }
+                void return_void() noexcept {}
+                void unhandled_exception() noexcept {}
+            };
+            std::coroutine_handle<promise_type> h;
+            ~spoiler() { if(h) h.destroy(); }
+        };
+
+        auto make_spoiler = [](std::pmr::memory_resource* target) -> spoiler
+        {
+            set_current_frame_allocator(target);
+            co_return;
+        };
+
+        auto s = make_spoiler(alloc_b);
+        chain_state st;
+        st.bind_root(s.h, alloc_a);
+        st.arm_root();
+
+        set_current_frame_allocator(alloc_a);
+        auto c = coro_chain::from_address(&st);
+        c.resume();
+        BOOST_TEST(get_current_frame_allocator() == alloc_a);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void testQueueMoveAssignPreservesReentrantPosts()
+    {
+        struct reentrant_ctx : execution_context
+        {
+            chain_queue cq;
+            work_queue wq;
+            bool use_wq = false;
+            reentrant_ctx() : execution_context(this) {}
+            ~reentrant_ctx()
+            {
+                shutdown();
+                cq.clear();
+                wq.clear();
+                destroy();
+            }
+        };
+
+        struct reentrant_ex
+        {
+            reentrant_ctx* ctx;
+            execution_context& context() const noexcept { return *ctx; }
+            void on_work_started() const noexcept {}
+            void on_work_finished() const noexcept {}
+            bool operator==(reentrant_ex const& o) const noexcept { return ctx == o.ctx; }
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
+            {
+                post(std::move(c));
+                return std::noop_coroutine();
+            }
+            void post(coro_chain&& c) const
+            {
+                if(ctx->use_wq)
+                    ctx->wq.push(std::move(c));
+                else
+                    ctx->cq.push(std::move(c));
+            }
+        };
+
+        // chain_queue::operator=
+        {
+            reentrant_ctx ctx;
+            reentrant_ex ex{&ctx};
+            int r = 0, d = 0;
+            auto sc = make_step(r, d);
+            chain_state st;
+            st.bind(sc.h, ex);
+            st.arm_root();
+            ctx.cq.push(coro_chain::from_address(&st));
+
+            chain_queue empty_q;
+            ctx.cq = std::move(empty_q);
+            // Abandoning st posted the unwind chain back into ctx.cq;
+            // operator= must not overwrite it with empty_q.
+            BOOST_TEST(!ctx.cq.empty());
+            BOOST_TEST_EQ(d, 0);
+            ctx.cq.clear();
+            BOOST_TEST_EQ(d, 1);
+        }
+
+        // work_queue::operator=
+        {
+            reentrant_ctx ctx;
+            ctx.use_wq = true;
+            reentrant_ex ex{&ctx};
+            int r = 0, d = 0;
+            auto sc = make_step(r, d);
+            chain_state st;
+            st.bind(sc.h, ex);
+            st.arm_root();
+            ctx.wq.push(coro_chain::from_address(&st));
+
+            work_queue empty_q;
+            ctx.wq = std::move(empty_q);
+            BOOST_TEST(!ctx.wq.empty());
+            BOOST_TEST_EQ(d, 0);
+            ctx.wq.clear();
+            BOOST_TEST_EQ(d, 1);
+        }
+    }
+
     void run()
     {
         testEmptyAndMove();
         testResumeAndFrameAllocator();
+        testResumeRestoresTlsWhenSavedEqualsAlloc();
         testReleaseHandleAndAddress();
         testQueueFifoSpliceAndRaiiClear();
+        testQueueMoveAssignPreservesReentrantPosts();
         testWorkQueueMixedFifoAndRaii();
         testExecutionContextIsShutdown();
     }

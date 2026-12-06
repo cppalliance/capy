@@ -176,9 +176,10 @@ set_current_frame_allocator(
 inline void
 safe_resume(std::coroutine_handle<> h) noexcept
 {
-    auto* saved = get_current_frame_allocator();
+    auto*& slot = detail::current_frame_allocator_ref();
+    auto* const saved = slot;
     h.resume();
-    set_current_frame_allocator(saved);
+    slot = saved;
 }
 // end::safe_resume[]
 
