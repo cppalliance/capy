@@ -156,6 +156,7 @@ jobs:
           echo "C:/msys64/clang64/bin" >> "$GITHUB_PATH"
 
       - name: Clone Boost
+        if: ${{ !matrix.standalone-cmake && !matrix.coverage && !matrix.time-trace && !matrix.clang-tidy }}
         uses: alandefreitas/cpp-actions/boost-clone@v1.9.0
         id: boost-clone
         with:
@@ -172,6 +173,7 @@ jobs:
 
       - name: Patch Boost
         id: patch
+        if: ${{ !matrix.standalone-cmake && !matrix.coverage && !matrix.time-trace && !matrix.clang-tidy }}
         shell: bash
         run: |
           set -xe
@@ -213,7 +215,7 @@ jobs:
 
       - name: Boost B2 Workflow
         uses: alandefreitas/cpp-actions/b2-workflow@v1.9.0
-        if: ${{ !matrix.coverage && !matrix.time-trace && !matrix.superproject-cmake && !matrix.clang-tidy }}
+        if: ${{ !matrix.standalone-cmake && !matrix.coverage && !matrix.time-trace && !matrix.superproject-cmake && !matrix.clang-tidy }}
         env:
           ASAN_OPTIONS: ${{ ((matrix.compiler == 'apple-clang' || matrix.compiler == 'clang' || matrix.compiler == 'mingw') && 'detect_invalid_pointer_pairs=0:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1') || 'detect_invalid_pointer_pairs=2:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1' }}
           # Relative to the b2 working directory (boost-root); absolute
@@ -224,7 +226,7 @@ jobs:
           modules: capy
           toolset: ${{ matrix.b2-toolset }}
           user-config: ${{ steps.msvc.outputs.user-config }}
-          build-variant: ${{ (matrix.compiler == 'msvc' && 'debug,release') || matrix.build-type }}
+          build-variant: ${{ matrix.build-type }}
           cxx: ${{ matrix.cxx || steps.setup-cpp.outputs.cxx || '' }}
           cxxstd: ${{ matrix.cxxstd }}
           address-model: ${{ (matrix.x86 && '32') || '64' }}
@@ -309,7 +311,7 @@ jobs:
 
       - name: Root Project CMake Workflow
         uses: alandefreitas/cpp-actions/cmake-workflow@v1.9.0
-        if: ${{ matrix.build-cmake || matrix.coverage }}
+        if: ${{ matrix.standalone-cmake || matrix.build-cmake || matrix.coverage }}
         with:
           source-dir: capy-root
           build-dir: __build__
