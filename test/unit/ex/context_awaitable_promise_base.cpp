@@ -350,7 +350,8 @@ struct context_awaitable_promise_base_test
         int got = 0;
         auto c = [](int* out) -> root_coro
         {
-            auto res = co_await rvalue_awaitable{std::make_unique<int>(42)};
+            rvalue_awaitable aw{std::make_unique<int>(42)};
+            auto res = co_await std::move(aw);
             if(res && *res)
                 *out = **res;
         }(&got);
