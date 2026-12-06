@@ -60,6 +60,9 @@ frame_units(std::size_t bytes) noexcept
         (bytes % sizeof(frame_unit) != 0);
 }
 
+/// Tag selecting the rebound `unit_alloc` constructor of `frame_memory_resource`.
+struct unit_alloc_tag {};
+
 /** Wrapper that adapts a standard Allocator to memory_resource.
 
     This wrapper is used to store value-type allocators in the
@@ -107,7 +110,7 @@ public:
 
     /** Construct from a rebound unit allocator. */
     explicit
-    frame_memory_resource(unit_alloc&& ua) noexcept
+    frame_memory_resource(unit_alloc_tag, unit_alloc&& ua) noexcept
         : alloc_(std::move(ua))
     {
     }

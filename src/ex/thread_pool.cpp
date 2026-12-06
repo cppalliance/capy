@@ -87,12 +87,15 @@ using pool_slot_mutex = std::mutex;
 
 class thread_pool::impl
 {
+    BOOST_CAPY_MSVC_WARNING_PUSH
+    BOOST_CAPY_MSVC_WARNING_DISABLE(4324)
     struct alignas(64) worker_slot
     {
         pool_slot_mutex mutex;
         work_queue queue;
         std::atomic<bool> has_work{false};
     };
+    BOOST_CAPY_MSVC_WARNING_POP
 
     struct worker_context
     {

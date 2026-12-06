@@ -89,7 +89,7 @@ struct run_async_op : frame_cb
         : frame_cb{&do_resume, &do_destroy}
         , wg_(std::move(ex))
         , handlers_(std::move(h))
-        , resource_(std::move(ua))
+        , resource_(unit_alloc_tag{}, std::move(ua))
     {
     }
 

@@ -127,8 +127,7 @@ public:
 
         @param other The strand to copy.
     */
-    strand(strand const& other) noexcept(
-        std::is_nothrow_copy_constructible_v<Ex>)
+    strand(strand const& other) noexcept
         : impl_(other.impl_)
         , ex_(other.ex_)
     {
@@ -143,8 +142,7 @@ public:
         @note A moved-from strand is only safe to destroy
             or reassign.
     */
-    strand(strand&& other) noexcept(
-        std::is_nothrow_move_constructible_v<Ex>)
+    strand(strand&& other) noexcept
         : impl_(std::exchange(other.impl_, nullptr))
         , ex_(std::move(other.ex_))
     {
@@ -192,8 +190,7 @@ public:
         @note A moved-from strand is only safe to destroy
             or reassign.
     */
-    strand& operator=(strand&& other) noexcept(
-        std::is_nothrow_move_assignable_v<Ex>)
+    strand& operator=(strand&& other) noexcept
     {
         if(this != &other)
         {
