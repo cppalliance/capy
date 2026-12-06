@@ -11,8 +11,8 @@
 
 #include <boost/capy/coro_chain.hpp>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
-#include <queue>
 #include <system_error>
 #include <utility>
 
@@ -32,14 +32,16 @@ struct blocking_context::impl
 {
     std::mutex mtx;
     std::condition_variable cv;
-    std::queue<coro_chain> queue;
+    chain_queue queue;
     std::exception_ptr ep;
+    std::size_t outstanding_work = 0;
     bool done = false;
     bool abandoned = false;
 };
 
 blocking_context::blocking_context()
-    : impl_(new impl)
+    : execution_context(this)
+    , impl_(new impl)
 {
 }
 
@@ -49,15 +51,14 @@ blocking_context::~blocking_context()
     {
         for(;;)
         {
-            coro_chain c;
+            chain_queue batch;
             {
                 std::lock_guard<std::mutex> lock(impl_->mtx);
                 if(impl_->queue.empty())
                     return;
-                c = std::move(impl_->queue.front());
-                impl_->queue.pop();
+                batch = std::move(impl_->queue);
             }
-            c.reset();
+            batch.clear();
         }
     };
     shutdown();
@@ -71,6 +72,21 @@ blocking_executor
 blocking_context::get_executor() noexcept
 {
     return blocking_executor{this};
+}
+
+void
+blocking_context::on_work_started() noexcept
+{
+    std::lock_guard<std::mutex> lock(impl_->mtx);
+    ++impl_->outstanding_work;
+}
+
+void
+blocking_context::on_work_finished() noexcept
+{
+    std::lock_guard<std::mutex> lock(impl_->mtx);
+    if(--impl_->outstanding_work == 0 && impl_->done)
+        impl_->cv.notify_one();
 }
 
 void
@@ -124,14 +140,16 @@ blocking_context::run()
         {
             std::unique_lock<std::mutex> lock(impl_->mtx);
             impl_->cv.wait(lock, [&] {
-                return impl_->done || !impl_->queue.empty();
+                return (impl_->done && impl_->outstanding_work == 0) ||
+                    !impl_->queue.empty();
             });
-            if(impl_->done && impl_->queue.empty())
+            if(impl_->done && impl_->queue.empty() &&
+                impl_->outstanding_work == 0)
                 break;
-            c = std::move(impl_->queue.front());
-            impl_->queue.pop();
+            c = impl_->queue.pop();
         }
-        c.resume();
+        if(c)
+            c.resume();
     }
     if(impl_->ep)
         std::rethrow_exception(impl_->ep);
@@ -143,12 +161,12 @@ void
 blocking_context::enqueue(
     coro_chain&& c)
 {
+    if(!c)
+        return;
     std::lock_guard<std::mutex> lock(impl_->mtx);
     impl_->queue.push(std::move(c));
     impl_->cv.notify_one();
 }
-
-//----------------------------------------------------------
 
 bool
 blocking_executor::operator==(
@@ -166,17 +184,21 @@ blocking_executor::context() const noexcept
 void
 blocking_executor::on_work_started() const noexcept
 {
+    ctx_->on_work_started();
 }
 
 void
 blocking_executor::on_work_finished() const noexcept
 {
+    ctx_->on_work_finished();
 }
 
 std::coroutine_handle<>
 blocking_executor::dispatch(
     coro_chain&& c) const
 {
+    if(!c)
+        return std::noop_coroutine();
     if(running_ == ctx_)
         return c.release_handle();
     ctx_->enqueue(std::move(c));
