@@ -437,6 +437,23 @@ public:
     testHugeAllocationThrowsBadAlloc()
     {
         auto* mr = get_recycling_memory_resource();
+        // Large allocation above max_class_size bypasses the pool cleanly.
+        void* large = mr->allocate(4096, 8);
+        BOOST_TEST_NE(large, nullptr);
+        mr->deallocate(large, 4096, 8);
+
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+# if defined(__has_feature)
+#  if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+#   define BOOST_CAPY_TEST_HUGE_NEW_OK 1
+#  endif
+# else
+#  define BOOST_CAPY_TEST_HUGE_NEW_OK 1
+# endif
+#endif
+
+#ifdef BOOST_CAPY_TEST_HUGE_NEW_OK
+# undef BOOST_CAPY_TEST_HUGE_NEW_OK
         constexpr auto max_sz = (std::numeric_limits<std::size_t>::max)();
         constexpr auto half_plus_one =
             (std::size_t(1) << (std::numeric_limits<std::size_t>::digits - 1)) + 1;
@@ -447,6 +464,7 @@ public:
         BOOST_TEST_THROWS(
             std::ignore = mr->allocate(half_plus_one, 8),
             std::bad_alloc);
+#endif
     }
 
     void

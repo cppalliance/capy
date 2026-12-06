@@ -24,6 +24,23 @@ namespace capy {
 
 namespace {
 
+struct use_service_key_base : execution_context::service
+{
+    void shutdown() override {}
+};
+
+struct use_service_key_derived_a : use_service_key_base
+{
+    using key_type = use_service_key_base;
+    explicit use_service_key_derived_a(execution_context&) {}
+};
+
+struct use_service_key_derived_b : use_service_key_base
+{
+    using key_type = use_service_key_base;
+    explicit use_service_key_derived_b(execution_context&) {}
+};
+
 // Simple service for basic tests
 struct simple_service : execution_context::service
 {
@@ -595,27 +612,12 @@ struct execution_context_test
     void
     testUseServiceKeyTypeConflict()
     {
-        struct base_key_svc : execution_context::service
-        {
-            void shutdown() override {}
-        };
-        struct derived_a : base_key_svc
-        {
-            using key_type = base_key_svc;
-            explicit derived_a(execution_context&) {}
-        };
-        struct derived_b : base_key_svc
-        {
-            using key_type = base_key_svc;
-            explicit derived_b(execution_context&) {}
-        };
-
         test_io_context ctx;
-        auto& a = ctx.make_service<derived_a>();
+        auto& a = ctx.make_service<use_service_key_derived_a>();
         BOOST_TEST_THROWS(
-            ctx.use_service<derived_b>(),
+            ctx.use_service<use_service_key_derived_b>(),
             std::invalid_argument);
-        BOOST_TEST(ctx.find_service<base_key_svc>() == &a);
+        BOOST_TEST(ctx.find_service<use_service_key_base>() == &a);
     }
 
     void
