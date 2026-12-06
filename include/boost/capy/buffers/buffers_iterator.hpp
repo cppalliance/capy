@@ -29,7 +29,9 @@ namespace detail {
 template<class T>
 concept common_buffer_sequence =
     ConstBufferSequence<T> &&
-    (ConstBuffer<T> || std::ranges::common_range<T const>);
+    (ConstBuffer<T> || (
+        std::ranges::bidirectional_range<T const> &&
+        std::ranges::common_range<T const>));
 
 } // detail
 
