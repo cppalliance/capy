@@ -28,6 +28,10 @@ if(BOOST_CAPY_BUILD_P2300_EXAMPLES)
     add_subdirectory(any-sender-size)
 endif()
 
+if(BOOST_CAPY_BUILD_BDE_EXAMPLES)
+    add_subdirectory(bde)
+endif()
+
 if(BOOST_CAPY_BUILD_CUDA_EXAMPLES)
     add_subdirectory(cuda/batched-write)
     add_subdirectory(cuda/datamovement)
