@@ -1668,8 +1668,46 @@ struct strand_test
     }
 
     void
+    testDispatchThreadRace()
+    {
+        thread_pool pool(4);
+        strand<thread_pool::executor_type> s(pool.get_executor());
+        std::atomic<int> failures{0};
+        std::atomic<int> completed{0};
+        constexpr int count = 5000;
+
+        auto work = [](
+            strand<thread_pool::executor_type> st,
+            std::atomic<int>& fails,
+            std::atomic<int>& done) -> task<void>
+        {
+            for(int j = 0; j < 32; ++j)
+            {
+                if(!st.running_in_this_thread())
+                {
+                    fails.fetch_add(1, std::memory_order_relaxed);
+                    break;
+                }
+            }
+            done.fetch_add(1, std::memory_order_release);
+            co_return;
+        };
+
+        for(int i = 0; i < count; ++i)
+        {
+            run_async(s)(work(s, failures, completed));
+            if((i & 7) == 0)
+                std::this_thread::yield();
+        }
+        pool.join();
+        BOOST_TEST_EQ(completed.load(), count);
+        BOOST_TEST_EQ(failures.load(), 0);
+    }
+
+    void
     run()
     {
+        testDispatchThreadRace();
         testStrandDestructionRacesContextShutdown();
         testShutdownDestroysQueuedAcrossStrands();
         testShutdownLeavesNothingForStrandDestructor();
