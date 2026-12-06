@@ -171,6 +171,8 @@ public:
         std::lock_guard<std::mutex> lock(*impl.mutex_);
         if(impl.pending_.empty())
         {
+            impl.dispatch_thread_.store(
+                std::thread::id{}, std::memory_order_relaxed);
             impl.locked_ = false;
             return true;
         }
@@ -180,13 +182,8 @@ public:
     static void
     set_dispatch_thread(strand_impl& impl) noexcept
     {
-        impl.dispatch_thread_.store(std::this_thread::get_id());
-    }
-
-    static void
-    clear_dispatch_thread(strand_impl& impl) noexcept
-    {
-        impl.dispatch_thread_.store(std::thread::id{});
+        impl.dispatch_thread_.store(
+            std::this_thread::get_id(), std::memory_order_relaxed);
     }
 
     // Defined below; needs strand_invoker complete.
@@ -313,10 +310,7 @@ make_invoker(strand_service_impl*, std::shared_ptr<strand_impl> impl)
         strand_service_impl::set_dispatch_thread(*p);
         strand_service_impl::dispatch_pending(*p);
         if(strand_service_impl::try_unlock(*p))
-        {
-            strand_service_impl::clear_dispatch_thread(*p);
             co_return;
-        }
     }
 }
 
@@ -412,7 +406,8 @@ bool
 strand_service::
 running_in_this_thread(strand_impl& impl) noexcept
 {
-    return impl.dispatch_thread_.load() == std::this_thread::get_id();
+    return impl.dispatch_thread_.load(
+        std::memory_order_relaxed) == std::this_thread::get_id();
 }
 
 std::coroutine_handle<>
