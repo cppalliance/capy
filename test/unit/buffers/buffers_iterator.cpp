@@ -245,6 +245,34 @@ struct buffers_iterator_test
     }
 
     void
+    testConstForwardOnlyRejected()
+    {
+        struct fwd_iter
+        {
+            using iterator_category = std::forward_iterator_tag;
+            using value_type = const_buffer;
+            using difference_type = std::ptrdiff_t;
+            const_buffer const* p = nullptr;
+            const_buffer operator*() const noexcept { return *p; }
+            fwd_iter& operator++() noexcept { ++p; return *this; }
+            fwd_iter operator++(int) noexcept { auto t = *this; ++p; return t; }
+            bool operator==(fwd_iter const& o) const noexcept { return p == o.p; }
+        };
+
+        struct mixed_seq
+        {
+            const_buffer bufs[2];
+            const_buffer* begin() noexcept { return bufs; }
+            const_buffer* end() noexcept { return bufs + 2; }
+            fwd_iter begin() const noexcept { return {bufs}; }
+            fwd_iter end() const noexcept { return {bufs + 2}; }
+        };
+
+        static_assert(ConstBufferSequence<mixed_seq>);
+        static_assert(!detail::common_buffer_sequence<mixed_seq>);
+    }
+
+    void
     run()
     {
         testForward();
@@ -258,6 +286,7 @@ struct buffers_iterator_test
         testSingleMutable();
         testValueInitialized();
         testByteType();
+        testConstForwardOnlyRejected();
     }
 };
 
