@@ -11,6 +11,7 @@
 #define BOOST_CAPY_WRITE_AT_LEAST_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/cond.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/task.hpp>
 #include <boost/capy/buffers.hpp>
@@ -115,13 +116,15 @@ write_at_least(S& stream, CB buffers, std::size_t n) -> task<results<std::size_t
     std::size_t const total_size = buffer_size(buffers);
 
     if(n > total_size)
-        co_return {make_error_code(std::errc::invalid_argument), 0};
+        co_return {std::make_error_code(std::errc::invalid_argument), 0};
 
     std::size_t total_written = 0;
 
     while(total_written < n)
     {
         auto [ec, m] = co_await stream.write_some(consuming.data());
+        BOOST_CAPY_ASSERT(ec || m > 0);
+        BOOST_CAPY_ASSERT(m <= total_size - total_written);
         consuming.consume(m);
         total_written += m;
         // A contingency that still satisfied the request is a success:

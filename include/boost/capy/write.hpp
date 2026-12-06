@@ -12,6 +12,7 @@
 #define BOOST_CAPY_WRITE_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/cond.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/task.hpp>
 #include <boost/capy/buffers.hpp>
@@ -101,6 +102,8 @@ auto write(S& stream, CB buffers) -> task<results<std::size_t>>
     while(total_written < total_size)
     {
         auto [ec, n] = co_await stream.write_some(consuming.data());
+        BOOST_CAPY_ASSERT(ec || n > 0);
+        BOOST_CAPY_ASSERT(n <= total_size - total_written);
         consuming.consume(n);
         total_written += n;
         // A contingency that still completed the transfer is a success:
