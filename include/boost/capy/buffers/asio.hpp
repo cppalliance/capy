@@ -57,11 +57,11 @@ constexpr bool is_native_asio_v<BS,
 */
 template<
     class BufferSequence,
-    bool IsMutable>
+    bool IsMutable,
+    bool NativeAsio>
 class buffer_sequence_adaptor
 {
-    static constexpr bool native_asio =
-        is_native_asio_v<BufferSequence>;
+    static constexpr bool native_asio = NativeAsio;
 
     static auto get_begin(BufferSequence const& bs) noexcept
     {
@@ -305,7 +305,7 @@ to_asio(BS&& bs)
         MutableBufferSequence<Seq>;
 
     return detail::buffer_sequence_adaptor<
-        Seq, is_mutable>(
+        Seq, is_mutable, false>(
             std::forward<BS>(bs));
 }
 
@@ -331,9 +331,9 @@ to_asio(BS&& bs)
     @return An adapted buffer sequence usable with capy.
 */
 template<class BS>
-    requires std::is_convertible_v<
-        std::remove_cvref_t<BS>, asio::const_buffer> ||
-        std::ranges::bidirectional_range<std::remove_cvref_t<BS>>
+    requires detail::is_native_asio_v<std::remove_cvref_t<BS>> &&
+        std::copy_constructible<std::remove_cvref_t<BS>> &&
+        std::constructible_from<std::remove_cvref_t<BS>, BS>
 auto
 from_asio(BS&& bs)
 {
@@ -351,7 +351,7 @@ from_asio(BS&& bs)
     }();
 
     return detail::buffer_sequence_adaptor<
-        Seq, is_mutable>(
+        Seq, is_mutable, true>(
             std::forward<BS>(bs));
 }
 
