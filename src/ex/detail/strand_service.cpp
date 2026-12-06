@@ -9,9 +9,7 @@
 
 #include "src/ex/detail/strand_impl.hpp"
 #include <boost/capy/ex/detail/strand_service.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/config.hpp>
-#include <coroutine>
 #include <memory>
 #include <mutex>
 #include <tuple>
@@ -406,21 +404,6 @@ running_in_this_thread(strand_impl& impl) noexcept
         if(p->impl == &impl)
             return true;
     return false;
-}
-
-std::coroutine_handle<>
-strand_service::
-dispatch(
-    strand_impl& impl,
-    executor_ref ex,
-    coro_chain&& c)
-{
-    if(running_in_this_thread(impl))
-        return c.release_handle();
-
-    if(strand_service_impl::enqueue(impl, std::move(c)))
-        post_or_withdraw(impl, ex, c);
-    return std::noop_coroutine();
 }
 
 void

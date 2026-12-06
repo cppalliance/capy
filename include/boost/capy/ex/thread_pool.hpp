@@ -12,9 +12,12 @@
 #define BOOST_CAPY_EX_THREAD_POOL_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
-#include <coroutine>
 #include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/work.hpp>
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/ex/coro_chain.hpp>
+# include <coroutine>
+#endif
 #include <cstddef>
 #include <string_view>
 
@@ -213,6 +216,10 @@ class thread_pool::executor_type
     {
     }
 
+    BOOST_CAPY_DECL
+    bool
+    running_in_this_thread() const noexcept;
+
 public:
     /** Construct a default null executor.
 
@@ -258,6 +265,7 @@ public:
     void
     on_work_finished() const noexcept;
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch a coroutine chain for execution.
 
         If the calling thread is a worker of this pool, consumes `c`
@@ -279,9 +287,15 @@ public:
             Threads that did start keep running, and a later call
             starts only the missing ones.
     */
-    BOOST_CAPY_DECL
     std::coroutine_handle<>
-    dispatch(coro_chain&& c) const;
+    dispatch(coro_chain&& c) const
+    {
+        if(running_in_this_thread())
+            return c.release_handle();
+        post(std::move(c));
+        return std::noop_coroutine();
+    }
+#endif
 
     /** Post a work item to the thread pool.
 

@@ -9,7 +9,6 @@
 //
 
 #include <boost/capy/ex/thread_pool.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/thread_local_ptr.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/thread_name.hpp>
@@ -465,14 +464,11 @@ post(work_item&& w) const
     pool_->impl_->post(std::move(w));
 }
 
-std::coroutine_handle<>
+bool
 thread_pool::executor_type::
-dispatch(coro_chain&& c) const
+running_in_this_thread() const noexcept
 {
-    if(pool_->impl_->running_in_this_thread())
-        return c.release_handle();
-    pool_->impl_->post(std::move(c));
-    return std::noop_coroutine();
+    return pool_->impl_->running_in_this_thread();
 }
 
 } // capy

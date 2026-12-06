@@ -18,7 +18,17 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <thread>
+
+static_assert(
+    sizeof(boost::capy::detail::executor_vtable) == 7 * sizeof(void*));
+static_assert(
+    offsetof(boost::capy::detail::executor_vtable, equals) == 5 * sizeof(void*));
+static_assert(
+    offsetof(boost::capy::detail::executor_vtable, type_id) == 6 * sizeof(void*));
+static_assert(
+    sizeof(boost::capy::executor_ref) == 2 * sizeof(void*));
 
 namespace boost {
 namespace capy {

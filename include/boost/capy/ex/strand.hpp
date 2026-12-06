@@ -12,9 +12,11 @@
 #define BOOST_CAPY_EX_STRAND_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
-#include <coroutine>
 #include <boost/capy/ex/detail/strand_service.hpp>
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/ex/coro_chain.hpp>
+# include <coroutine>
+#endif
 
 #include <type_traits>
 #include <utility>
@@ -303,6 +305,7 @@ public:
         detail::strand_service::post(*impl_, executor_ref(ex_), std::move(w));
     }
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch a continuation through the strand.
 
         Returns a handle for symmetric transfer. If the calling
@@ -333,6 +336,7 @@ public:
     {
         return detail::strand_service::dispatch(*impl_, executor_ref(ex_), std::move(c));
     }
+#endif
 };
 
 /** Deduce the executor type from the constructor argument.

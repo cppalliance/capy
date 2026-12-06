@@ -23,6 +23,15 @@ namespace boost {
 namespace capy {
 namespace detail {
 
+template<class T, class = void>
+struct has_allocator_value_type : std::false_type {};
+
+template<class T>
+struct has_allocator_value_type<
+    T,
+    std::void_t<typename T::value_type>>
+    : std::true_type {};
+
 /** The alignment capy requests for every coroutine frame.
 
     The compiler assumes a frame's `operator new` returns memory
@@ -86,7 +95,7 @@ class frame_memory_resource : public std::pmr::memory_resource
     using unit_traits = std::allocator_traits<unit_alloc>;
 
     static_assert(
-        requires { typename traits::value_type; },
+        has_allocator_value_type<traits>::value,
         "Alloc must satisfy allocator requirements");
 
     static_assert(

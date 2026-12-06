@@ -7,7 +7,7 @@
 # Official repository: https://github.com/cppalliance/capy
 #
 
-add_executable(boost_capy_tests_cxx17 work.cpp)
+add_executable(boost_capy_tests_cxx17 work.cpp executor.cpp)
 target_link_libraries(
     boost_capy_tests_cxx17 PRIVATE
     Boost::capy_test_suite_main)

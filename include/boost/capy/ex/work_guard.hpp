@@ -13,7 +13,9 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/ex/execution_context.hpp>
-#include <boost/capy/concept/executor.hpp>
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
+# include <boost/capy/concept/executor.hpp>
+#endif
 
 #include <utility>
 
@@ -54,7 +56,11 @@ namespace capy {
 
     @see @ref make_work_guard, @ref Executor
 */
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 template<Executor Ex>
+#else
+template<class Ex>
+#endif
 class work_guard
 {
     Ex ex_;
@@ -219,7 +225,11 @@ public:
 
     @see @ref work_guard
 */
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
 template<Executor Ex>
+#else
+template<class Ex>
+#endif
 work_guard<Ex>
 make_work_guard(Ex ex)
 {

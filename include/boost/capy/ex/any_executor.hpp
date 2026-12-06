@@ -12,11 +12,18 @@
 #define BOOST_CAPY_ANY_EXECUTOR_HPP
 
 #include <boost/capy/detail/config.hpp>
-#include <boost/capy/concept/executor.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
+#include <boost/capy/ex/work.hpp>
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
+# include <boost/capy/concept/executor.hpp>
+#endif
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/ex/coro_chain.hpp>
+# include <coroutine>
+#endif
 #include <boost/capy/detail/type_id.hpp>
-#include <concepts>
-#include <coroutine>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <concepts>
+#endif
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -93,7 +100,11 @@ class any_executor
         virtual execution_context& context() const noexcept = 0;
         virtual void on_work_started() const noexcept = 0;
         virtual void on_work_finished() const noexcept = 0;
+#if BOOST_CAPY_HAS_COROUTINES
         virtual std::coroutine_handle<> dispatch(coro_chain&&) const = 0;
+#else
+        virtual void dispatch_slot_() const noexcept { }
+#endif
         virtual void post(work_item&&) const = 0;
         virtual bool equals(impl_base const*) const noexcept = 0;
         virtual detail::type_info const& target_type() const noexcept = 0;
@@ -126,10 +137,12 @@ class any_executor
             ex_.on_work_finished();
         }
 
+#if BOOST_CAPY_HAS_COROUTINES
         std::coroutine_handle<> dispatch(coro_chain&& c) const override
         {
             return ex_.dispatch(std::move(c));
         }
+#endif
 
         void post(work_item&& w) const override
         {
@@ -208,12 +221,20 @@ public:
 
         @param ex The executor to wrap. A copy is stored internally.
     */
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
     template<class Ex>
         requires (
             !std::same_as<std::decay_t<Ex>, any_executor> &&
             !detail::is_strand_type<std::decay_t<Ex>>::value &&
             Executor<std::decay_t<Ex>> &&
             std::copy_constructible<std::decay_t<Ex>>)
+#else
+    template<class Ex,
+        std::enable_if_t<
+            !std::is_same_v<std::decay_t<Ex>, any_executor> &&
+            !detail::is_strand_type<std::decay_t<Ex>>::value &&
+            std::is_copy_constructible_v<std::decay_t<Ex>>, int> = 0>
+#endif
     any_executor(Ex&& ex)
         : p_(std::make_shared<impl<std::decay_t<Ex>>>(std::forward<Ex>(ex)))
     {
@@ -261,6 +282,7 @@ public:
         p_->on_work_finished();
     }
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch a coroutine chain through the wrapped executor.
 
         Forwards to the wrapped executor's `dispatch`. That executor
@@ -281,6 +303,7 @@ public:
     {
         return p_->dispatch(std::move(c));
     }
+#endif
 
     /** Post a work item to the wrapped executor.
 

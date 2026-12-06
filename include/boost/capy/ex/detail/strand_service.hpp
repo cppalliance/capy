@@ -10,11 +10,13 @@
 #ifndef BOOST_CAPY_EX_DETAIL_STRAND_SERVICE_HPP
 #define BOOST_CAPY_EX_DETAIL_STRAND_SERVICE_HPP
 
-#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/config.hpp>
-#include <coroutine>
-#include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/executor_ref.hpp>
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/ex/coro_chain.hpp>
+# include <coroutine>
+#endif
 
 namespace boost {
 namespace capy {
@@ -70,12 +72,20 @@ public:
     static bool
     running_in_this_thread(strand_impl& impl) noexcept;
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch through strand; returns handle for symmetric transfer. */
     static std::coroutine_handle<>
     dispatch(
         strand_impl& impl,
         executor_ref ex,
-        coro_chain&& c);
+        coro_chain&& c)
+    {
+        if(running_in_this_thread(impl))
+            return c.release_handle();
+        post(impl, ex, std::move(c));
+        return std::noop_coroutine();
+    }
+#endif
 
     /** Post to strand queue. */
     static void

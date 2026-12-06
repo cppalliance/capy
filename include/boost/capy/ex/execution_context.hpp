@@ -15,7 +15,9 @@
 #include <boost/capy/detail/frame_memory_resource.hpp>
 #include <boost/capy/detail/type_id.hpp>
 #include <atomic>
-#include <concepts>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <concepts>
+#endif
 #include <memory>
 #include <memory_resource>
 #include <mutex>
@@ -413,6 +415,7 @@ public:
 
         @see @ref get_frame_allocator
     */
+#if BOOST_CAPY_HAS_CONCEPTS
     template<class Allocator>
         requires (!std::is_pointer_v<Allocator> &&
             !std::is_null_pointer_v<Allocator>)
@@ -425,6 +428,18 @@ public:
         static_assert(
             std::is_copy_constructible_v<Allocator>,
             "Allocator must be copy constructible");
+#else
+    template<class Allocator,
+        class = std::enable_if_t<
+            !std::is_pointer_v<Allocator> &&
+            !std::is_null_pointer_v<Allocator>>>
+    void
+    set_frame_allocator(Allocator const& a)
+    {
+        static_assert(
+            std::is_copy_constructible_v<Allocator>,
+            "Allocator must be copy constructible");
+#endif
 
         auto p = std::make_shared<
             detail::frame_memory_resource<Allocator>>(a);
@@ -591,6 +606,8 @@ execution_context( Derived* ) noexcept
 } // namespace capy
 } // namespace boost
 
-#include <boost/capy/concept/executor.hpp>
+#if BOOST_CAPY_HAS_COROUTINES && BOOST_CAPY_HAS_CONCEPTS
+# include <boost/capy/concept/executor.hpp>
+#endif
 
 #endif

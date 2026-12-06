@@ -248,6 +248,17 @@
 # define BOOST_CAPY_CORO_AWAIT_ELIDABLE
 #endif
 
+// Branch likelihood hints (C++20 attributes; MSVC warns C5051 under /std:c++17)
+#if BOOST_CAPY_CXX_VERSION >= 202002L && defined(__has_cpp_attribute)
+# if __has_cpp_attribute(unlikely)
+#  define BOOST_CAPY_UNLIKELY [[unlikely]]
+# else
+#  define BOOST_CAPY_UNLIKELY
+# endif
+#else
+# define BOOST_CAPY_UNLIKELY
+#endif
+
 // Prevent inlining of cold slow paths so fast paths stay small and tail-callable
 #if defined(_MSC_VER) && !defined(__clang__)
 # define BOOST_CAPY_NOINLINE __declspec(noinline)

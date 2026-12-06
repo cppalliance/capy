@@ -14,15 +14,21 @@
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/type_id.hpp>
 #include <boost/capy/ex/work.hpp>
-#include <concepts>
-#include <coroutine>
+#if BOOST_CAPY_HAS_CONCEPTS
+# include <concepts>
+#endif
+#if BOOST_CAPY_HAS_COROUTINES
+# include <coroutine>
+#endif
 #include <type_traits>
 #include <utility>
 
 namespace boost {
 namespace capy {
 
+#if BOOST_CAPY_HAS_COROUTINES
 class coro_chain;
+#endif
 class execution_context;
 
 namespace detail {
@@ -34,7 +40,11 @@ struct executor_vtable
     void (*on_work_started)(void const*) noexcept;
     void (*on_work_finished)(void const*) noexcept;
     void (*post)(void const*, work_item&&);
+#if BOOST_CAPY_HAS_COROUTINES
     std::coroutine_handle<> (*dispatch)(void const*, coro_chain&&);
+#else
+    void (*dispatch_slot_)(void);
+#endif
     bool (*equals)(void const*, void const*) noexcept;
     detail::type_info const* type_id;
 };
@@ -59,9 +69,13 @@ inline constexpr executor_vtable vtable_for = {
         static_cast<Ex const*>(p)->post(std::move(w));
     },
     // dispatch
+#if BOOST_CAPY_HAS_COROUTINES
     [](void const* p, coro_chain&& c) -> std::coroutine_handle<> {
         return static_cast<Ex const*>(p)->dispatch(std::move(c));
     },
+#else
+    nullptr,
+#endif
     // equals
     [](void const* a, void const* b) noexcept -> bool {
         return *static_cast<Ex const*>(a) == *static_cast<Ex const*>(b);
@@ -147,8 +161,8 @@ public:
                   concept. A pointer to this object is stored
                   internally; the executor must outlive this wrapper.
     */
-#if defined(__GNUC__) && !defined(__clang__)
-    // GCC constraint satisfaction caching bug workaround
+#if !BOOST_CAPY_HAS_CONCEPTS || (defined(__GNUC__) && !defined(__clang__))
+    // GCC constraint satisfaction caching bug workaround and C++17 fallback
     template<class Ex,
         std::enable_if_t<!std::is_same_v<
             std::decay_t<Ex>, executor_ref>, int> = 0>
@@ -204,6 +218,7 @@ public:
         vt_->on_work_finished(ex_);
     }
 
+#if BOOST_CAPY_HAS_COROUTINES
     /** Dispatch a coroutine chain through the wrapped executor.
 
         Forwards to the wrapped executor's `dispatch`. That executor
@@ -224,6 +239,7 @@ public:
     {
         return vt_->dispatch(ex_, std::move(c));
     }
+#endif
 
     /** Post a work item to the wrapped executor.
 
@@ -260,7 +276,7 @@ public:
             return true;
         if (vt_ == other.vt_)
             return vt_->equals(ex_, other.ex_);
-        if (!vt_ || !other.vt_) [[unlikely]]
+        if (!vt_ || !other.vt_) BOOST_CAPY_UNLIKELY
             return false;
         if (*vt_->type_id != *other.vt_->type_id)
             return false;
@@ -304,6 +320,8 @@ public:
 } // capy
 } // boost
 
-#include <boost/capy/ex/coro_chain.hpp>
+#if BOOST_CAPY_HAS_COROUTINES
+# include <boost/capy/ex/coro_chain.hpp>
+#endif
 
 #endif
