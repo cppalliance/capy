@@ -105,6 +105,19 @@ public:
     {
     }
 
+    /** Construct from a rebound unit allocator. */
+    explicit
+    frame_memory_resource(unit_alloc&& ua) noexcept
+        : alloc_(std::move(ua))
+    {
+    }
+
+    /** Access the underlying rebound unit allocator. */
+    unit_alloc& unit_allocator() noexcept
+    {
+        return alloc_;
+    }
+
     /** Get the memory resource pointer.
 
         @return Pointer to this memory resource.

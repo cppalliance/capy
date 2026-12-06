@@ -48,178 +48,117 @@ concept RunAsyncHandler =
     !std::is_convertible_v<H, std::stop_token> &&
     !Allocator<H>;
 
-/// Function pointer type for type-erased frame deallocation.
-using dealloc_fn = void(*)(void*, std::size_t);
+/** Non-coroutine root operation state for `run_async`.
 
-/// Type-erased deallocator implementation for trampoline frames.
-template<class Alloc>
-void dealloc_impl(void* raw, std::size_t total)
-{
-    static_assert(std::is_same_v<typename Alloc::value_type, frame_unit>);
-    auto* a = std::launder(reinterpret_cast<Alloc*>(
-        static_cast<char*>(raw) + total - sizeof(Alloc)));
-    Alloc ua(std::move(*a));
-    a->~Alloc();
-    ua.deallocate(static_cast<frame_unit*>(raw), frame_units(total));
-}
+    Allocated BEFORE the task (via C++17 postfix evaluation order)
+    using `Alloc` and serves as the task's continuation via an
+    embedded `frame_cb` prefix at offset 0. When the task completes
+    at `final_suspend`, symmetric transfer invokes `do_resume`, which
+    runs the completion handler, destroys the task frame, frees this
+    operation state, and releases the executor `work_guard`.
 
-/// Awaiter to access the promise from within the coroutine.
-template<class Promise>
-struct get_promise_awaiter
-{
-    Promise* p_ = nullptr;
-
-    bool await_ready() const noexcept { return false; }
-
-    bool await_suspend(std::coroutine_handle<Promise> h) noexcept
-    {
-        p_ = &h.promise();
-        return false;
-    }
-
-    Promise& await_resume() const noexcept
-    {
-        return *p_;
-    }
-};
-
-/** Internal run_async_trampoline coroutine for run_async.
-
-    The run_async_trampoline is allocated BEFORE the task (via C++17 postfix evaluation
-    order) and serves as the task's continuation. When the task final_suspends,
-    control returns to the run_async_trampoline which then invokes the appropriate handler.
-
-    For value-type allocators, the run_async_trampoline stores a frame_memory_resource
-    that wraps the allocator. For memory_resource*, it stores the pointer directly.
+    For value-type allocators, `run_async_op` stores a `frame_memory_resource`
+    wrapping the allocator. For `memory_resource*`, it stores the pointer
+    directly.
 
     @tparam Ex The executor type.
-    @tparam Handlers The handler type (default_handler or handler_pair).
-    @tparam Alloc The allocator type (value type or memory_resource*).
+    @tparam Handlers The handler type (`default_handler` or `handler_pair`).
+    @tparam Alloc The allocator type (value type or `std::pmr::memory_resource*`).
 */
 template<class Ex, class Handlers, class Alloc>
-struct run_async_trampoline
+struct run_async_op : frame_cb
 {
     using invoke_fn = void(*)(void*, Handlers&);
+    using unit_alloc = typename std::allocator_traits<Alloc>
+        ::template rebind_alloc<frame_unit>;
 
-    struct promise_type
+    static_assert(
+        alignof(unit_alloc) <= frame_alignment,
+        "Alloc must not be over-aligned");
+
+    work_guard<Ex> wg_;
+    Handlers handlers_;
+    frame_memory_resource<Alloc> resource_;
+    await_context env_;
+    invoke_fn invoke_ = nullptr;
+    void* task_promise_ = nullptr;
+    std::coroutine_handle<> task_h_;
+    chain_state chain_;
+
+    run_async_op(Ex& ex, Handlers& h, unit_alloc&& ua) noexcept
+        : frame_cb{&do_resume, &do_destroy}
+        , wg_(std::move(ex))
+        , handlers_(std::move(h))
+        , resource_(std::move(ua))
     {
-        work_guard<Ex> wg_;
-        Handlers handlers_;
-        frame_memory_resource<Alloc> resource_;
-        await_context env_;
-        invoke_fn invoke_ = nullptr;
-        void* task_promise_ = nullptr;
-        std::coroutine_handle<> task_h_;
-        // Owns the task's segment: abandoning it resumes this
-        // trampoline, or has it destroyed, to unwind the task.
-        chain_state chain_;
+    }
 
-        ~promise_type()
+    static run_async_op*
+    create(Ex& ex, Handlers& h, Alloc& a)
+    {
+        unit_alloc ua(std::move(a));
+        void* raw = ua.allocate(frame_units(sizeof(run_async_op)));
+        return ::new(raw) run_async_op(ex, h, std::move(ua));
+    }
+
+    static void
+    destroy_and_deallocate(run_async_op* op) noexcept
+    {
+        // Move work_guard out before freeing `op` so on_work_finished()
+        // cannot unblock join() while `op` is still being deallocated.
+        work_guard<Ex> wg(std::move(op->wg_));
+        unit_alloc ua(std::move(op->resource_.unit_allocator()));
+        op->~run_async_op();
+        ua.deallocate(
+            reinterpret_cast<frame_unit*>(op),
+            frame_units(sizeof(run_async_op)));
+    }
+
+    static void BOOST_CAPY_CORO_ABI
+    do_resume(frame_cb* p)
+    {
+        auto* op = static_cast<run_async_op*>(p);
+        struct op_guard
         {
-            // Still owned only when a closed executor destroyed this
-            // trampoline instead of resuming it to unwind the task.
-            if(task_h_)
-                task_h_.destroy();
-        }
-
-        promise_type(Ex& ex, Handlers& h, Alloc& a) noexcept
-            : wg_(std::move(ex))
-            , handlers_(std::move(h))
-            , resource_(std::move(a))
+            run_async_op* op;
+            ~op_guard() noexcept
+            {
+                if(op->task_h_)
+                    std::exchange(op->task_h_, nullptr).destroy();
+                destroy_and_deallocate(op);
+            }
+        };
+        try
         {
+            op_guard guard{op};
+            // Resumed with the task unfinished: the segment was abandoned, and
+            // destroying the task unwinds it without calling a handler.
+            if(!op->chain_.abandoned())
+                op->invoke_(op->task_promise_, op->handlers_);
         }
-
-        // Allocates whole frame units: a standard allocator takes no
-        // alignment argument, and one rebound to std::byte may place
-        // this frame at byte alignment.
-        using unit_alloc = typename std::allocator_traits<Alloc>
-            ::template rebind_alloc<frame_unit>;
-
-        static_assert(
-            alignof(unit_alloc) <= frame_alignment,
-            "Alloc must not be over-aligned");
-
-        static constexpr std::size_t
-        round_up(std::size_t n, std::size_t align) noexcept
+        catch(...)
         {
-            return (n + align - 1) & ~(align - 1);
+            // An exception reaches here only by escaping a handler: a handler
+            // that threw, or the default handler rethrowing an otherwise
+            // unhandled task exception. Fail fast.
+            std::terminate(); // LCOV_EXCL_LINE
         }
+    }
 
-        // The block holds the frame, then the deallocator, then the
-        // allocator copy, each at its own alignment. The copy comes
-        // last, where dealloc_impl looks for it.
-        static constexpr std::size_t
-        fn_offset(std::size_t size) noexcept
-        {
-            return round_up(size, alignof(dealloc_fn));
-        }
+    static void BOOST_CAPY_CORO_ABI
+    do_destroy(frame_cb* p) noexcept
+    {
+        auto* op = static_cast<run_async_op*>(p);
+        if(op->task_h_)
+            std::exchange(op->task_h_, nullptr).destroy();
+        destroy_and_deallocate(op);
+    }
 
-        static constexpr std::size_t
-        block_size(std::size_t size) noexcept
-        {
-            return round_up(
-                fn_offset(size) + sizeof(dealloc_fn),
-                alignof(unit_alloc)) + sizeof(unit_alloc);
-        }
-
-        static void* operator new(
-            std::size_t size, Ex const&, Handlers const&, Alloc a)
-        {
-            auto const total = block_size(size);
-
-            unit_alloc ua(std::move(a));
-            void* raw = ua.allocate(frame_units(total));
-
-            auto* fn_loc = reinterpret_cast<dealloc_fn*>(
-                static_cast<char*>(raw) + fn_offset(size));
-            *fn_loc = &dealloc_impl<unit_alloc>;
-
-            new (static_cast<char*>(raw) + total - sizeof(unit_alloc))
-                unit_alloc(std::move(ua));
-
-            return raw;
-        }
-
-        static void operator delete(void* ptr, std::size_t size)
-        {
-            auto* fn = reinterpret_cast<dealloc_fn*>(
-                static_cast<char*>(ptr) + fn_offset(size));
-            (*fn)(ptr, block_size(size));
-        }
-
-        std::pmr::memory_resource* get_resource() noexcept
-        {
-            return &resource_;
-        }
-
-        run_async_trampoline get_return_object() noexcept
-        {
-            return run_async_trampoline{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-
-        std::suspend_always initial_suspend() noexcept
-        {
-            return {};
-        }
-
-        std::suspend_never final_suspend() noexcept
-        {
-            return {};
-        }
-
-        void return_void() noexcept
-        {
-        }
-
-        // An exception reaches here only by escaping a handler: a handler
-        // that threw, or the default handler rethrowing an otherwise
-        // unhandled task exception. It has no owner to receive it: fail
-        // fast.
-        void unhandled_exception() noexcept { std::terminate(); } // LCOV_EXCL_LINE
-    };
-
-    std::coroutine_handle<promise_type> h_;
+    std::pmr::memory_resource*
+    get_resource() noexcept
+    {
+        return &resource_;
+    }
 
     template<ContextRunnable Task>
     static void invoke_impl(void* p, Handlers& h)
@@ -235,92 +174,100 @@ struct run_async_trampoline
     }
 };
 
-/** Specialization for memory_resource* - stores pointer directly.
+/** Specialization for `memory_resource*` - stores pointer directly.
 
-    This avoids double indirection when the user passes a memory_resource*.
+    Avoids double indirection when the user passes a `memory_resource*`.
 */
 template<class Ex, class Handlers>
-struct run_async_trampoline<Ex, Handlers, std::pmr::memory_resource*>
+struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
 {
     using invoke_fn = void(*)(void*, Handlers&);
 
-    struct promise_type
+    work_guard<Ex> wg_;
+    Handlers handlers_;
+    std::pmr::memory_resource* mr_;
+    await_context env_;
+    invoke_fn invoke_ = nullptr;
+    void* task_promise_ = nullptr;
+    std::coroutine_handle<> task_h_;
+    chain_state chain_;
+
+    run_async_op(
+        Ex& ex, Handlers& h, std::pmr::memory_resource* mr) noexcept
+        : frame_cb{&do_resume, &do_destroy}
+        , wg_(std::move(ex))
+        , handlers_(std::move(h))
+        , mr_(mr)
     {
-        work_guard<Ex> wg_;
-        Handlers handlers_;
-        std::pmr::memory_resource* mr_;
-        await_context env_;
-        invoke_fn invoke_ = nullptr;
-        void* task_promise_ = nullptr;
-        std::coroutine_handle<> task_h_;
-        // Owns the task's segment: abandoning it resumes this
-        // trampoline, or has it destroyed, to unwind the task.
-        chain_state chain_;
+    }
 
-        ~promise_type()
+    static run_async_op*
+    create(Ex& ex, Handlers& h, std::pmr::memory_resource* mr)
+    {
+        static auto* const rmr = get_recycling_memory_resource();
+        void* raw;
+        if(mr == rmr)
+            raw = static_cast<recycling_memory_resource*>(mr)
+                ->allocate_fast(sizeof(run_async_op), frame_alignment);
+        else
+            raw = mr->allocate(sizeof(run_async_op), frame_alignment);
+        return ::new(raw) run_async_op(ex, h, mr);
+    }
+
+    static void
+    destroy_and_deallocate(run_async_op* op) noexcept
+    {
+        static auto* const rmr = get_recycling_memory_resource();
+        work_guard<Ex> wg(std::move(op->wg_));
+        auto* mr = op->mr_;
+        op->~run_async_op();
+        if(mr == rmr)
+            static_cast<recycling_memory_resource*>(mr)
+                ->deallocate_fast(op, sizeof(run_async_op), frame_alignment);
+        else
+            mr->deallocate(op, sizeof(run_async_op), frame_alignment);
+    }
+
+    static void BOOST_CAPY_CORO_ABI
+    do_resume(frame_cb* p)
+    {
+        auto* op = static_cast<run_async_op*>(p);
+        struct op_guard
         {
-            // Still owned only when a closed executor destroyed this
-            // trampoline instead of resuming it to unwind the task.
-            if(task_h_)
-                task_h_.destroy();
-        }
-
-        promise_type(
-            Ex& ex, Handlers& h, std::pmr::memory_resource* mr) noexcept
-            : wg_(std::move(ex))
-            , handlers_(std::move(h))
-            , mr_(mr)
+            run_async_op* op;
+            ~op_guard() noexcept
+            {
+                if(op->task_h_)
+                    std::exchange(op->task_h_, nullptr).destroy();
+                destroy_and_deallocate(op);
+            }
+        };
+        try
         {
+            op_guard guard{op};
+            if(!op->chain_.abandoned())
+                op->invoke_(op->task_promise_, op->handlers_);
         }
-
-        static void* operator new(
-            std::size_t size, Ex const&, Handlers const&,
-            std::pmr::memory_resource* mr)
+        catch(...)
         {
-            auto total = size + sizeof(mr);
-            void* raw = mr->allocate(total, frame_alignment);
-            std::memcpy(static_cast<char*>(raw) + size, &mr, sizeof(mr));
-            return raw;
+            std::terminate(); // LCOV_EXCL_LINE
         }
+    }
 
-        static void operator delete(void* ptr, std::size_t size)
-        {
-            std::pmr::memory_resource* mr;
-            std::memcpy(&mr, static_cast<char*>(ptr) + size, sizeof(mr));
-            auto total = size + sizeof(mr);
-            mr->deallocate(ptr, total, frame_alignment);
-        }
+    static void BOOST_CAPY_CORO_ABI
+    do_destroy(frame_cb* p) noexcept
+    {
+        auto* op = static_cast<run_async_op*>(p);
+        if(op->task_h_)
+            std::exchange(op->task_h_, nullptr).destroy();
+        destroy_and_deallocate(op);
+    }
 
-        std::pmr::memory_resource* get_resource() noexcept
-        {
-            return mr_;
-        }
-
-        run_async_trampoline get_return_object() noexcept
-        {
-            return run_async_trampoline{
-                std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-
-        std::suspend_always initial_suspend() noexcept
-        {
-            return {};
-        }
-
-        std::suspend_never final_suspend() noexcept
-        {
-            return {};
-        }
-
-        void return_void() noexcept
-        {
-        }
-
-        // See primary template: an escaping handler exception is fatal.
-        void unhandled_exception() noexcept { std::terminate(); } // LCOV_EXCL_LINE
-    };
-
-    std::coroutine_handle<promise_type> h_;
+    std::pmr::memory_resource*
+    get_resource() noexcept
+    {
+        return mr_;
+    }
 
     template<ContextRunnable Task>
     static void invoke_impl(void* p, Handlers& h)
@@ -335,29 +282,6 @@ struct run_async_trampoline<Ex, Handlers, std::pmr::memory_resource*>
             h(std::move(promise.result()));
     }
 };
-
-/// Coroutine body for run_async_trampoline - invokes handlers then destroys task.
-template<class Ex, class Handlers, class Alloc>
-run_async_trampoline<Ex, Handlers, Alloc>
-make_trampoline(Ex, Handlers, Alloc)
-{
-    // promise_type ctor steals the parameters
-    auto& p = co_await get_promise_awaiter<
-        typename run_async_trampoline<Ex, Handlers, Alloc>::promise_type>{};
-
-    // Guard ensures the task frame is destroyed even when invoke_
-    // throws (e.g. default_handler rethrows an unhandled exception).
-    struct frame_guard
-    {
-        std::coroutine_handle<>& h;
-        ~frame_guard() { std::exchange(h, nullptr).destroy(); }
-    } guard{p.task_h_};
-
-    // Resumed with the task unfinished: the segment was abandoned, and
-    // destroying the task unwinds it without calling a handler.
-    if(!p.chain_.abandoned())
-        p.invoke_(p.task_promise_, p.handlers_);
-}
 
 } // namespace detail
 
@@ -419,7 +343,9 @@ make_trampoline(Ex, Handlers, Alloc)
 template<Executor Ex, class Handlers, class Alloc>
 class [[nodiscard]] run_async_wrapper
 {
-    detail::run_async_trampoline<Ex, Handlers, Alloc> tr_;
+    using op_type = detail::run_async_op<Ex, Handlers, Alloc>;
+
+    op_type* op_;
     std::stop_token st_;
     std::pmr::memory_resource* saved_tls_;
 
@@ -446,8 +372,7 @@ public:
         std::stop_token st,
         Handlers h,
         Alloc a) noexcept
-        : tr_(detail::make_trampoline<Ex, Handlers, Alloc>(
-            std::move(ex), std::move(h), std::move(a)))
+        : op_(op_type::create(ex, h, a))
         , st_(std::move(st))
         , saved_tls_(get_current_frame_allocator())
     {
@@ -458,7 +383,7 @@ public:
                 "Allocator must be nothrow move constructible");
         }
         // Set TLS before task argument is evaluated
-        set_current_frame_allocator(tr_.h_.promise().get_resource());
+        set_current_frame_allocator(op_->get_resource());
     }
 
     /** Restore the previously installed frame allocator.
@@ -472,8 +397,12 @@ public:
     */
     ~run_async_wrapper()
     {
-        if(tr_.h_)
-            tr_.h_.destroy();
+        if(op_)
+        {
+            if(op_->task_h_)
+                std::exchange(op_->task_h_, nullptr).destroy();
+            op_type::destroy_and_deallocate(op_);
+        }
         set_current_frame_allocator(saved_tls_);
     }
 
@@ -534,37 +463,38 @@ public:
         auto& task_promise = task_h.promise();
         t.release();
 
-        auto& p = tr_.h_.promise();
+        auto* op = op_;
+        auto op_h = to_coroutine_handle(*op);
 
         // Inject Task-specific invoke function
-        p.invoke_ = detail::run_async_trampoline<Ex, Handlers, Alloc>::template invoke_impl<Task>;
-        p.task_promise_ = &task_promise;
-        p.task_h_ = task_h;
+        op->invoke_ = op_type::template invoke_impl<Task>;
+        op->task_promise_ = &task_promise;
+        op->task_h_ = task_h;
 
-        // Setup task's continuation to return to run_async_trampoline
-        task_promise.set_continuation(tr_.h_);
-        p.env_ = {p.wg_.executor(), st_, p.get_resource(), &p.chain_};
-        task_promise.set_environment(&p.env_);
+        // Setup task's continuation to return to run_async_op
+        task_promise.set_continuation(op_h);
+        op->env_ = {op->wg_.executor(), st_, op->get_resource(), &op->chain_};
+        task_promise.set_environment(&op->env_);
 
         // Start task through executor.
         // safe_resume is not needed here: TLS is already saved in the
         // constructor (saved_tls_) and restored in the destructor.
-        // If dispatch throws, the destructor destroys the trampoline
+        // If dispatch throws, the destructor destroys op_
         // and the unstarted task with it.
-        auto task_chain = p.chain_.bind_and_park(
-            tr_.h_, task_h, p.wg_.executor(), p.get_resource());
+        auto task_chain = op->chain_.bind_and_park(
+            op_h, task_h, op->wg_.executor(), op->get_resource());
         std::coroutine_handle<> next;
         try
         {
-            next = p.wg_.executor().dispatch(std::move(task_chain));
+            next = op->wg_.executor().dispatch(std::move(task_chain));
         }
         catch(...)
         {
             std::ignore = task_chain.release_handle();
             throw;
         }
-        // From here the trampoline destroys itself when the task ends.
-        tr_.h_ = nullptr;
+        // From here the op destroys itself when the task ends.
+        op_ = nullptr;
         next.resume();
     }
 };

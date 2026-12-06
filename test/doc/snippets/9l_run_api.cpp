@@ -110,27 +110,30 @@ namespace wrapper_sketch {
 template<capy::Executor Ex, class Handlers, class Alloc>
 class run_async_wrapper
 {
-    capy::detail::run_async_trampoline<Ex, Handlers, Alloc> tr_;
+    using op_type = capy::detail::run_async_op<Ex, Handlers, Alloc>;
+
+    op_type* op_;
     std::stop_token st_;
     std::pmr::memory_resource* saved_tls_;
 
 public:
     // tag::wrapper_tls[]
     run_async_wrapper(Ex ex, std::stop_token st, Handlers h, Alloc a) noexcept
-        : tr_(capy::detail::make_trampoline<Ex, Handlers, Alloc>(
-            std::move(ex), std::move(h), std::move(a)))
+        : op_(op_type::create(ex, h, a))
         , st_(std::move(st))
         // remember prior TLS
         , saved_tls_(capy::get_current_frame_allocator())
     {
         // Set TLS before task argument is evaluated
-        capy::set_current_frame_allocator(tr_.h_.promise().get_resource());
+        capy::set_current_frame_allocator(op_->get_resource());
     }
 
     ~run_async_wrapper()
     {
+        if(op_)
+            op_type::destroy_and_deallocate(op_);
         // Restore the prior TLS so a stale pointer does not outlive
-        // the execution context that owns the trampoline's resource.
+        // the execution context that owns the start state's resource.
         capy::set_current_frame_allocator(saved_tls_);
     }
     // end::wrapper_tls[]
