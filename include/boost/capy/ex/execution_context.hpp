@@ -403,7 +403,8 @@ public:
         @see @ref get_frame_allocator
     */
     template<class Allocator>
-        requires (!std::is_pointer_v<Allocator>)
+        requires (!std::is_pointer_v<Allocator> &&
+            !std::is_null_pointer_v<Allocator>)
     void
     set_frame_allocator(Allocator const& a)
     {
