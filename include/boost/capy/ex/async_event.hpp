@@ -152,8 +152,8 @@ public:
 
         stop_cb_t& stop_cb_() noexcept
         {
-            return *reinterpret_cast<stop_cb_t*>(
-                stop_cb_buf_);
+            return *std::launder(
+                reinterpret_cast<stop_cb_t*>(stop_cb_buf_));
         }
 
     public:
