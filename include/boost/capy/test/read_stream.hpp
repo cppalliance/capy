@@ -15,14 +15,17 @@
 #include <boost/capy/buffers.hpp>
 #include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
-#include <boost/capy/cond.hpp>
+#include <boost/capy/error.hpp>
 #include <coroutine>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/test/fuse.hpp>
 
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 namespace boost {
 namespace capy {
@@ -66,7 +69,7 @@ public:
         fuse f = {},
         std::size_t max_read_size = std::size_t(-1)) noexcept
         : f_(std::move(f))
-        , max_read_size_(max_read_size)
+        , max_read_size_(max_read_size > 0 ? max_read_size : 1)
     {
     }
 
@@ -141,7 +144,7 @@ public:
     auto
     read_some(MB buffers)
     {
-        struct awaitable
+        struct [[nodiscard]] awaitable
         {
             read_stream* self_;
             MB buffers_;
@@ -191,7 +194,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{this, buffers};
+        return awaitable{this, std::move(buffers)};
     }
 };
 

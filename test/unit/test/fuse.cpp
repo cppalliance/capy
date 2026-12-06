@@ -218,6 +218,7 @@ public:
         });
 
         BOOST_TEST(!r.success);
+        BOOST_TEST(r.ep != nullptr);
     }
 
     void

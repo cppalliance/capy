@@ -23,6 +23,7 @@
 #include <memory>
 #include <source_location>
 #include <type_traits>
+#include <utility>
 
 /*
     LLM/AI Instructions for fuse-based test patterns:
@@ -356,6 +357,11 @@ private:
         p_->throws = false;
         p_->inert = false;
         p_->n = (std::numeric_limits<std::size_t>::max)();
+        p_->i = 0;
+        p_->triggered = false;
+        p_->stopped = false;
+        p_->ep = nullptr;
+        p_->loc = {};
         while(*this)
         {
             try
@@ -366,7 +372,7 @@ private:
             {
                 r.success = false;
                 r.loc = p_->loc;
-                r.ep = p_->ep;
+                r.ep = p_->ep ? p_->ep : std::current_exception();
                 p_->inert = true;
                 return r;
             }
@@ -385,6 +391,7 @@ private:
         p_->n = (std::numeric_limits<std::size_t>::max)();
         p_->i = 0;
         p_->triggered = false;
+        p_->loc = {};
         while(*this)
         {
             try
@@ -397,7 +404,7 @@ private:
                 {
                     r.success = false;
                     r.loc = p_->loc;
-                    r.ep = p_->ep;
+                    r.ep = p_->ep ? p_->ep : std::current_exception();
                     p_->inert = true;
                     return r;
                 }
@@ -406,7 +413,7 @@ private:
             {
                 r.success = false;
                 r.loc = p_->loc;
-                r.ep = p_->ep;
+                r.ep = p_->ep ? p_->ep : std::current_exception();
                 p_->inert = true;
                 return r;
             }
@@ -435,11 +442,12 @@ public:
         run with a failed @ref result. In the exception phase, a
         `std::system_error` carrying the fuse's error code counts as an
         injected failure, and the next round starts. Any other
-        exception ends the run with a failed @ref result. An exception
-        escaping `fn` is not stored in `result::ep`.
+        exception ends the run with a failed @ref result and stores it
+        in `result::ep`.
 
         On failure, `result::loc` holds the location of the last
-        triggered @ref maybe_fail or of the @ref fail call.
+        triggered @ref maybe_fail or of the @ref fail call in the
+        failing round.
 
         @par Example
 
@@ -456,77 +464,7 @@ public:
     result
     armed(F&& fn)
     {
-        result r;
-
-        // Phase 1: error code mode
-        p_->throws = false;
-        p_->inert = false;
-        p_->n = (std::numeric_limits<std::size_t>::max)();
-        while(*this)
-        {
-            try
-            {
-                fn(*this);
-            }
-            catch(...)
-            {
-                r.success = false;
-                r.loc = p_->loc;
-                r.ep = p_->ep;
-                p_->inert = true;
-                return r;
-            }
-            if(p_->stopped)
-            {
-                r.success = false;
-                r.loc = p_->loc;
-                r.ep = p_->ep;
-                p_->inert = true;
-                return r;
-            }
-        }
-
-        // Phase 2: exception mode
-        p_->throws = true;
-        p_->n = (std::numeric_limits<std::size_t>::max)();
-        p_->i = 0;
-        p_->triggered = false;
-        while(*this)
-        {
-            try
-            {
-                fn(*this);
-            }
-            catch(std::system_error const& ex)
-            {
-                if(ex.code() != p_->ec)
-                {
-                    r.success = false;
-                    r.loc = p_->loc;
-                    r.ep = p_->ep;
-                    p_->inert = true;
-                    return r;
-                }
-            }
-            catch(...)
-            {
-                r.success = false;
-                r.loc = p_->loc;
-                r.ep = p_->ep;
-                p_->inert = true;
-                return r;
-            }
-            if(p_->stopped)
-            {
-                r.success = false;
-                r.loc = p_->loc;
-                r.ep = p_->ep;
-                p_->inert = true;
-                return r;
-            }
-        }
-        p_->inert = true;
-        return r;
+        return run_phases([&] { fn(*this); });
     }
 
     /** Run a coroutine test function with systematic failure injection.

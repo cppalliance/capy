@@ -1438,8 +1438,71 @@ public:
     }
 
     void
+    testMovedStreamAndShortExpect()
+    {
+        // Moving stream before awaiting read_some/write_some must not crash.
+        fuse f;
+        auto r = f.inert([&](fuse&) -> task<> {
+            auto [a, b] = make_stream_pair(f);
+            auto write_aw = a.write_some(make_buffer("hello", 5));
+            stream a2 = std::move(a);
+            auto [wec, wn] = co_await std::move(write_aw);
+            BOOST_TEST(!wec);
+            BOOST_TEST_EQ(wn, 5u);
+
+            char buf[8] = {};
+            auto read_aw = b.read_some(make_buffer(buf, 5));
+            stream b2 = std::move(b);
+            auto [rec, rn] = co_await std::move(read_aw);
+            BOOST_TEST(!rec);
+            BOOST_TEST_EQ(rn, 5u);
+            BOOST_TEST_EQ(std::string_view(buf, rn), "hello");
+
+            // set_max_read_size(0) clamps to 1
+            b2.set_max_read_size(0);
+            a2.provide("xy");
+            auto [rec2, rn2] = co_await b2.read_some(make_buffer(buf, 2));
+            BOOST_TEST(!rec2);
+            BOOST_TEST_EQ(rn2, 1u);
+        });
+        BOOST_TEST(r.success);
+
+        // expect() with fewer buffered bytes on open stream returns eof
+        // instead of hanging forever.
+        {
+            auto [a, b] = make_stream_pair(f);
+            a.provide("hell");
+            auto [ec, ok] = b.expect("hello");
+            BOOST_TEST(ec == cond::eof);
+            BOOST_TEST(!ok);
+        }
+
+        // Destroying peer stream wakes suspended reader with eof.
+        {
+            auto r2 = f.inert([&](fuse&) -> task<> {
+                auto [a, b] = make_stream_pair(f);
+                (void) co_await when_all(
+                    [](stream reader) -> task<results<>> {
+                        char buf[8] = {};
+                        auto [ec, n] = co_await reader.read_some(make_buffer(buf));
+                        BOOST_TEST(ec == cond::eof);
+                        BOOST_TEST_EQ(n, 0u);
+                        co_return results<>{};
+                    }(std::move(b)),
+                    [](stream writer) -> task<results<>> {
+                        (void)writer;
+                        co_return results<>{};
+                    }(std::move(a))
+                );
+            });
+            BOOST_TEST(r2.success);
+        }
+    }
+
+    void
     run()
     {
+        testMovedStreamAndShortExpect();
         testWriteThenRead();
         testReadThenWrite();
         testBidirectional();

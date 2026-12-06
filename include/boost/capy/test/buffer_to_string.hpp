@@ -29,13 +29,11 @@ namespace test {
     @par Exception Safety
     Strong guarantee.
 
-    @throws std::bad_alloc If memory allocation fails.
-
     @par Example
     @par !example example
 
 
-    @param bufs One or more buffer sequences to concatenate.
+    @param bufs Zero or more buffer sequences to concatenate.
 
     @return A string containing all bytes from the buffer sequences.
 */
@@ -44,15 +42,16 @@ std::string
 buffer_to_string(Buffers const&... bufs)
 {
     std::string result;
-    result.reserve((buffer_size(bufs) + ...));
+    result.reserve((std::size_t{0} + ... + buffer_size(bufs)));
     auto append = [&](auto const& bs) {
         auto const e = buffer_sequence_end(bs);
         for(auto it = buffer_sequence_begin(bs); it != e; ++it)
         {
             const_buffer b(*it);
-            result.append(
-                static_cast<char const*>(b.data()),
-                b.size());
+            if(b.size() != 0)
+                result.append(
+                    static_cast<char const*>(b.data()),
+                    b.size());
         }
     };
     (append(bufs), ...);

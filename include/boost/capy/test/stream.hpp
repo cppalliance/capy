@@ -26,11 +26,15 @@
 #include <boost/capy/test/run_blocking.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <new>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace boost {
@@ -133,7 +137,7 @@ class stream
         state* st;
         bool armed = true;
         void disarm() noexcept { armed = false; }
-        ~close_guard() noexcept(false) { if(armed) st->close(); }
+        ~close_guard() { if(armed) st->close(); }
     };
 
     std::shared_ptr<state> state_;
@@ -179,6 +183,17 @@ public:
     */
     stream& operator=(stream&& other) = default;
 
+    ~stream()
+    {
+        if(state_)
+        {
+            int peer = 1 - index_;
+            auto& side = state_->sides[peer];
+            side.eof = true;
+            state::wake(side);
+        }
+    }
+
     /** Signal end-of-stream to the peer.
 
         Marks the peer's read direction as closed.
@@ -207,7 +222,7 @@ public:
     void
     set_max_read_size(std::size_t n) noexcept
     {
-        state_->sides[index_].max_read_size = n;
+        state_->sides[index_].max_read_size = n > 0 ? n : 1;
     }
 
     /** Asynchronously read data from the stream.
@@ -261,9 +276,10 @@ public:
         // std::stop_callback, the awaitable needs explicit move and
         // destruction (the task promise moves it into its
         // context_awaiter before awaiting).
-        struct awaitable
+        struct [[nodiscard]] awaitable
         {
-            stream* self_;
+            std::shared_ptr<state> st_;
+            int index_;
             MB buffers_;
 
             // Declared before stop_cb_buf_: the stop callback reads
@@ -301,16 +317,23 @@ public:
             // placement new in await_suspend, explicit destruction once done.
             union { stop_cb_t stop_cb_; };
 
-            awaitable(stream* self, MB buffers) noexcept
-                : self_(self)
-                , buffers_(buffers)
+            awaitable(
+                std::shared_ptr<state> st,
+                int index,
+                MB buffers)
+                noexcept(std::is_nothrow_move_constructible_v<MB>)
+                : st_(std::move(st))
+                , index_(index)
+                , buffers_(std::move(buffers))
             {
             }
 
             /// @pre Not yet awaited (no active stop callback).
-            awaitable(awaitable&& o) noexcept
-                : self_(o.self_)
-                , buffers_(o.buffers_)
+            awaitable(awaitable&& o)
+                noexcept(std::is_nothrow_move_constructible_v<MB>)
+                : st_(std::move(o.st_))
+                , index_(o.index_)
+                , buffers_(std::move(o.buffers_))
                 , chain_(std::move(o.chain_))
                 , ex_(o.ex_)
                 , side_(o.side_)
@@ -323,7 +346,7 @@ public:
             ~awaitable()
             {
                 if(stop_cb_active_)
-                    stop_cb_.~stop_cb_t();
+                    std::launder(&stop_cb_)->~stop_cb_t();
                 // Unlink from the side if still parked (e.g. the
                 // coroutine was destroyed while suspended), so a later
                 // peer wake does not dereference a freed claim flag.
@@ -344,8 +367,8 @@ public:
             {
                 if(buffers_empty(buffers_))
                     return true;
-                auto* st = self_->state_.get();
-                auto& side = st->sides[self_->index_];
+                auto* st = st_.get();
+                auto& side = st->sides[index_];
                 return st->closed || side.eof ||
                     !side.buf.empty();
             }
@@ -362,8 +385,8 @@ public:
                     canceled_ = true;
                     return false;
                 }
-                auto& side = self_->state_->sides[
-                    self_->index_];
+                auto& side = st_->sides[index_];
+                BOOST_CAPY_ASSERT(!side.pending_chain_);
                 chain_ = env->park(h);
                 ex_ = env->executor;
                 side_ = &side;
@@ -371,9 +394,9 @@ public:
                 side.pending_ex = env->executor;
                 side.pending_claimed = &claimed_;
 
+                stop_cb_active_ = true;
                 ::new(static_cast<void*>(&stop_cb_)) stop_cb_t(
                     env->stop_token, cancel_fn{this});
-                stop_cb_active_ = true;
 
                 return true;
             }
@@ -383,7 +406,7 @@ public:
             {
                 if(stop_cb_active_)
                 {
-                    stop_cb_.~stop_cb_t();
+                    std::launder(&stop_cb_)->~stop_cb_t();
                     stop_cb_active_ = false;
                 }
 
@@ -403,9 +426,8 @@ public:
                     return {error::canceled, 0};
                 }
 
-                auto* st = self_->state_.get();
-                auto& side = st->sides[
-                    self_->index_];
+                auto* st = st_.get();
+                auto& side = st->sides[index_];
 
                 if(st->closed)
                     return {error::eof, 0};
@@ -429,7 +451,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{this, buffers};
+        return awaitable{state_, index_, std::move(buffers)};
     }
 
     /** Asynchronously write data to the stream.
@@ -472,9 +494,10 @@ public:
     auto
     write_some(CB buffers)
     {
-        struct awaitable
+        struct [[nodiscard]] awaitable
         {
-            stream* self_;
+            std::shared_ptr<state> st_;
+            int index_;
             CB buffers_;
             bool canceled_ = false;
 
@@ -502,7 +525,7 @@ public:
                 if(canceled_)
                     return {error::canceled, 0};
 
-                auto* st = self_->state_.get();
+                auto* st = st_.get();
 
                 if(st->closed)
                     return {error::eof, 0};
@@ -513,10 +536,12 @@ public:
                     return {ec, 0};
                 g.disarm();
 
-                int peer = 1 - self_->index_;
+                int peer = 1 - index_;
                 auto& side = st->sides[peer];
 
                 std::size_t const old_size = side.buf.size();
+                if(n > side.buf.max_size() - old_size)
+                    throw std::length_error("stream buffer overflow");
                 side.buf.resize(old_size + n);
                 buffer_copy(make_buffer(
                     side.buf.data() + old_size, n),
@@ -527,7 +552,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{this, buffers};
+        return awaitable{state_, index_, std::move(buffers)};
     }
 
     /** Inject data into this stream's peer for reading.
@@ -577,6 +602,11 @@ public:
     std::pair<std::error_code, bool>
     expect(std::string_view expected)
     {
+        auto& side = state_->sides[index_];
+        if(!state_->closed && !side.eof &&
+            side.buf.size() < expected.size())
+            return {error::eof, false};
+
         std::error_code result;
         bool match = false;
         run_blocking()([](
