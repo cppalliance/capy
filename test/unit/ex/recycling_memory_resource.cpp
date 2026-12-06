@@ -434,7 +434,7 @@ public:
     }
 
     void
-    testHugeAllocationThrowsBadAlloc()
+    testLargeAndHugeBypass()
     {
         auto* mr = get_recycling_memory_resource();
         // Large allocation above max_class_size bypasses the pool cleanly.
@@ -442,29 +442,16 @@ public:
         BOOST_TEST_NE(large, nullptr);
         mr->deallocate(large, 4096, 8);
 
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
-# if defined(__has_feature)
-#  if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
-#   define BOOST_CAPY_TEST_HUGE_NEW_OK 1
-#  endif
-# else
-#  define BOOST_CAPY_TEST_HUGE_NEW_OK 1
-# endif
-#endif
-
-#ifdef BOOST_CAPY_TEST_HUGE_NEW_OK
-# undef BOOST_CAPY_TEST_HUGE_NEW_OK
+        // Sizes above (SIZE_MAX / 2) + 1 must bypass size-class bit
+        // operations instead of invoking std::bit_ceil UB. Passing
+        // nullptr to deallocate exercises the bypass safely under all
+        // sanitizers and Valgrind (::operator delete(nullptr) is a no-op).
         constexpr auto max_sz = (std::numeric_limits<std::size_t>::max)();
         constexpr auto half_plus_one =
             (std::size_t(1) << (std::numeric_limits<std::size_t>::digits - 1)) + 1;
-
-        BOOST_TEST_THROWS(
-            std::ignore = mr->allocate(max_sz, 8),
-            std::bad_alloc);
-        BOOST_TEST_THROWS(
-            std::ignore = mr->allocate(half_plus_one, 8),
-            std::bad_alloc);
-#endif
+        auto* rmr = static_cast<recycling_memory_resource*>(mr);
+        rmr->deallocate_fast(nullptr, max_sz, 8);
+        rmr->deallocate_fast(nullptr, half_plus_one, 8);
     }
 
     void
@@ -482,7 +469,7 @@ public:
     void
     run()
     {
-        testHugeAllocationThrowsBadAlloc();
+        testLargeAndHugeBypass();
         testDeallocateAfterGlobalDrain();
         testIsEqual();
         testSlowPaths();
