@@ -1072,6 +1072,8 @@ struct run_async_test
 
     // A dispatch that throws gives the task back destroyed, leaving no
     // work outstanding.
+    BOOST_CAPY_MSVC_WARNING_PUSH
+    BOOST_CAPY_MSVC_WARNING_DISABLE(4702)
     void
     testDispatchThrows()
     {
@@ -1096,6 +1098,7 @@ struct run_async_test
             test_exception);
         BOOST_TEST_EQ(work, 0);
     }
+    BOOST_CAPY_MSVC_WARNING_POP
 
     void
     run()

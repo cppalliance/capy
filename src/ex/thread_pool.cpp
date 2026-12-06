@@ -199,12 +199,11 @@ public:
             {
                 std::lock_guard<pool_slot_mutex> slock(slot.mutex);
                 slot.queue.push(std::move(w));
-                slot.has_work.store(true, std::memory_order_relaxed);
+                // seq_cst store pairs with worker's seq_cst fetch_add on idle_count_
+                // before scanning slots_, avoiding atomic_thread_fence (-Wtsan).
+                slot.has_work.store(true, std::memory_order_seq_cst);
             }
-            // Full fence orders slot store before idle_count_ load against
-            // a worker incrementing idle_count_ before scanning slots_.
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-            if(idle_count_.load(std::memory_order_relaxed) > 0)
+            if(idle_count_.load(std::memory_order_seq_cst) > 0)
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if(idle_count_.load(std::memory_order_relaxed) > 0)
@@ -373,7 +372,7 @@ private:
                     for(std::size_t k = 0; k < num_threads_; ++k)
                     {
                         auto& slot = slots_[(index + k) % num_threads_];
-                        if(!slot.has_work.load(std::memory_order_acquire))
+                        if(!slot.has_work.load(std::memory_order_seq_cst))
                             continue;
                         std::lock_guard<pool_slot_mutex> slock(slot.mutex);
                         w = slot.queue.pop();
