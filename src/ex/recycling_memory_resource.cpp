@@ -259,8 +259,15 @@ recycling_memory_resource::do_deallocate(void* p, std::size_t bytes, std::size_t
 std::pmr::memory_resource*
 get_recycling_memory_resource() noexcept
 {
-    static recycling_memory_resource instance;
-    return &instance;
+    // Never destroyed: static destructors constructed before the first
+    // call may still deallocate through this pointer at process exit.
+    // Placement-new into static storage owns no heap allocation, so
+    // there is nothing to leak.
+    alignas(recycling_memory_resource)
+        static unsigned char storage[sizeof(recycling_memory_resource)];
+    static recycling_memory_resource* const instance =
+        ::new(static_cast<void*>(storage)) recycling_memory_resource();
+    return instance;
 }
 
 } // namespace capy
