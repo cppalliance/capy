@@ -8,7 +8,7 @@
 #
 
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} PREFIX "" FILES
-    CMakeLists.txt bench.cpp allocation.cpp
+    CMakeLists.txt bench.cpp bench_mt.cpp allocation.cpp
     beman/main.cpp
     beman/allocation_tracker.hpp
     beman/awaitable_sender.hpp
@@ -41,6 +41,10 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} PREFIX "" FILES
 add_executable(boost_capy_bench bench.cpp)
 target_link_libraries(boost_capy_bench PRIVATE Boost::capy)
 target_include_directories(boost_capy_bench PRIVATE .)
+
+add_executable(boost_capy_bench_mt bench_mt.cpp)
+target_link_libraries(boost_capy_bench_mt PRIVATE Boost::capy)
+target_include_directories(boost_capy_bench_mt PRIVATE .)
 
 add_executable(boost_capy_bench_allocation allocation.cpp)
 target_link_libraries(boost_capy_bench_allocation PRIVATE Boost::capy)
