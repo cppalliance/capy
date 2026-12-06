@@ -59,6 +59,20 @@ public:
 
         // non-matching codes still differ
         BOOST_TEST(!(make_error_code(error::eof) == std::errc::operation_canceled));
+        BOOST_TEST(!(make_error_code(error::test_failure) == std::errc::operation_canceled));
+
+        // Category singleton remains valid through static destruction
+        static struct exit_probe
+        {
+            std::error_code ec = make_error_code(error::canceled);
+            ~exit_probe()
+            {
+                (void)ec.message();
+                (void)ec.category().name();
+                (void)(ec == std::errc::operation_canceled);
+            }
+        } probe;
+        (void)probe;
     }
 };
 

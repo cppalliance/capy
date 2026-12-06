@@ -13,6 +13,7 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <system_error>
+#include <type_traits>
 
 namespace boost {
 namespace capy {
@@ -83,30 +84,20 @@ namespace capy {
 
 namespace detail {
 
-struct BOOST_CAPY_SYMBOL_VISIBLE
-    cond_cat_type
-    : std::error_category
-{
-    BOOST_CAPY_DECL const char* name(
-        ) const noexcept override;
-    BOOST_CAPY_DECL std::string message(
-        int) const override;
-    BOOST_CAPY_DECL bool equivalent(
-        std::error_code const& ec,
-        int condition) const noexcept override;
-    constexpr cond_cat_type() noexcept = default;
-};
-
-BOOST_CAPY_DECL extern cond_cat_type cond_cat;
+BOOST_CAPY_DECL
+std::error_category const&
+cond_cat() noexcept;
 
 } // detail
 
-/** Create an error_condition from a cond value.
+/** Return an error_condition from a cond value.
 
     @param ev The library condition value.
 
     @return An `std::error_condition` holding `ev` in the library's
         condition category.
+
+    @see @ref cond
 */
 inline
 std::error_condition
@@ -116,7 +107,7 @@ make_error_condition(
     return std::error_condition{
         static_cast<std::underlying_type<
             cond>::type>(ev),
-        detail::cond_cat};
+        detail::cond_cat()};
 }
 
 } // capy
