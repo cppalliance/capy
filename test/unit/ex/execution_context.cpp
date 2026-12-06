@@ -592,8 +592,35 @@ struct execution_context_test
     }
 
     void
+    testUseServiceKeyTypeConflict()
+    {
+        struct base_key_svc : execution_context::service
+        {
+            void shutdown() override {}
+        };
+        struct derived_a : base_key_svc
+        {
+            using key_type = base_key_svc;
+            explicit derived_a(execution_context&) {}
+        };
+        struct derived_b : base_key_svc
+        {
+            using key_type = base_key_svc;
+            explicit derived_b(execution_context&) {}
+        };
+
+        test_io_context ctx;
+        auto& a = ctx.make_service<derived_a>();
+        BOOST_TEST_THROWS(
+            ctx.use_service<derived_b>(),
+            std::invalid_argument);
+        BOOST_TEST(ctx.find_service<base_key_svc>() == &a);
+    }
+
+    void
     run()
     {
+        testUseServiceKeyTypeConflict();
         testSetFrameAllocatorNullptr();
         testShutdownRacesUseService();
         testServiceAfterShutdownStartsShutDown();
