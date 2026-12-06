@@ -9,6 +9,7 @@
 
 // Test that header file is self-contained.
 #include <boost/capy/buffers/make_buffer.hpp>
+#include <boost/capy/concept/buffer_archetype.hpp>
 
 #include "test_suite.hpp"
 
@@ -287,6 +288,20 @@ struct make_buffer_test
             mutable_buffer b = make_buffer(iarr);
             BOOST_TEST_EQ(b.data(), iarr.data());
             BOOST_TEST_EQ(b.size(), 5u * sizeof(int));
+        }
+
+        // Zero-length std::array
+        {
+            std::array<char, 0> zarr{};
+            std::array<char, 0> const czarr{};
+            CAPY_ASSERT_RETURNS(mutable_buffer, zarr);
+            CAPY_ASSERT_RETURNS(const_buffer, czarr);
+            mutable_buffer b = make_buffer(zarr);
+            const_buffer cb = make_buffer(czarr);
+            BOOST_TEST_EQ(b.data(), nullptr);
+            BOOST_TEST_EQ(b.size(), 0u);
+            BOOST_TEST_EQ(cb.data(), nullptr);
+            BOOST_TEST_EQ(cb.size(), 0u);
         }
     }
 
@@ -670,6 +685,52 @@ struct make_buffer_test
     }
 
     void
+    testUserBuffers()
+    {
+        struct user_mutable
+        {
+            char* p;
+            std::size_t n;
+            operator mutable_buffer() const noexcept { return {p, n}; }
+            operator const_buffer() const noexcept { return {p, n}; }
+        };
+
+        struct user_const
+        {
+            char const* p;
+            std::size_t n;
+            operator const_buffer() const noexcept { return {p, n}; }
+        };
+
+        char buf[10]{};
+        user_mutable um{buf, 10};
+        user_const uc{buf, 10};
+
+        CAPY_ASSERT_RETURNS(mutable_buffer, um);
+        CAPY_ASSERT_RETURNS(mutable_buffer, um, 4);
+        CAPY_ASSERT_RETURNS(const_buffer, uc);
+        CAPY_ASSERT_RETURNS(const_buffer, uc, 4);
+        CAPY_ASSERT_RETURNS(mutable_buffer, std::declval<mutable_buffer_archetype const&>());
+        CAPY_ASSERT_RETURNS(const_buffer, std::declval<const_buffer_archetype const&>());
+
+        auto bm = make_buffer(um);
+        BOOST_TEST_EQ(bm.data(), buf);
+        BOOST_TEST_EQ(bm.size(), 10u);
+
+        auto bm2 = make_buffer(um, 4);
+        BOOST_TEST_EQ(bm2.data(), buf);
+        BOOST_TEST_EQ(bm2.size(), 4u);
+
+        auto bc = make_buffer(uc);
+        BOOST_TEST_EQ(bc.data(), buf);
+        BOOST_TEST_EQ(bc.size(), 10u);
+
+        auto bc2 = make_buffer(uc, 4);
+        BOOST_TEST_EQ(bc2.data(), buf);
+        BOOST_TEST_EQ(bc2.size(), 4u);
+    }
+
+    void
     run()
     {
         testMutableBuffer();
@@ -687,6 +748,7 @@ struct make_buffer_test
         testStringLiteral();
         testConstViewAndNonConstIterable();
         testVolatileRejected();
+        testUserBuffers();
     }
 };
 
