@@ -13,15 +13,10 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/buffers.hpp>
-#include <array>
-#include <cstdlib>
-#include <iterator>
+#include <cstddef>
 #include <ranges>
-#include <span>
-#include <string>
 #include <string_view>
 #include <type_traits>
-#include <vector>
 
 BOOST_CAPY_MSVC_WARNING_PUSH
 BOOST_CAPY_MSVC_WARNING_DISABLE(4459)
@@ -32,12 +27,13 @@ namespace capy {
 /** Return the buffer unchanged.
 
     @param b The buffer to return.
-    @return A copy of `b`, referring to the same storage.
+    @return A `mutable_buffer` referring to the same storage.
 */
-[[nodiscard]] inline
+template<MutableBuffer B>
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
-    mutable_buffer const& b) noexcept
+    B const& b) noexcept
 {
     return b;
 }
@@ -50,15 +46,17 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
-[[nodiscard]] inline
+template<MutableBuffer B>
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
-    mutable_buffer const& b,
+    B const& b,
     std::size_t max_size) noexcept
 {
+    mutable_buffer mb(b);
     return mutable_buffer(
-        b.data(),
-        b.size() < max_size ? b.size() : max_size);
+        mb.data(),
+        mb.size() < max_size ? mb.size() : max_size);
 }
 
 /** Return a buffer referring to a region of memory.
@@ -68,7 +66,7 @@ make_buffer(
     @param size The size of the region, in bytes.
     @return A buffer referring to `[data, data + size)`.
 */
-[[nodiscard]] inline
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
     void* data,
@@ -87,7 +85,7 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to `data`.
 */
-[[nodiscard]] inline
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
     void* data,
@@ -102,12 +100,13 @@ make_buffer(
 /** Return the buffer unchanged.
 
     @param b The buffer to return.
-    @return A copy of `b`, referring to the same storage.
+    @return A `const_buffer` referring to the same storage.
 */
-[[nodiscard]] inline
+template<ConstBuffer B>
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
-    const_buffer const& b) noexcept
+    B const& b) noexcept
 {
     return b;
 }
@@ -120,15 +119,17 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to the storage of `b`.
 */
-[[nodiscard]] inline
+template<ConstBuffer B>
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
-    const_buffer const& b,
+    B const& b,
     std::size_t max_size) noexcept
 {
+    const_buffer cb(b);
     return const_buffer(
-        b.data(),
-        b.size() < max_size ? b.size() : max_size);
+        cb.data(),
+        cb.size() < max_size ? cb.size() : max_size);
 }
 
 /** Return a buffer referring to a region of memory.
@@ -138,7 +139,7 @@ make_buffer(
     @param size The size of the region, in bytes.
     @return A buffer referring to `[data, data + size)`.
 */
-[[nodiscard]] inline
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
     void const* data,
@@ -157,7 +158,7 @@ make_buffer(
     @param max_size The maximum size, in bytes, of the result.
     @return A buffer referring to `data`.
 */
-[[nodiscard]] inline
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
     void const* data,
@@ -180,7 +181,7 @@ make_buffer(
     @return A buffer referring to the view's storage.
 */
 template<class CharT, class Traits>
-[[nodiscard]]
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
     std::basic_string_view<CharT, Traits> data) noexcept
@@ -201,7 +202,7 @@ make_buffer(
     @return A buffer referring to the view's storage.
 */
 template<class CharT, class Traits>
-[[nodiscard]]
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
     std::basic_string_view<CharT, Traits> data,
@@ -221,8 +222,7 @@ template<class T>
 concept non_buffer_contiguous_range =
     std::ranges::contiguous_range<T> &&
     std::ranges::sized_range<T> &&
-    !std::convertible_to<T, const_buffer> &&
-    !std::convertible_to<T, mutable_buffer> &&
+    !ConstBuffer<std::remove_cvref_t<T>> &&
     std::is_trivially_copyable_v<std::ranges::range_value_t<T>> &&
     !std::is_volatile_v<std::remove_reference_t<
         std::ranges::range_reference_t<T>>>;
@@ -261,7 +261,7 @@ concept const_contiguous_range =
     @return A buffer referring to the range's storage.
 */
 template<detail::mutable_contiguous_range T>
-[[nodiscard]]
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(T&& data) noexcept
 {
@@ -282,7 +282,7 @@ make_buffer(T&& data) noexcept
     @return A buffer referring to the range's storage.
 */
 template<detail::mutable_contiguous_range T>
-[[nodiscard]]
+[[nodiscard]] constexpr
 mutable_buffer
 make_buffer(
     T&& data,
@@ -296,7 +296,7 @@ make_buffer(
 
 /** Return a buffer from a const contiguous range.
 
-    Accepts any sized, contiguous range of trivially-copyable
+    Accepts any sized, contiguous range of trivially copyable
     elements with const access, including const `std::vector`,
     `std::array`, `std::string`, `std::span`, `boost::span`, and
     string literals. The returned buffer refers to the range's
@@ -312,7 +312,7 @@ make_buffer(
     @return A buffer referring to the range's storage.
 */
 template<detail::const_contiguous_range T>
-[[nodiscard]]
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(T&& data) noexcept
 {
@@ -333,7 +333,7 @@ make_buffer(T&& data) noexcept
     @return A buffer referring to the range's storage.
 */
 template<detail::const_contiguous_range T>
-[[nodiscard]]
+[[nodiscard]] constexpr
 const_buffer
 make_buffer(
     T&& data,
