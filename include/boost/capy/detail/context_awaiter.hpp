@@ -15,6 +15,7 @@
 #include <boost/capy/concept/context_awaitable.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/results.hpp>
 
 #include <coroutine>
 #include <type_traits>
@@ -115,7 +116,22 @@ struct context_awaiter
 
         @return The awaitable's `await_resume` result, unchanged.
     */
+    [[nodiscard]] decltype(auto) await_resume()
+        requires detail::is_results_v<decltype(std::declval<A&>().await_resume())>
+    {
+#ifndef NDEBUG
+        BOOST_CAPY_ASSERT(!p_->environment()->is_parked());
+#endif
+        set_current_frame_allocator(p_->environment()->frame_allocator);
+        return a_.await_resume();
+    }
+
+    /** Reinstall the frame allocator and return the awaitable's result.
+
+        @return The awaitable's `await_resume` result, unchanged.
+    */
     decltype(auto) await_resume()
+        requires (!detail::is_results_v<decltype(std::declval<A&>().await_resume())>)
     {
 #ifndef NDEBUG
         BOOST_CAPY_ASSERT(!p_->environment()->is_parked());
