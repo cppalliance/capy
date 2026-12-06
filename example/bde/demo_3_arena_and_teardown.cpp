@@ -1,0 +1,373 @@
+//
+// Copyright (c) 2026 Vinnie Falco (vinnie.falco@gmail.com)
+//
+// Distributed under the Boost Software License, Version 1.0. (See accompanying
+// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+//
+// Official repository: https://github.com/cppalliance/capy
+//
+
+// Demo 3: bslma-Style Arena Propagation & Mid-Flight Teardown
+//
+// Part A proves that task<T> stays 8 bytes with zero Allocator/Env template
+// parameters while run_async(..., &arena) and co_await run(&sub_arena)(...)
+// route coroutine frame allocations cleanly through pmr arenas.
+// Part B suspends root -> a -> b -> c on test::stream::read_some() and tears
+// down the execution context mid-flight, verifying innermost-first RAII
+// destruction (c, b, a, handler) and zero leaked arena blocks.
+
+#include "bde_legacy_tu.hpp"
+
+#include <boost/capy/buffers.hpp>
+#include <boost/capy/concept/executor.hpp>
+#include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/recycling_memory_resource.hpp>
+#include <boost/capy/ex/run.hpp>
+#include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/this_coro.hpp>
+#include <boost/capy/ex/thread_pool.hpp>
+#include <boost/capy/ex/work.hpp>
+#include <boost/capy/task.hpp>
+#include <boost/capy/test/stream.hpp>
+
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <memory_resource>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace capy = boost::capy;
+
+// Logical-vs-physical separation: task<T> encodes neither Allocator nor Environment.
+static_assert(sizeof(capy::task<int>) == sizeof(void*));
+static_assert(sizeof(capy::task<void>) == sizeof(void*));
+
+namespace {
+
+// Single-threaded work_queue loop for deterministic mid-flight test::stream teardown.
+class loop_context : public capy::execution_context
+{
+    capy::work_queue queue_;
+    std::thread::id owner_{};
+
+public:
+    class executor_type;
+
+    loop_context()
+        : execution_context(this)
+    {
+    }
+
+    ~loop_context()
+    {
+        owner_ = {};
+        shutdown();
+        queue_.clear();
+        destroy();
+        queue_.clear();
+    }
+
+    loop_context(loop_context const&) = delete;
+    loop_context& operator=(loop_context const&) = delete;
+
+    void run()
+    {
+        owner_ = std::this_thread::get_id();
+        while(auto item = queue_.pop())
+            item.resume();
+        owner_ = {};
+    }
+
+    bool running_in_this_thread() const noexcept
+    {
+        return std::this_thread::get_id() == owner_;
+    }
+
+    void enqueue(capy::work_item&& w)
+    {
+        if(is_shutdown())
+        {
+            w.reset();
+            return;
+        }
+        queue_.push(std::move(w));
+    }
+
+    executor_type get_executor() noexcept;
+};
+
+class loop_context::executor_type
+{
+    friend class loop_context;
+    loop_context* ctx_ = nullptr;
+
+    explicit executor_type(loop_context& ctx) noexcept
+        : ctx_(&ctx)
+    {
+    }
+
+public:
+    executor_type() = default;
+
+    capy::execution_context& context() const noexcept
+    {
+        return *ctx_;
+    }
+
+    void on_work_started() const noexcept {}
+    void on_work_finished() const noexcept {}
+
+    std::coroutine_handle<> dispatch(capy::coro_chain&& c) const
+    {
+        if(ctx_->running_in_this_thread())
+            return c.release_handle();
+        post(std::move(c));
+        return std::noop_coroutine();
+    }
+
+    void post(capy::work_item&& w) const
+    {
+        ctx_->enqueue(std::move(w));
+    }
+
+    bool operator==(executor_type const& other) const noexcept
+    {
+        return ctx_ == other.ctx_;
+    }
+};
+
+inline loop_context::executor_type
+loop_context::get_executor() noexcept
+{
+    return executor_type{*this};
+}
+
+static_assert(capy::Executor<loop_context::executor_type>);
+
+// ---------------- Part A: Arena Propagation ----------------
+
+void check(bool cond) noexcept
+{
+    if(!cond)
+        std::abort();
+}
+
+capy::task<int> leaf_c(std::pmr::memory_resource* expected)
+{
+    auto* cur = co_await capy::this_coro::frame_allocator;
+    check(cur == expected);
+    co_return 7;
+}
+
+capy::task<int> middle_b(std::pmr::memory_resource* expected)
+{
+    auto* cur = co_await capy::this_coro::frame_allocator;
+    check(cur == expected);
+    int v = co_await leaf_c(expected);
+    co_return v * 3;
+}
+
+capy::task<int> outer_a(
+    std::pmr::memory_resource* outer_expected,
+    std::pmr::memory_resource* inner_arena)
+{
+    auto* cur = co_await capy::this_coro::frame_allocator;
+    check(cur == outer_expected);
+
+    // Override frame allocator for the inner subtree without changing task<int>.
+    int v = co_await capy::run(inner_arena)(middle_b(inner_arena));
+
+    // Caller's frame allocator is restored automatically after co_await run(...).
+    auto* restored = co_await capy::this_coro::frame_allocator;
+    check(restored == outer_expected);
+    co_return v + 1;
+}
+
+void test_arena_propagation()
+{
+    std::array<std::byte, 4096> outer_buf{};
+    std::array<std::byte, 4096> inner_buf{};
+    bde_demo::counting_pmr_arena arena(outer_buf.data(), outer_buf.size());
+    bde_demo::counting_pmr_arena sub_arena(inner_buf.data(), inner_buf.size());
+
+    capy::thread_pool pool(2);
+    auto ex = pool.get_executor();
+
+    std::atomic<int> result{0};
+    capy::run_async(ex, &arena, [&result](int v) noexcept {
+        result.store(v, std::memory_order_relaxed);
+    })(outer_a(&arena, &sub_arena));
+
+    pool.join();
+
+    assert(result.load() == 22);
+    // outer_arena: run_async_op + outer_a frame (>= 2 allocs)
+    assert(arena.allocs() >= 2);
+    assert(arena.in_use() == 0);
+    assert(arena.allocs() == arena.deallocs());
+    assert(arena.heap_fallbacks() == 0);
+
+    // sub_arena: run wrapper + middle_b frame + leaf_c frame (>= 2 allocs)
+    assert(sub_arena.allocs() >= 2);
+    assert(sub_arena.in_use() == 0);
+    assert(sub_arena.allocs() == sub_arena.deallocs());
+    assert(sub_arena.heap_fallbacks() == 0);
+
+    // Warmup + steady-state with Capy's recycling_memory_resource.
+    auto* rmr = capy::get_recycling_memory_resource();
+    std::atomic<int> steady_sum{0};
+    for(int i = 0; i < 64; ++i)
+    {
+        capy::thread_pool p(1);
+        auto pex = p.get_executor();
+        capy::run_async(pex, rmr, [&steady_sum](int v) noexcept {
+            steady_sum.fetch_add(v, std::memory_order_relaxed);
+        })(leaf_c(rmr));
+        p.join();
+    }
+    assert(steady_sum.load() == 64 * 7);
+
+    std::cout << "[Demo 3a] sizeof(task<int>)=" << sizeof(capy::task<int>)
+              << "B, outer arena allocs=" << arena.allocs()
+              << " (peak=" << arena.peak_bytes()
+              << "B), sub-arena allocs=" << sub_arena.allocs()
+              << " (peak=" << sub_arena.peak_bytes()
+              << "B), 0 OS heap calls, 0 leaked\n";
+}
+
+// ---------------- Part B: Innermost-First Mid-Flight Teardown ----------------
+
+struct raii_note
+{
+    std::vector<std::string>* log = nullptr;
+    char const* label = nullptr;
+
+    raii_note(std::vector<std::string>& l, char const* w) noexcept
+        : log(&l)
+        , label(w)
+    {
+    }
+
+    raii_note(raii_note&& other) noexcept
+        : log(std::exchange(other.log, nullptr))
+        , label(other.label)
+    {
+    }
+
+    raii_note(raii_note const&) = delete;
+    raii_note& operator=(raii_note const&) = delete;
+    raii_note& operator=(raii_note&&) = delete;
+
+    ~raii_note()
+    {
+        if(log)
+            log->emplace_back(label);
+    }
+};
+
+capy::task<void> teardown_c(
+    raii_note param,
+    capy::test::stream& s,
+    std::vector<std::string>& log)
+{
+    (void)param;
+    raii_note local(log, "c local");
+    std::array<char, 16> buf{};
+    auto [ec, n] = co_await s.read_some(
+        capy::mutable_buffer(buf.data(), buf.size()));
+    (void)ec;
+    (void)n;
+}
+
+capy::task<void> teardown_b(
+    raii_note param,
+    capy::test::stream& s,
+    std::vector<std::string>& log)
+{
+    (void)param;
+    raii_note local(log, "b local");
+    co_await teardown_c(raii_note(log, "c param"), s, log);
+}
+
+capy::task<void> teardown_a(
+    raii_note param,
+    capy::test::stream& s,
+    std::vector<std::string>& log)
+{
+    (void)param;
+    raii_note local(log, "a local");
+    co_await teardown_b(raii_note(log, "b param"), s, log);
+}
+
+void test_midflight_teardown()
+{
+    std::array<std::byte, 4096> storage{};
+    bde_demo::counting_pmr_arena arena(storage.data(), storage.size());
+    std::vector<std::string> log;
+    bool completion_called = false;
+
+    {
+        auto [client, peer] = capy::test::make_stream_pair();
+        {
+            loop_context loop;
+            auto ex = loop.get_executor();
+
+            capy::run_async(
+                ex,
+                &arena,
+                [h = raii_note(log, "handler"), &completion_called]() noexcept {
+                    (void)h;
+                    completion_called = true;
+                },
+                [](std::exception_ptr) noexcept {
+                    assert(false);
+                })(teardown_a(raii_note(log, "a param"), client, log));
+
+            // Run until root -> a -> b -> c suspends at client.read_some().
+            loop.run();
+            assert(arena.in_use() > 0);
+            assert(!completion_called);
+
+            // Dropping peer wakes client and posts the parked coro_chain
+            // into loop's work_queue; destroying loop tears down mid-flight.
+            {
+                auto drop_peer = std::move(peer);
+            }
+        }
+    }
+
+    assert(!completion_called);
+    std::vector<std::string> const expected{
+        "c local",
+        "c param",
+        "b local",
+        "b param",
+        "a local",
+        "a param",
+        "handler"
+    };
+    assert(log == expected);
+    assert(arena.in_use() == 0);
+    assert(arena.allocs() == arena.deallocs());
+    assert(arena.heap_fallbacks() == 0);
+
+    std::cout << "[Demo 3b] Mid-flight teardown of root->a->b->c: "
+              << "destroyed strictly innermost-first (" << log.size()
+              << " guards), 0 leaked\n";
+}
+
+} // namespace
+
+int main()
+{
+    test_arena_propagation();
+    test_midflight_teardown();
+    return 0;
+}
