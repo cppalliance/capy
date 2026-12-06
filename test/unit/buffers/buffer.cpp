@@ -14,6 +14,7 @@
 #include <boost/capy.hpp>
 #include <boost/capy/detail/consuming_buffers.hpp>
 #include <array>
+#include <list>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -779,6 +780,64 @@ struct buffer_test
         }
     }
 
+    void testConstexpr()
+    {
+        static constexpr char data[] = "hello";
+        constexpr const_buffer cb(data, 5);
+        static_assert(cb.size() == 5);
+        static_assert(cb.data() == data);
+        static_assert(buffer_size(cb) == 5);
+        static_assert(!buffers_empty(cb));
+        static_assert(buffers_count(cb) == 1);
+        static_assert(buffers_front(cb).size() == 5);
+
+        constexpr std::array<const_buffer, 2> cbs{{
+            const_buffer(data, 2),
+            const_buffer(data + 2, 3) }};
+        static_assert(buffer_size(cbs) == 5);
+        static_assert(!buffers_empty(cbs));
+        static_assert(buffers_count(cbs) == 2);
+        static_assert(buffers_front(cbs).size() == 2);
+
+        constexpr const_buffer empty_cb{};
+        static_assert(buffer_size(empty_cb) == 0);
+        static_assert(buffers_empty(empty_cb));
+        static_assert(buffers_count(empty_cb) == 1);
+
+        constexpr auto from_sv = make_buffer(std::string_view("hi"));
+        static_assert(from_sv.size() == 2);
+        static_assert(buffer_size(from_sv) == 2);
+
+        constexpr auto test_mut = []() {
+            char local[4] = {'a', 'b', 'c', 'd'};
+            mutable_buffer mb(local, 4);
+            return buffer_size(mb) == 4 &&
+                !buffers_empty(mb) &&
+                buffers_count(mb) == 1 &&
+                buffers_front(mb).size() == 4;
+        };
+        static_assert(test_mut());
+    }
+
+    void testBuffersCount()
+    {
+        char data[8] = "abcdefg";
+        BOOST_TEST_EQ(buffers_count(const_buffer(data, 4)), 1u);
+        BOOST_TEST_EQ(buffers_count(mutable_buffer(data, 4)), 1u);
+
+        std::array<const_buffer, 3> arr{{
+            {data, 2}, {data + 2, 0}, {data + 2, 5} }};
+        BOOST_TEST_EQ(buffers_count(arr), 3u);
+
+        std::list<const_buffer> lst(arr.begin(), arr.end());
+        BOOST_TEST_EQ(buffers_count(lst), 3u);
+
+        // Sentinel-terminated non-common range
+        auto pred = [](const_buffer b) { return b.size() > 0; };
+        auto view = arr | std::views::take_while(pred);
+        BOOST_TEST_EQ(buffers_count(view), 1u);
+    }
+
     void run()
     {
         testBuffers();
@@ -788,6 +847,8 @@ struct buffer_test
         testUserBuffer();
         testEmpty();
         testViews();
+        testConstexpr();
+        testBuffersCount();
     }
 };
 

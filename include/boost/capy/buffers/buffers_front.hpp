@@ -37,10 +37,10 @@ constexpr struct
 
         @return The first buffer in `bs`, or an empty buffer if none.
     */
-    template<MutableBufferSequence MutableBufferSequence>
-    mutable_buffer
+    template<MutableBufferSequence MB>
+    constexpr mutable_buffer
     operator()(
-        MutableBufferSequence const& bs) const noexcept
+        MB const& bs) const noexcept
     {
         auto const it = buffer_sequence_begin(bs);
         if(it != buffer_sequence_end(bs))
@@ -54,10 +54,10 @@ constexpr struct
 
         @return The first buffer in `bs`, or an empty buffer if none.
     */
-    template<ConstBufferSequence ConstBufferSequence>
-    const_buffer
+    template<ConstBufferSequence CB>
+    constexpr const_buffer
     operator()(
-        ConstBufferSequence const& bs) const noexcept
+        CB const& bs) const noexcept
     {
         auto const it = buffer_sequence_begin(bs);
         if(it != buffer_sequence_end(bs))

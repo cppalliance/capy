@@ -24,12 +24,6 @@
 // https://www.boost.org/doc/libs/1_65_0/doc/html/boost_asio/reference/ConstBufferSequence.html
 
 namespace boost {
-
-namespace asio {
-class const_buffer;
-class mutable_buffer;
-} // asio
-
 namespace capy {
 
 class const_buffer;
@@ -48,7 +42,7 @@ class mutable_buffer;
 */
 class mutable_buffer
 {
-    unsigned char* p_ = nullptr;
+    void* p_ = nullptr;
     std::size_t n_ = 0;
 
 public:
@@ -83,7 +77,7 @@ public:
     */
     constexpr mutable_buffer(
         void* data, std::size_t size) noexcept
-        : p_(static_cast<unsigned char*>(data))
+        : p_(data)
         , n_(size)
     {
     }
@@ -115,13 +109,16 @@ public:
 
         @return A reference to `*this`.
     */
-    mutable_buffer&
+    constexpr mutable_buffer&
     operator+=(std::size_t n) noexcept
     {
-        if( n > n_)
+        if(n > n_)
             n = n_;
-        p_ += n;
-        n_ -= n;
+        if(n != 0)
+        {
+            p_ = static_cast<unsigned char*>(p_) + n;
+            n_ -= n;
+        }
         return *this;
     }
 };
@@ -139,7 +136,7 @@ public:
 */
 class const_buffer
 {
-    unsigned char const* p_ = nullptr;
+    void const* p_ = nullptr;
     std::size_t n_ = 0;
 
 public:
@@ -173,7 +170,7 @@ public:
     */
     constexpr const_buffer(
         void const* data, std::size_t size) noexcept
-        : p_(static_cast<unsigned char const*>(data))
+        : p_(data)
         , n_(size)
     {
     }
@@ -184,7 +181,7 @@ public:
     */
     constexpr const_buffer(
         mutable_buffer const& b) noexcept
-        : p_(static_cast<unsigned char const*>(b.data()))
+        : p_(b.data())
         , n_(b.size())
     {
     }
@@ -216,13 +213,16 @@ public:
 
         @return A reference to `*this`.
     */
-    const_buffer&
+    constexpr const_buffer&
     operator+=(std::size_t n) noexcept
     {
-        if( n > n_)
+        if(n > n_)
             n = n_;
-        p_ += n;
-        n_ -= n;
+        if(n != 0)
+        {
+            p_ = static_cast<unsigned char const*>(p_) + n;
+            n_ -= n;
+        }
         return *this;
     }
 };
@@ -361,7 +361,7 @@ constexpr struct
         @return A pointer to `b`.
     */
     template<ConstBuffer ConvertibleToBuffer>
-    auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
+    constexpr auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
     {
         return std::addressof(b);
     }
@@ -374,7 +374,7 @@ constexpr struct
     */
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
-    auto operator()(BS const& bs) const noexcept
+    constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::begin(bs);
     }
@@ -387,7 +387,7 @@ constexpr struct
     */
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
-    auto operator()(BS& bs) const noexcept
+    constexpr auto operator()(BS& bs) const noexcept
     {
         return std::ranges::begin(bs);
     }
@@ -406,7 +406,7 @@ constexpr struct
         @return A pointer one past `b`.
     */
     template<ConstBuffer ConvertibleToBuffer>
-    auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
+    constexpr auto operator()(ConvertibleToBuffer const& b) const noexcept -> ConvertibleToBuffer const*
     {
         return std::addressof(b) + 1;
     }
@@ -419,7 +419,7 @@ constexpr struct
     */
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
-    auto operator()(BS const& bs) const noexcept
+    constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::end(bs);
     }
@@ -432,7 +432,7 @@ constexpr struct
     */
     template<ConstBufferSequence BS>
         requires (!ConstBuffer<BS>)
-    auto operator()(BS& bs) const noexcept
+    constexpr auto operator()(BS& bs) const noexcept
     {
         return std::ranges::end(bs);
     }
@@ -517,31 +517,6 @@ constexpr struct
 #endif
 } buffers_empty {};
 
-namespace detail {
-
-template<class It>
-auto
-length_impl(It first, It last, int)
-    -> decltype(static_cast<std::size_t>(last - first))
-{
-    return static_cast<std::size_t>(last - first);
-}
-
-template<class It>
-std::size_t
-length_impl(It first, It last, long)
-{
-    std::size_t n = 0;
-    while(first != last)
-    {
-        ++first;
-        ++n;
-    }
-    return n;
-}
-
-} // detail
-
 /** Return the number of buffer elements in a sequence.
 
     Counts the number of individual buffer objects, not bytes.
@@ -549,7 +524,9 @@ length_impl(It first, It last, long)
     distance from `buffer_sequence_begin` to `buffer_sequence_end`.
 
     @par Exception Safety
-    Throws only what the sequence's iterator operations throw.
+    Calls `std::terminate` if `buffer_sequence_begin` or
+    `buffer_sequence_end` throws; otherwise propagates exceptions
+    thrown by iterator traversal.
 
     @param bs The buffer sequence.
 
@@ -558,11 +535,11 @@ length_impl(It first, It last, long)
     @see @ref buffer_size
 */
 template<ConstBufferSequence CB>
-std::size_t
+constexpr std::size_t
 buffers_count(CB const& bs)
 {
-    return detail::length_impl(
-        buffer_sequence_begin(bs), buffer_sequence_end(bs), 0);
+    return static_cast<std::size_t>(std::ranges::distance(
+        buffer_sequence_begin(bs), buffer_sequence_end(bs)));
 }
 
 /// Names `mutable_buffer` for a mutable sequence, `const_buffer` otherwise.
