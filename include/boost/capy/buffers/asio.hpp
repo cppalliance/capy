@@ -15,6 +15,7 @@
 #include <boost/asio/buffer.hpp>
 
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <iterator>
 #include <type_traits>
@@ -228,6 +229,9 @@ public:
     };
 
     template<class BS>
+        requires (!std::same_as<
+            std::remove_cvref_t<BS>, buffer_sequence_adaptor>) &&
+            std::constructible_from<BufferSequence, BS>
     explicit buffer_sequence_adaptor(BS&& bs)
         noexcept(std::is_nothrow_constructible_v<
             BufferSequence, BS&&>)
