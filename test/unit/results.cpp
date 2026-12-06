@@ -10,6 +10,8 @@
 // Test that header file is self-contained.
 #include <boost/capy/results.hpp>
 
+#include <boost/capy/detail/results_combinators.hpp>
+#include <memory>
 #include <string>
 #include <tuple>
 
@@ -203,6 +205,44 @@ struct results_test
             std::tuple<int, std::error_code>>);
         static_assert(!detail::is_results_v<std::tuple<>>);
         static_assert(!detail::is_results_v<std::error_code>);
+
+        // cv/ref-qualified results are still recognized
+        static_assert(detail::is_results_v<results<int> const>);
+        static_assert(detail::is_results_v<results<int>&>);
+        static_assert(detail::is_results_v<results<int> const&>);
+        static_assert(detail::is_results_v<results<int>&&>);
+
+        // Void-payload detection distinguishes results<> from results<std::tuple<>>
+        static_assert(detail::is_void_results_v<results<>>);
+        static_assert(detail::is_void_results_v<results<> const&>);
+        static_assert(!detail::is_void_results_v<results<std::tuple<>>>);
+        static_assert(!detail::is_void_results_v<results<int>>);
+
+        // extract_results_payload is noexcept for nothrow-movable payloads
+        static_assert(noexcept(detail::extract_results_payload(
+            std::declval<results<std::size_t>&&>())));
+        static_assert(noexcept(detail::extract_results_payload(
+            std::declval<results<int, double>&&>())));
+    }
+
+    void
+    testMoveOnlyAndNonDefault()
+    {
+        struct non_default
+        {
+            int x;
+            explicit non_default(int v) noexcept : x(v) {}
+        };
+
+        results<std::unique_ptr<int>> r1{
+            std::error_code(), std::make_unique<int>(7)};
+        auto p = detail::extract_results_payload(std::move(r1));
+        BOOST_TEST(p != nullptr);
+        BOOST_TEST_EQ(*p, 7);
+
+        results<non_default> r2{std::error_code(), non_default{11}};
+        auto nd = detail::extract_results_payload(std::move(r2));
+        BOOST_TEST_EQ(nd.x, 11);
     }
 
     void
@@ -217,6 +257,7 @@ struct results_test
         testApply();
         testTupleInterop();
         testTraits();
+        testMoveOnlyAndNonDefault();
     }
 };
 
