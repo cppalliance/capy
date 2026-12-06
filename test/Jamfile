@@ -9,5 +9,6 @@
 #
 
 build-project unit ;
+build-project cxx17 ;
 build-project no_rtti ;
 build-project doc ;

@@ -194,10 +194,14 @@
 #endif
 
 // Heap elision: compiler may allocate elided coroutine frames on the caller's frame
-#if __has_cpp_attribute(clang::coro_await_elidable)
-#define BOOST_CAPY_CORO_AWAIT_ELIDABLE [[clang::coro_await_elidable]]
+#if defined(__has_cpp_attribute)
+# if __has_cpp_attribute(clang::coro_await_elidable)
+#  define BOOST_CAPY_CORO_AWAIT_ELIDABLE [[clang::coro_await_elidable]]
+# else
+#  define BOOST_CAPY_CORO_AWAIT_ELIDABLE
+# endif
 #else
-#define BOOST_CAPY_CORO_AWAIT_ELIDABLE
+# define BOOST_CAPY_CORO_AWAIT_ELIDABLE
 #endif
 
 #if defined(_MSC_VER) && !defined(__clang__)
