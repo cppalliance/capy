@@ -1131,8 +1131,33 @@ struct run_test
 #endif
 
     void
+    testRunMemoryResourceSetsTlsOnCustomTaskEntry()
+    {
+        int dispatch_count = 0;
+        test_executor ex(dispatch_count);
+        std::pmr::monotonic_buffer_resource outer_mr;
+        std::pmr::monotonic_buffer_resource inner_mr;
+        std::pmr::memory_resource* seen = nullptr;
+
+        auto child = [](std::pmr::memory_resource*& out) -> custom_task<void>
+        {
+            out = get_current_frame_allocator();
+            co_return;
+        };
+
+        auto parent = [&](std::pmr::memory_resource*& out) -> task<void>
+        {
+            co_await capy::run(&inner_mr)(child(out));
+        };
+
+        run_async(ex, &outer_mr)(parent(seen));
+        BOOST_TEST(seen == &inner_mr);
+    }
+
+    void
     run()
     {
+        testRunMemoryResourceSetsTlsOnCustomTaskEntry();
         testCustomTaskType();
         testCustomTaskTypeVoid();
         testExWithStopToken();
