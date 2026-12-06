@@ -597,12 +597,75 @@ struct async_waker_test
         BOOST_TEST_EQ(down, 1);
     }
 
+    // Destroying a waiting frame concurrently with wake() must not
+    // double-destroy the stop callback or read freed awaiter state.
+    void testDestroyWaitingFrameRacesWake()
+    {
+        struct discard_executor
+        {
+            bool operator==(discard_executor const&) const noexcept
+            {
+                return true;
+            }
+            test_io_context& context() const noexcept
+            {
+                return default_test_io_context();
+            }
+            void on_work_started() const noexcept {}
+            void on_work_finished() const noexcept {}
+            std::coroutine_handle<> dispatch(coro_chain&& c) const noexcept
+            {
+                std::ignore = c.release_handle();
+                return std::noop_coroutine();
+            }
+            void post(coro_chain&& c) const noexcept
+            {
+                std::ignore = c.release_handle();
+            }
+        };
+
+        discard_executor ex;
+        for(int i = 0; i < 2000; ++i)
+        {
+            async_waker waker;
+            std::stop_source ss;
+            auto t = [](async_waker& wk) -> task<void>
+            {
+                std::ignore = co_await wk.wait();
+            }(waker);
+            auto h = t.handle();
+            t.release();
+            chain_state st;
+            await_context env;
+            env.executor = executor_ref(ex);
+            env.chain = &st;
+            env.stop_token = ss.get_token();
+            h.promise().set_environment(&env);
+            h.resume();
+
+            std::atomic<bool> ready{false};
+            std::atomic<bool> go{false};
+            std::thread waker_thread([&] {
+                ready.store(true, std::memory_order_release);
+                while(!go.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+                waker.wake();
+            });
+            while(!ready.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            go.store(true, std::memory_order_release);
+            h.destroy();
+            waker_thread.join();
+        }
+    }
+
     void run()
     {
         testStopClaimedWaiterOutlivesWaker();
         testWakeClaimedWaiterOutlivesWaker();
         testDestroyWakerCancelsWaiter();
         testDestroyWaitingFrame();
+        testDestroyWaitingFrameRacesWake();
         testStopAfterWakerDestroyed();
         testStopAfterWakeAndWakerDestroyed();
         testWokenWaiterDestroyedThenWakerDestroyed();
