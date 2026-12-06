@@ -65,27 +65,30 @@ capy::task<capy::results<int>> load_port(std::string_view key)
 // end::consume_results[]
 
 // tag::handle_both[]
+capy::task<> check_config(std::string_view key)
+{
+    try
+    {
+        auto [ec, port] = co_await load_port(key);
+        if (ec == std::errc::no_such_file_or_directory)
+            std::cout << "[" << key << "] not configured\n";
+        else if (ec)
+            std::cout << "[" << key << "] error: " << ec.message() << "\n";
+        else
+            std::cout << "[" << key << "] port = " << port << "\n";
+    }
+    catch (std::exception const& e)
+    {
+        std::cout << "[" << key << "] exception: " << e.what() << "\n";
+    }
+}
+
 capy::task<> inspect_configs()
 {
     static constexpr std::array<std::string_view, 4> keys{
         "port", "empty", "missing", "corrupt"};
     for (std::string_view key : keys)
-    {
-        try
-        {
-            auto [ec, port] = co_await load_port(key);
-            if (ec == std::errc::no_such_file_or_directory)
-                std::cout << "[" << key << "] not configured\n";
-            else if (ec)
-                std::cout << "[" << key << "] error: " << ec.message() << "\n";
-            else
-                std::cout << "[" << key << "] port = " << port << "\n";
-        }
-        catch (std::exception const& e)
-        {
-            std::cout << "[" << key << "] exception: " << e.what() << "\n";
-        }
-    }
+        co_await check_config(key);
 }
 // end::handle_both[]
 

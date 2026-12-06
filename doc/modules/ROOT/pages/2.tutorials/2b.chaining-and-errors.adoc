@@ -103,7 +103,7 @@ Any other error code is forwarded up to `load_port`'s caller via `co_return {ec,
 
 == Expected Errors vs. Exceptions Across `co_await`
 
-Finally, look at how `inspect_configs` handles both channels together:
+Finally, look at how `check_config` and `inspect_configs` handle both channels together:
 
 [source,cpp]
 ----
@@ -111,16 +111,16 @@ include::example$programs/tutorial_chaining_errors.cpp[tag=handle_both]
 ----
 
 Routine outcomes (`"port"`, `"empty"`, and `"missing"`) are handled with ordinary `if`/`else` checks on `ec`, including comparing `ec == std::errc::no_such_file_or_directory`.
-When `"corrupt"` throws `std::runtime_error` inside `read_config`, `load_port` never catches it - `task`'s promise captures the exception and rethrows it when `inspect_configs` evaluates `co_await load_port(key)`.
+When `"corrupt"` throws `std::runtime_error` inside `read_config`, `load_port` never catches it - `task`'s promise captures the exception and rethrows it when `check_config` evaluates `co_await load_port(key)`.
 Inside a coroutine chain, `try`/`catch` works across `co_await` just like synchronous {cpp}.
 
 Remember the boundary at the top of the chain: if an unhandled exception escapes the root task passed to `run_async`, there is no `co_await` caller left to catch it.
-Either catch unexpected exceptions inside your root coroutine as shown here, or pass an exception handler `(std::exception_ptr ep)` to `run_async` - otherwise `std::terminate()` is called.
+Either catch unexpected exceptions inside your coroutine chain as shown here, or pass an exception handler `(std::exception_ptr ep)` to `run_async` - otherwise `std::terminate()` is called.
 
 == Try It Yourself
 
-1. Add a `"bad_number"` key to `read_config` that returns `{std::error_code{}, "abc"}`. Run the program and observe what happens when `std::stoi` throws `std::invalid_argument` inside `parse_port`: it propagates straight through `load_port` and lands in `inspect_configs`'s `catch` block.
-2. Add an exception handler as a third argument to `capy::run_async` in `main`, remove the `try`/`catch` from `inspect_configs`, and see how unhandled exceptions reach the launcher instead.
+1. Add a `"bad_number"` key to `read_config` that returns `{std::error_code{}, "abc"}`. Run the program and observe what happens when `std::stoi` throws `std::invalid_argument` inside `parse_port`: it propagates straight through `load_port` and lands in `check_config`'s `catch` block.
+2. Add an exception handler as a third argument to `capy::run_async` in `main`, remove the `try`/`catch` from `check_config`, and see how unhandled exceptions reach the launcher instead.
 
 == Next
 
