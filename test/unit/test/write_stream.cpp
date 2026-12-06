@@ -343,8 +343,31 @@ public:
     }
 
     void
+    testMaxWriteSizeZeroAndExpectRollback()
+    {
+        fuse f;
+        auto r = f.inert([&](fuse&) -> task<> {
+            write_stream ws(f, 0);
+            auto [ec, n] = co_await ws.write_some(make_buffer("ab", 2));
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 1u);
+            BOOST_TEST_EQ(ws.data(), "a");
+
+            // Mismatch in expect() clears expectation so subsequent writes succeed
+            auto eec = ws.expect("z");
+            BOOST_TEST(eec == error::test_failure);
+            auto [ec2, n2] = co_await ws.write_some(make_buffer("b", 1));
+            BOOST_TEST(!ec2);
+            BOOST_TEST_EQ(n2, 1u);
+            BOOST_TEST_EQ(ws.data(), "ab");
+        });
+        BOOST_TEST(r.success);
+    }
+
+    void
     run()
     {
+        testMaxWriteSizeZeroAndExpectRollback();
         testConstruct();
         testWriteSome();
         testWriteSomeMultiple();

@@ -22,8 +22,12 @@
 #include <boost/capy/test/fuse.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 
 namespace boost {
 namespace capy {
@@ -82,7 +86,7 @@ public:
         fuse f = {},
         std::size_t max_write_size = std::size_t(-1)) noexcept
         : f_(std::move(f))
-        , max_write_size_(max_write_size)
+        , max_write_size_(max_write_size > 0 ? max_write_size : 1)
     {
     }
 
@@ -111,7 +115,10 @@ public:
     expect(std::string_view sv)
     {
         expect_.assign(sv);
-        return consume_match_();
+        auto ec = consume_match_();
+        if(ec)
+            expect_.clear();
+        return ec;
     }
 
     /** Return the number of bytes written.
@@ -169,7 +176,7 @@ public:
     auto
     write_some(CB buffers)
     {
-        struct awaitable
+        struct [[nodiscard]] awaitable
         {
             write_stream* self_;
             CB buffers_;
@@ -209,6 +216,8 @@ public:
                 n = (std::min)(n, self_->max_write_size_);
 
                 std::size_t const old_size = self_->data_.size();
+                if(n > self_->data_.max_size() - old_size)
+                    throw std::length_error("write_stream buffer overflow");
                 self_->data_.resize(old_size + n);
                 buffer_copy(make_buffer(
                     self_->data_.data() + old_size, n), buffers_, n);
@@ -223,7 +232,7 @@ public:
                 return {std::error_code(), n};
             }
         };
-        return awaitable{this, buffers};
+        return awaitable{this, std::move(buffers)};
     }
 };
 

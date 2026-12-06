@@ -386,8 +386,22 @@ public:
     }
 
     void
+    testBufferToStringZeroArgsAndEmptySegments()
+    {
+        static_assert(ContextAwaitable<bufgrind<const_buffer>::next_awaitable>);
+
+        BOOST_TEST_EQ(buffer_to_string(), "");
+        std::array<const_buffer, 3> bufs{{
+            const_buffer(nullptr, 0),
+            const_buffer("hi", 2),
+            const_buffer(nullptr, 0) }};
+        BOOST_TEST_EQ(buffer_to_string(bufs), "hi");
+    }
+
+    void
     run()
     {
+        testBufferToStringZeroArgsAndEmptySegments();
         testConstruct();
         testEmptyBuffer();
         testSingleByte();

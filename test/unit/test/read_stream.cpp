@@ -369,8 +369,25 @@ public:
     }
 
     void
+    testMaxReadSizeZeroClampedToOne()
+    {
+        fuse f;
+        auto r = f.inert([&](fuse&) -> task<> {
+            read_stream rs(f, 0);
+            rs.provide("ab");
+            char buf[4] = {};
+            auto [ec, n] = co_await rs.read_some(make_buffer(buf));
+            BOOST_TEST(!ec);
+            BOOST_TEST_EQ(n, 1u);
+            BOOST_TEST_EQ(buf[0], 'a');
+        });
+        BOOST_TEST(r.success);
+    }
+
+    void
     run()
     {
+        testMaxReadSizeZeroClampedToOne();
         testConstruct();
         testProvide();
         testClear();

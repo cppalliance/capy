@@ -69,6 +69,7 @@ class bufgrind
     std::size_t size_;
     std::size_t step_;
     std::size_t pos_ = 0;
+    bool done_ = false;
 
 public:
     /// Names the buffer-sequence type of each half.
@@ -131,12 +132,12 @@ public:
     */
     explicit operator bool() const noexcept
     {
-        return pos_ <= size_;
+        return !done_;
     }
 
     /** Computes the current split synchronously, so awaiting it never suspends the caller.
     */
-    struct next_awaitable
+    struct [[nodiscard]] next_awaitable
     {
         /// The grinder that produced this awaitable.
         bufgrind* self_;
@@ -162,14 +163,17 @@ public:
         split_type
         await_resume()
         {
+            BOOST_CAPY_ASSERT(!self_->done_);
             split_type result{
                 slice(self_->bs_, 0, self_->pos_),
                 slice(self_->bs_, self_->pos_)
             };
-            if(self_->pos_ < self_->size_)
-                self_->pos_ = (std::min)(self_->pos_ + self_->step_, self_->size_);
+            if(self_->size_ - self_->pos_ > self_->step_)
+                self_->pos_ += self_->step_;
+            else if(self_->pos_ < self_->size_)
+                self_->pos_ = self_->size_;
             else
-                ++self_->pos_;
+                self_->done_ = true;
             return result;
         }
     };
