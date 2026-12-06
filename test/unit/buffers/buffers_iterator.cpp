@@ -53,6 +53,34 @@ constexpr bool end_accepts_rvalue =
 static_assert(! begin_accepts_rvalue<cseq>);
 static_assert(! end_accepts_rvalue<cseq>);
 
+template<class T>
+constexpr bool static_begin_accepts_rvalue =
+    requires { buffers_iterator<T>::begin(T{}); };
+template<class T>
+constexpr bool static_end_accepts_rvalue =
+    requires { buffers_iterator<T>::end(T{}); };
+static_assert(! static_begin_accepts_rvalue<cseq>);
+static_assert(! static_end_accepts_rvalue<cseq>);
+static_assert(! static_begin_accepts_rvalue<const_buffer>);
+static_assert(! static_end_accepts_rvalue<const_buffer>);
+
+template<class Byte>
+constexpr bool valid_byte_type =
+    requires { typename buffers_iterator<cseq, Byte>; };
+struct one_byte_struct { char c; };
+static_assert(  valid_byte_type<char>);
+static_assert(  valid_byte_type<char const>);
+static_assert(  valid_byte_type<unsigned char>);
+static_assert(  valid_byte_type<signed char>);
+static_assert(  valid_byte_type<std::byte>);
+static_assert(! valid_byte_type<bool>);
+static_assert(! valid_byte_type<char volatile>);
+static_assert(! valid_byte_type<one_byte_struct>);
+static_assert(std::same_as<
+    buffers_iterator<mseq, char const>::value_type, char>);
+static_assert(std::same_as<
+    buffers_iterator<mseq, char const>::reference, char const&>);
+
 // A range whose end is a sentinel is a buffer sequence, but the iterator
 // needs the end to be an iterator it can walk back from
 struct non_empty
@@ -242,6 +270,44 @@ struct buffers_iterator_test
         auto const bs = make_cseq();
         auto it = buffers_iterator<cseq, unsigned char>::begin(bs);
         BOOST_TEST_EQ(it[3], static_cast<unsigned char>('d'));
+
+        auto bit = buffers_iterator<cseq, std::byte>::begin(bs);
+        BOOST_TEST(bit[0] == std::byte{'a'});
+
+        char buf[4] = {'w', 'x', 'y', 'z'};
+        mseq const mb{mutable_buffer(buf, 4)};
+        auto cit = buffers_iterator<mseq, char const>::begin(mb);
+        BOOST_TEST_EQ(cit[2], 'y');
+    }
+
+    void
+    testLeadingAndTrailingEmptyBuffers()
+    {
+        char const* p = text.data();
+        std::array<const_buffer, 5> const bs{{
+            const_buffer(nullptr, 0),
+            const_buffer(p, 0),
+            const_buffer(p, 4),
+            const_buffer(nullptr, 0),
+            const_buffer(p + 4, 0) }};
+
+        auto const first = buffers_begin(bs);
+        auto const last = buffers_end(bs);
+        BOOST_TEST_EQ(last - first, 4);
+        BOOST_TEST_EQ(std::string(first, last), "abcd");
+
+        std::string back;
+        for(auto it = last; it != first;)
+            back.push_back(*--it);
+        std::reverse(back.begin(), back.end());
+        BOOST_TEST_EQ(back, "abcd");
+
+        auto mid = last - 2;
+        BOOST_TEST_EQ(*mid, 'c');
+        mid -= 2;
+        BOOST_TEST(mid == first);
+        mid += 4;
+        BOOST_TEST(mid == last);
     }
 
     void
@@ -286,6 +352,7 @@ struct buffers_iterator_test
         testSingleMutable();
         testValueInitialized();
         testByteType();
+        testLeadingAndTrailingEmptyBuffers();
         testConstForwardOnlyRejected();
     }
 };

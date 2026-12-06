@@ -33,6 +33,18 @@ concept common_buffer_sequence =
         std::ranges::bidirectional_range<T const> &&
         std::ranges::common_range<T const>));
 
+template<class T>
+concept byte_like =
+    !std::is_volatile_v<T> && (
+        std::same_as<std::remove_const_t<T>, char> ||
+        std::same_as<std::remove_const_t<T>, unsigned char> ||
+        std::same_as<std::remove_const_t<T>, signed char> ||
+        std::same_as<std::remove_const_t<T>, std::byte>
+#ifdef __cpp_char8_t
+        || std::same_as<std::remove_const_t<T>, char8_t>
+#endif
+    );
+
 } // detail
 
 /** Iterate over the bytes of a buffer sequence as one continuous run.
@@ -85,18 +97,18 @@ concept common_buffer_sequence =
     @ref buffer_sequence_begin
 */
 template<class BufferSequence, class ByteType = char>
-    requires detail::common_buffer_sequence<BufferSequence>
+    requires detail::common_buffer_sequence<BufferSequence> &&
+        detail::byte_like<ByteType>
 class buffers_iterator
 {
-    static_assert(sizeof(ByteType) == 1, "ByteType must be a byte");
-
     using sequence_iterator = decltype(
         buffer_sequence_begin(std::declval<BufferSequence const&>()));
     using buffer_type = capy::buffer_type<BufferSequence>;
+    using raw_byte_type = std::remove_const_t<ByteType>;
     using byte_type = std::conditional_t<
-        MutableBufferSequence<BufferSequence>,
-        ByteType,
-        ByteType const>;
+        MutableBufferSequence<BufferSequence> && !std::is_const_v<ByteType>,
+        raw_byte_type,
+        raw_byte_type const>;
 
     buffer_type current_buffer_{};
     std::size_t current_buffer_position_ = 0;
@@ -132,44 +144,50 @@ class buffers_iterator
     }
 
     void
+    advance_forward(std::size_t left) noexcept
+    {
+        while(left > 0)
+        {
+            std::size_t const avail =
+                current_buffer_.size() - current_buffer_position_;
+            if(left < avail)
+            {
+                current_buffer_position_ += left;
+                position_ += left;
+                return;
+            }
+            left -= avail;
+            position_ += avail;
+            ++current_;
+            current_buffer_position_ = 0;
+            skip_forward();
+        }
+    }
+
+    void
+    advance_backward(std::size_t left) noexcept
+    {
+        while(left > 0)
+        {
+            if(left <= current_buffer_position_)
+            {
+                current_buffer_position_ -= left;
+                position_ -= left;
+                return;
+            }
+            left -= current_buffer_position_;
+            position_ -= current_buffer_position_;
+            skip_backward();
+        }
+    }
+
+    void
     advance(std::ptrdiff_t n) noexcept
     {
         if(n >= 0)
-        {
-            auto left = static_cast<std::size_t>(n);
-            while(left > 0)
-            {
-                std::size_t const avail =
-                    current_buffer_.size() - current_buffer_position_;
-                if(left < avail)
-                {
-                    current_buffer_position_ += left;
-                    position_ += left;
-                    return;
-                }
-                left -= avail;
-                position_ += avail;
-                ++current_;
-                current_buffer_position_ = 0;
-                skip_forward();
-            }
-        }
+            advance_forward(static_cast<std::size_t>(n));
         else
-        {
-            auto left = static_cast<std::size_t>(-n);
-            while(left > 0)
-            {
-                if(left <= current_buffer_position_)
-                {
-                    current_buffer_position_ -= left;
-                    position_ -= left;
-                    return;
-                }
-                left -= current_buffer_position_;
-                position_ -= current_buffer_position_;
-                skip_backward();
-            }
-        }
+            advance_backward(std::size_t{0} - static_cast<std::size_t>(n));
     }
 
 public:
@@ -177,7 +195,7 @@ public:
     using difference_type = std::ptrdiff_t;
 
     /// The type of the bytes the iterator visits.
-    using value_type = ByteType;
+    using value_type = raw_byte_type;
 
     /// The type returned by `operator->`.
     using pointer = byte_type*;
@@ -209,6 +227,10 @@ public:
         return it;
     }
 
+    static
+    buffers_iterator
+    begin(BufferSequence const&&) = delete;
+
     /** Return an iterator past the last byte of a buffer sequence.
 
         @param bs The buffer sequence. It must outlive the iterator.
@@ -225,6 +247,10 @@ public:
         it.position_ = buffer_size(bs);
         return it;
     }
+
+    static
+    buffers_iterator
+    end(BufferSequence const&&) = delete;
 
     /** Return a reference to the current byte.
 
@@ -329,7 +355,10 @@ public:
     buffers_iterator&
     operator-=(difference_type n) noexcept
     {
-        advance(-n);
+        if(n >= 0)
+            advance_backward(static_cast<std::size_t>(n));
+        else
+            advance_forward(std::size_t{0} - static_cast<std::size_t>(n));
         return *this;
     }
 
@@ -367,8 +396,10 @@ public:
         buffers_iterator const& a,
         buffers_iterator const& b) noexcept
     {
-        return static_cast<difference_type>(a.position_) -
-            static_cast<difference_type>(b.position_);
+        if(a.position_ >= b.position_)
+            return static_cast<difference_type>(a.position_ - b.position_);
+        return -static_cast<difference_type>(
+            b.position_ - a.position_ - 1) - 1;
     }
 
     /// Test whether two iterators refer to the same byte.
