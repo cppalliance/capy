@@ -329,6 +329,54 @@ static void stop_pending_leaves_operation_untouched()
 
 //------------------------------------------------
 
+static quitter<results<>> lock_after_stop(capy::async_mutex& m,
+    std::stop_source& ss)
+{
+    ss.request_stop();
+    std::ignore = co_await m.scoped_lock();
+    co_return results<>{};
+}
+
+static quitter<results<>> raw_lock_after_stop(capy::async_mutex& m,
+    std::stop_source& ss)
+{
+    ss.request_stop();
+    auto [ec] = co_await m.lock();
+    if(!ec)
+        m.unlock();
+    co_return results<>{};
+}
+
+// With a stop pending at co_await lock, the lock is never taken and the
+// quitter completes canceled.
+static void stop_pending_at_lock_leaves_mutex_unlocked()
+{
+    {
+        std::queue<capy::work_item> q;
+        std::stop_source ss;
+        outcome o;
+        capy::async_mutex m;
+        launch(q, ss.get_token(), o, lock_after_stop(m, ss));
+        pump(q);
+        CHECK(!m.is_locked());
+        CHECK(o.calls == 1);
+        CHECK(o.ec == capy::cond::canceled);
+    }
+    {
+        std::queue<capy::work_item> q;
+        std::stop_source ss;
+        outcome o;
+        capy::async_mutex m;
+        launch(q, ss.get_token(), o, raw_lock_after_stop(m, ss));
+        pump(q);
+        CHECK(!m.is_locked());
+        CHECK(o.calls == 1);
+        CHECK(o.ec == capy::cond::canceled);
+    }
+}
+
+//------------------------------------------------
+
 static quitter<results<>> early_throw(std::stop_source& ss, bool& caught,
     bool& reached)
 {
@@ -597,6 +645,7 @@ int main()
     ready_success_then_stop_delivers();
     ready_canceled_then_stop_stops();
     stop_pending_leaves_operation_untouched();
+    stop_pending_at_lock_leaves_mutex_unlocked();
     early_exception_reaches_body();
     stop_after_wake_before_gate();
     task_between_quitters();
