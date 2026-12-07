@@ -307,7 +307,7 @@ struct probe_awaitable
 
 static quitter<results<>> stop_then_probe(std::stop_source& ss, bool& touched)
 {
-    co_await ready_awaitable<results<>>{results<>{}, &ss};
+    ss.request_stop();
     co_await probe_awaitable{&touched};
     co_return results<>{};
 }
