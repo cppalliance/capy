@@ -74,7 +74,7 @@ while (auto item = queue_.pop())
 
 On top of `ex/work.hpp`, `<boost/capy/ex/coro_chain.hpp>` adds the {cpp}20 coroutine machinery:
 
-* *cpp:chain_state[]* derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`). It stores `leaf_`, `root_`, `ex_`, `alloc_`, and `unwinding_`, and installs `do_resume` / `do_destroy` hooks in its `work_node` base.
+* *cpp:chain_state[]* derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`). It stores `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, and `parked_`, and installs `do_resume` / `do_destroy` hooks in its `work_node` base.
 * *cpp:coro_chain[]* inherits publicly from `work_item`. Because of public inheritance, `coro_chain&&` binds directly to `Executor::post(work_item&&)` and `work_queue::push(work_item&&)` with zero wrapper temporary, zero extra instructions, and automatic preservation of the strong exception guarantee if `post` throws. It adds `dispatch()`, `release_handle()`, `handle()`, `post()`, plus `release_address()` and `from_address(void*)` for C APIs and kernel proactor queues.
 * *cpp:to_coroutine_handle[]* converts a `frame_cb&` prefix into a synthetic `std::coroutine_handle<>` whose `.resume()` and `.destroy()` call `cb.resume(&cb)` and `cb.destroy(&cb)`. Non-coroutine roots (`root_work_base`) use this to await any `ContextAwaitable` without allocating a trampoline frame.
 * *cpp:safe_resume[]* saves and restores the thread-local frame allocator around a raw `h.resume()` call.
@@ -173,7 +173,7 @@ When an armed `coro_chain` (or a `work_item` holding a `chain_state`) is destroy
 
 Destroying from `root` unwinds the entire segment in exact reverse construction order (`c`, then `b`, then `a`): `a`'s `context_awaiter` for `b` was constructed after `a`'s earlier locals, so `a.destroy()` enters `b.destroy()`, which enters `c.destroy()` before running `b`'s and `a`'s earlier destructors.
 
-Meanwhile, `context_awaitable_promise_base` marks awaited child frames as *lent*: destroying a live lent `task` when `!env_ || !env_->is_unwinding()` calls `std::terminate()` immediately rather than letting double-destruction or leaks slip by silently.
+Meanwhile, `task<T>` marks awaited child frames as *lent* (via bit-0 pointer tagging on `h_` when `BOOST_CAPY_TASK_TAGGED_LENT` is `1`, or `lent_` on `context_awaitable_promise_base` on GCC `< 14`): destroying a live lent `task` when `!env_ || !env_->is_unwinding()` enters `destroy_coro_lent` and calls `std::terminate()` immediately rather than letting double-destruction or leaks slip by silently.
 
 == Frame Allocators and `frame_alloc_mixin`
 
@@ -248,7 +248,7 @@ include::example$snippets/4h_allocators.cpp[tag=two_call,indent=0]
 
 By {cpp}17 postfix evaluation order:
 
-1. `run_async(executor)` constructs a temporary `run_async_wrapper`, allocates the trampoline, saves the prior TLS pointer, and writes the chosen allocator into TLS.
+1. `run_async(executor)` constructs a temporary `run_async_wrapper`, allocates the `run_async_op` start state, saves the prior TLS pointer, and writes the chosen allocator into TLS.
 2. `my_task()` executes its `operator new`, reads that TLS pointer, and stores it on the frame.
 3. `operator()` takes `my_task()` and dispatches it; `~run_async_wrapper()` restores the saved TLS pointer at the semicolon.
 

@@ -43,7 +43,7 @@ cpp:run_async[] accepts zero, one, or two handlers:
 
 WARNING: If the task throws an unhandled exception and no handler accepts `std::exception_ptr` - or if an exception escapes out of `h1` or `h2` - Capy calls `std::terminate()`. Handle exceptions inside `h2` in place, or `co_await` the work inside a parent coroutine with `try`/`catch`.
 
-If a task is abandoned during execution-context teardown before finishing, neither handler runs; the handlers are destroyed along with the launch trampoline.
+If a task is abandoned during execution-context teardown before finishing, neither handler runs; the handlers are destroyed along with `run_async`'s operation state.
 Completion handlers run on whatever thread the executor schedules for the task:
 
 [source,cpp]
@@ -58,7 +58,7 @@ That syntax exists for a concrete mechanical reason: a coroutine's `operator new
 
 By {cpp}17 postfix evaluation rules, in `run_async(ex)(my_task())`:
 
-1. `run_async(ex)` evaluates first, allocates the launch trampoline, and installs the frame allocator and execution environment in thread-local storage (TLS).
+1. `run_async(ex)` evaluates first, allocates the `run_async_op` start state, and installs the frame allocator and execution environment in thread-local storage (TLS).
 2. `my_task()` evaluates second, so its `operator new` reads that TLS allocator and allocates the frame from the right memory resource.
 3. `operator()` takes ownership of the task, dispatches it onto `ex`, and the wrapper's destructor restores the previous TLS state at the semicolon.
 

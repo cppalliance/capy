@@ -91,7 +91,7 @@ The initiation object extracts the handler's associated executor with `net::get_
 
 [TIP]
 ====
-`uni_stream` uses `run_async` for clarity, which allocates one coroutine trampoline per operation.
+`uni_stream` uses `run_async` for clarity, which allocates a `run_async_op` start state and a `task<>` frame per operation.
 When you need zero steady-state heap allocations for Asio completion-token adapters, derive the bridge operation from cpp:root_work_base[] (introduced in xref:4.extending/4c.custom-tasks.adoc[Custom Tasks, Generators, and Non-Coroutine Roots]) and allocate it with `net::get_associated_allocator(handler)`.
 ====
 

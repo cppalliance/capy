@@ -177,7 +177,7 @@ To also be launchable from non-coroutine code via cpp:run_async[] or cpp:run[], 
 include::example$include/boost/capy/concept/context_runnable.hpp[tag=context_runnable_concept]
 ----
 
-Launcher trampolines cannot `co_await` an arbitrary task directly because the trampoline is allocated before the task starts.
+Launchers cannot `co_await` an arbitrary task directly because the start state (`run_async_op` for `run_async`, or `boundary_trampoline` for cross-executor `run`) is allocated before the task starts.
 Instead, `run_async` and `run` use `handle()` to call `set_continuation` and `set_environment` on the promise, call `release()` to transfer ownership, and inspect `exception()` and `result()` when the task completes.
 
 === Case Study: `early::quitter`

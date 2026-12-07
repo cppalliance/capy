@@ -19,7 +19,7 @@ This document specifies a unified architecture split cleanly across two executio
 
 At the base of the inheritance hierarchy is **`capy::frame_cb`** (`16B`), whose two function pointers (`resume` and `destroy`) match the C++20 coroutine frame prefix used by MSVC, GCC, and Clang so `to_coroutine_handle(cb)` produces a valid `std::coroutine_handle<>`. Deriving from `frame_cb` is **`capy::work_node`** (`24B`), which adds `work_node* next = nullptr;`. Whoever wants to submit an object to an executor or place it in a `work_queue` derives their object from `work_node`.
 
-At the handle layer, **`capy::coro_chain`** inherits publicly from **`capy::work_item`** (both `8B`, owning `work_node*` / `chain_state*`). Because `Executor::post` takes `work_item&&`, a `coro_chain&&` binds directly to `post(work_item&&)` with zero wrapper overhead, zero temporary materialization, and automatic preservation of the strong exception guarantee if `post` throws. Meanwhile `Executor::dispatch(coro_chain&&) -> std::coroutine_handle<>` remains coroutine-specific for C++20 symmetric transfer. A single intrusive RAII queue, **`capy::work_queue`**, serves `thread_pool`, `strand`, `when_all`/`when_any`, and Corosio's I/O reactors alike.
+At the handle layer, **`capy::coro_chain`** inherits publicly from **`capy::work_item`** (both `8B`, owning `work_node*` / `chain_state*`). Because `Executor::post` takes `work_item&&`, a `coro_chain&&` binds directly to `post(work_item&&)` with zero wrapper overhead, zero temporary materialization, and automatic preservation of the strong exception guarantee if `post` throws. Meanwhile `Executor::dispatch(coro_chain&&) -> std::coroutine_handle<>` remains coroutine-specific for C++20 symmetric transfer. A single intrusive RAII queue, **`capy::work_queue`**, serves `thread_pool`, `strand`, `capy::test::blocking_context`, `when_all`/`when_any`, and Corosio's I/O reactors alike.
 
 ---
 
@@ -30,7 +30,7 @@ Every public type follows a strict two-layer split: **`work` (`ex/work.hpp`) is 
 | Role | `work` (`ex/work.hpp`, no `<coroutine>`) | `chain` (`ex/coro_chain.hpp`, C++20 coroutines) |
 | - | - | - |
 | **Callback Frame Prefix** (`16B`) | `capy::frame_cb` (`{ resume, destroy }`) | `capy::to_coroutine_handle(frame_cb&)` |
-| **Intrusive Queue Node** (`24B` / `64B`) | `capy::work_node : frame_cb` (adds `work_node* next`) | `capy::chain_state : work_node` (adds `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`) |
+| **Intrusive Queue Node** (`24B` / `72B`) | `capy::work_node : frame_cb` (adds `work_node* next`) | `capy::chain_state : work_node` (adds `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, `parked_`) |
 | **8-Byte Move-Only RAII Handle** | `capy::work_item` (owns `work_node*`) | `capy::coro_chain : work_item` (owns `chain_state*`) |
 | **16-Byte Intrusive RAII FIFO Queue** | `capy::work_queue` (links `work_node*`, pops `work_item`) | *(Uses `work_queue` directly)* |
 | **Root Segment Mixin** | `capy::root_work_base<Derived>` (`ex/root_promise_base.hpp`, non-coroutine root for Senders and Callbacks) | `capy::root_promise_base<Derived>` (`ex/root_promise_base.hpp`, coroutine `promise_type` root) |
@@ -38,7 +38,7 @@ Every public type follows a strict two-layer split: **`work` (`ex/work.hpp`) is 
 ### Detailed Role of Each Type
 
 1. **`capy::frame_cb` (`16B`, `ex/work.hpp`):**
-   - Contains `void (*resume)(frame_cb*) = nullptr;` and `void (*destroy)(frame_cb*) = nullptr;`.
+   - Contains `void (BOOST_CAPY_CORO_ABI *resume)(frame_cb*) = nullptr;` and `void (BOOST_CAPY_CORO_ABI *destroy)(frame_cb*) = nullptr;`.
    - Matches the two-pointer coroutine frame prefix on MSVC, GCC, and Clang.
    - Has no `<coroutine>` dependency; coroutine-aware callers obtain a `std::coroutine_handle<>` via `capy::to_coroutine_handle(cb)` in `ex/coro_chain.hpp`.
 2. **`capy::work_node : frame_cb` (`24B`, `ex/work.hpp`):**
@@ -53,11 +53,11 @@ Every public type follows a strict two-layer split: **`work` (`ex/work.hpp`) is 
 4. **`capy::work_queue` (`16B`, `ex/work.hpp`):**
    - Intrusive FIFO queue of `work_item`s linked through `work_node::next`.
    - Accepts `q.push(work_item&&)` (including `coro_chain&&` directly via inheritance) and `q.push(work_node*)` in a single ordered queue with zero pointer-tagging.
-   - Used by `thread_pool`, `strand`, `blocking_context`, `when_all`/`when_any`, and Corosio's I/O reactors.
+   - Used by `thread_pool`, `strand` (via `strand_queue`), `capy::test::blocking_context`, `when_all`/`when_any`, and Corosio's I/O schedulers.
    - Destroying a non-empty `work_queue` pops and resets every remaining `work_item`.
-5. **`capy::chain_state : work_node` (`64B`, `ex/coro_chain.hpp`):**
-   - Derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, `when_all` / `when_any` branch runners, `root_promise_base`, and `root_work_base`).
-   - Stores `leaf_`, `root_`, `ex_`, `alloc_`, and `unwinding_`.
+5. **`capy::chain_state : work_node` (`72B` on 64-bit, `ex/coro_chain.hpp`):**
+   - Derives from `work_node` and lives once inside the root of a coroutine segment (`run_async_op`, cross-executor `run`, `when_all` / `when_any` branch runners, `root_promise_base`, `root_work_base`, and Corosio's `timeout_coro`).
+   - Stores `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, and `parked_`.
    - Initializes `work_node::resume` to `chain_state::do_resume` (which restores the thread-local frame allocator and tail-resumes `leaf_`) and `work_node::destroy` to `chain_state::do_destroy` (which calls `abandon()` to unwind the chain from `root_`).
 6. **`capy::coro_chain : public work_item` (`8B`, `ex/coro_chain.hpp`):**
    - Move-only RAII handle owning a suspended `chain_state*` returned by `await_context::park(h)`.
@@ -65,7 +65,7 @@ Every public type follows a strict two-layer split: **`work` (`ex/work.hpp`) is 
    - Provides coroutine-specific operations: `dispatch()`, `release_handle()`, `handle()`, `post()`, `release_address()`, and `from_address(void*)`.
 7. **`capy::root_promise_base<Derived>` and `capy::root_work_base<Derived>` (`ex/root_promise_base.hpp`):**
    - `root_promise_base<Derived>` is the CRTP mixin for custom **coroutine** root promises.
-   - `root_work_base<Derived>` is the CRTP base class (deriving from `frame_cb` and embedding `chain_state` + `await_context`) for custom **non-coroutine** roots such as P2300 sender `operation_state`s and callback bridges.
+   - `root_work_base<Derived>` is the CRTP base class (deriving privately from `frame_cb` and embedding `chain_state` + `await_context`) for custom **non-coroutine** roots such as P2300 sender `operation_state`s and callback bridges.
 
 ```mermaid
 classDiagram
@@ -81,16 +81,19 @@ classDiagram
         -root_
         -ex_
         -alloc_
+        -unwinding_
+        -parked_
         +resume()
         +abandon()
     }
     class scheduler_op {
-        +func_
+        #func_
+        +operator()()
         +destroy()
     }
     class callback_work {
+        +alloc_
         +fn_
-        +mr_
     }
     class work_item {
         #node_
@@ -260,7 +263,11 @@ public:
     std::coroutine_handle<> handle() const noexcept;
     executor_ref executor() const noexcept;
     bool abandoned() const noexcept;
+    void arm_root() noexcept;
+    std::coroutine_handle<> consume_leaf() noexcept;
     void resume();
+    void post(coro_chain&& c);
+    [[nodiscard]] std::coroutine_handle<> dispatch(coro_chain&& c);
     void abandon() noexcept;
 };
 
@@ -343,13 +350,17 @@ Capy's `work_item` + `coro_chain` design combines symmetric transfer, open `Cont
 
 ### 3. One Queue for Coroutines, Reactor Ops, Senders, and Callbacks
 
-Every execution queue in Capy and Corosio (`thread_pool`, `strand`, `blocking_context`, `when_all`/`when_any`, `reactor_scheduler`, `uring_scheduler`, `win_scheduler`) is a `capy::work_queue` storing `capy::work_item` nodes linked via `work_node::next`.
+Every intrusive execution queue in Capy and Corosio is built on `capy::work_queue` storing `capy::work_item` nodes linked via `work_node::next`:
 
-There is no pointer-tagging and no separate queue type:
+- `thread_pool`, `capy::test::blocking_context`, `when_all`/`when_any` (stack-local launcher queue), `reactor_scheduler` (epoll/kqueue/select), and `uring_scheduler` store queued work directly in `capy::work_queue`.
+- `strand_impl` stores a fast-path `std::atomic<work_node*> first_` slot backed by `strand_queue pending_` (a thin wrapper around `capy::work_queue`).
+- `win_scheduler` uses `capy::work_queue` (`fast_ops_`) for the lockless tier, the IOCP completion port (`key_continuation` carrying `capy::work_node*`) in `safe` mode, and `op_queue` (`completed_ops_`) for deferred fallbacks.
+
+There is no pointer-tagging and no separate handle abstraction:
 
 - **`capy::chain_state : public work_node`** installs `chain_state::do_resume` (restores TLS frame allocator and tail-resumes `leaf_`) and `chain_state::do_destroy` (calls `abandon()`).
-- **`corosio::detail::scheduler_op : public capy::work_node`** installs `do_resume` (`(*op)()`) and `do_destroy` (`op->destroy()`). Every Corosio I/O op (`coro_op`, `completion_op`, `signal_op`) owns the awaiting coroutine's `coro_chain` as a member and resets it in `destroy()`.
-- **`strand_impl`** embeds a `work_node` + `std::shared_ptr<strand_impl>` keepalive directly in `strand_impl` and posts `work_item{&impl->invoker_node_}` to the inner executor, eliminating the need for a coroutine invoker or frame cache.
+- **`corosio::detail::scheduler_op : public capy::work_node`** installs `do_work_resume` (`(*op)()`) and `do_work_destroy` (`op->destroy()`). Corosio ops (`coro_op`, `signal_op`, and `timer`'s `waiter_node` with its embedded `completion_op`) own the awaiting coroutine's `coro_chain` (`cont` / `cont_`) and reset it on teardown (`destroy_awaiting()` / `destroy()`).
+- **`strand_impl`** embeds an `invoker_node` (deriving from `work_node`) and uses intrusive reference counting (`std::atomic<std::size_t> refs_`, `strand_impl_add_ref` / `strand_impl_release`), posting `work_item{&impl.invoker_}` to the inner executor with zero heap allocation and no coroutine invoker or frame cache.
 - **Non-coroutine callbacks and P2300 `schedule` operation states** derive from `work_node` and submit directly via `ex.post(work_item{node})`.
 
 Dequeuing and executing in any worker loop or reactor is three lines:
@@ -379,7 +390,7 @@ Separating `ex/work.hpp` (coroutine-agnostic) from `ex/coro_chain.hpp` (C++20 co
 
 ### 4. Bloomberg BDE and Callback-Based Code
 
-Large codebases such as Bloomberg's Basic Development Environment (`BDE`) and `ntf-core` use `std::pmr::memory_resource` / `bslma::Allocator` arenas and callback-driven executors (`bdlmt::ThreadPool`, `bmqex::Executor`, `ntci::Receiver`).
+Large codebases such as Bloomberg's Basic Development Environment (`BDE`) and `ntf-core` use `std::pmr::memory_resource` / `bslma::Allocator` arenas and callback-driven executors (`bdlmt::ThreadPool`, `bmqex::Executor`, `ntci::Receiver`). In `example/bde/`, `bde_legacy_tu.hpp` and `bde_legacy_tu.cpp` compile strictly as C++17 without `<coroutine>`, and `demo_1_cxx17_work_queue.cpp` through `demo_4_sender_coexistence.cpp` exercise real `BloombergLP::bslma::Allocator*` arenas and `bdlmt::ThreadPool` interoperability (the snippets below show the same pattern with `std::pmr::memory_resource*`).
 
 #### Direction A: Posting BDE Ops or Arena-Allocated Callbacks to Any Capy Executor
 
@@ -538,23 +549,23 @@ struct schedule_op final : capy::work_node
 };
 ```
 
-- Zero heap allocation per `schedule()` call.
+- Zero heap allocation per `schedule()` call (demonstrated in `example/bde/demo_4_sender_coexistence.cpp` and Corosio's `example/execution/corosio_exec.hpp`).
 - If the executor shuts down before running `schedule_op`, `~work_item()` invokes `do_destroy`, calling `set_stopped` and satisfying `[exec.async.ops]`.
 - Works uniformly for `thread_pool`, `strand`, `executor_ref`, `any_executor`, and Corosio `io_context`.
 
 #### Direction B: Consuming Any `ContextAwaitable` in a Sender Pipeline (`as_sender`)
 
-`awaitable_op_state<CtxAw, Receiver>` derives from `capy::root_work_base<Derived>` (`example/awaitable-sender/awaitable_sender_detail.hpp`) and embeds `std::optional<CtxAw>` and `Receiver` inline with zero heap allocation:
+`awaitable_op_state<Aw, Receiver>` derives from `capy::root_work_base<awaitable_op_state<Aw, Receiver>>` (`example/awaitable-sender/awaitable_sender_detail.hpp`) and embeds `std::optional<Aw>` and `Receiver` inline with zero heap allocation:
 
-- `start()` extracts the Capy executor (or wraps the receiver's P2300 scheduler), stop token, and `pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` (which converts `frame_cb` via `to_coroutine_handle(*this)`), and invokes `aw_->await_suspend(h, &this->env_)`.
+- `start()` extracts the Capy executor (or wraps the receiver's P2300 scheduler), stop token, and `pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` (which converts `frame_cb` via `to_coroutine_handle(*this)`), and invokes `aw_->await_suspend(h, &this->env_)` via `detail::call_await_suspend`.
 - On normal completion, `on_resume()` routes `aw_->await_resume()` to `set_value`, `set_error`, or `set_stopped`.
 - On abandonment (`~work_item()` during executor teardown), `on_abandon()` calls `aw_.reset()` (unwinding `c -> b -> a`) and then `set_stopped(std::move(rcvr_))`.
 
 ### 6. Bridging Boost.Asio in All Three Directions (`example/asio/`)
 
-1. **Wrapping `asio::io_context` as a Capy `Executor`:** Because `work_item` is move-only, provides `void operator()()`, and runs `destroy` in `~work_item()`, `post(capy::work_item&& w)` is a direct `net::post(ioc_->get_executor(), std::move(w))` call.
-2. **Awaiting Asio operations from a Capy coroutine (`use_capy`):** `await_suspend` moves `env->park(h)` into the Asio completion handler lambda and calls `ex.post(std::move(c))` on completion; if `~io_context()` destroys the handler uninvoked, `~coro_chain()` unwinds the chain automatically.
-3. **Calling a Capy `ContextAwaitable` from Asio completion tokens (`uni_stream`):** Derives a bridge op from `capy::root_work_base<Derived>` allocated via `net::get_associated_allocator(handler)` for zero-allocation steady-state reads and writes.
+1. **Wrapping `asio::io_context` as a Capy `Executor` (`api/capy_streams.cpp`, `api/uni_stream.hpp`):** Because `work_item` is move-only, provides `void operator()()`, and runs `destroy` in `~work_item()`, `post(capy::work_item&& w)` submits directly via `net::post(..., std::move(c))` (checking `if (c) throw;` on catch so a handler that Asio destroyed mid-post is not reported as still held).
+2. **Awaiting Asio operations from a Capy coroutine (`use_capy`, `api/use_capy.hpp`):** `await_suspend` moves `env->park(h)` into the Asio completion handler lambda and calls `ex.post(std::move(c))` on completion; if `~io_context()` destroys the handler uninvoked, `~coro_chain()` unwinds the chain automatically.
+3. **Calling a Capy `ContextAwaitable` from Asio completion tokens (`uni_stream`, `api/uni_stream.hpp`):** Wraps the caller's associated Asio executor in `asio_executor_wrapper` and launches a `capy::task<>` via `capy::run_async(wrapper)(...)` that awaits `capy::any_stream` and forwards `(ec, n)` to the completion handler. (Zero-trampoline `root_work_base` bridges are demonstrated separately in `example/awaitable-sender/awaitable_sender_detail.hpp` and `example/bde/demo_2_callback_bridge.cpp`.)
 
 ---
 
@@ -562,13 +573,13 @@ struct schedule_op final : capy::work_node
 
 ### 7. Root-Resident `chain_state`
 
-Every coroutine segment has a root frame (or `root_work_base` state) that outlives every child task in that segment. Five sites own a `chain_state`:
+Every coroutine segment has a root operation or frame (or `root_work_base` state) that outlives every child task in that segment. Five categories of roots own a `chain_state`:
 
-1. **`run_async` (`include/boost/capy/ex/run_async.hpp`):** Stored in `run_async_trampoline::promise_type`.
-2. **Cross-executor `run(ex)` (`include/boost/capy/ex/run.hpp`):** Stored in `boundary_trampoline::promise_type`. When unwound on `ex`, it destroys the inner chain on `ex` and then resets its held parent `coro_chain` to unwind the caller chain on `caller_ex`.
-3. **`when_all` and `when_any` branch runners (`include/boost/capy/when_all.hpp`, `when_any.hpp`):** Stored in each branch runner's `promise_type`. Phase 1 links newly created branch runners into a stack-local `work_queue` via `work_node::next`, and Phase 2 posts each `work_item` to the executor with zero extra heap allocation.
-4. **Custom root coroutines (`root_promise_base`, e.g. `corosio::tcp_server::launch_wrapper`):** User-defined root promises inherit `root_promise_base` and call `bind_chain(...)`.
-5. **Non-coroutine roots (`root_work_base`, e.g. `awaitable_op_state` and callback bridges):** Non-coroutine operation states inherit `root_work_base` and call `bind_chain(...)`.
+1. **`run_async` (`include/boost/capy/ex/run_async.hpp`):** Stored in `detail::run_async_op`, a non-coroutine `frame_cb` root operation state allocated before the task using the caller's allocator or `memory_resource*`. Its `do_resume` checks `op->chain_.abandoned()` (skipping `invoke_` on unwind), destroys `task_h_`, frees `op`, and calls `on_work_finished()`; `do_destroy` destroys `task_h_` and frees `op` directly.
+2. **Cross-executor `run(ex)` (`include/boost/capy/ex/run.hpp`):** Stored in `boundary_trampoline::promise_type`. When unwound on `ex` (either via `final_suspend()` observing `chain_.abandoned()` or via `~promise_type()`), it calls `unwind()` to destroy the inner chain on `ex` and then resets its held parent `coro_chain` to unwind the caller chain on `caller_ex`.
+3. **`when_all` and `when_any` branch runners (`include/boost/capy/when_all.hpp`, `when_any.hpp`):** Stored in `when_all_runner::promise_type` and `when_any_results_runner::promise_type`. Phase 1 links newly created branch runners into a stack-local `work_queue` via `work_node::next`, and Phase 2 pops each `work_item` and posts it to the executor with zero extra heap allocation.
+4. **Custom root coroutines (`root_promise_base` and `bind_root`):** User-defined root promises (such as `corosio::tcp_server::launch_wrapper::promise_type`) inherit `root_promise_base` and call `bind_chain(...)`; standalone single-frame roots (such as `corosio::detail::timeout_coro::promise_type`) embed `chain_state` and call `bind_root(...)`.
+5. **Non-coroutine roots (`root_work_base`, e.g. `awaitable_op_state`, `async_callback_op`, and `sender_bridge_op`):** Non-coroutine operation states inherit `root_work_base<Derived>` and call `bind_chain(...)`.
 
 ### 8. Why `await_context const*` Stays Separate
 
@@ -587,20 +598,26 @@ Because `coro_chain` derives publicly from `work_item`:
 
 ### 10. Single-Pass Shutdown via `execution_context::is_shutdown()`
 
-When an armed `coro_chain` or `work_item` holding a `chain_state` is destroyed without being resumed, `chain_state::abandon()` runs:
+Cooperative live cancellation via `std::stop_token` is distinct from chain abandonment: cancelled operations complete normally through `work_item::resume()` (`chain_state::do_resume()`) with `chain_.abandoned() == false`, delivering an error such as `capy::cond::canceled`.
 
-- **Owner context is still running (`ex_ && !ex_.context().is_shutdown()`):** `abandon()` flips `unwinding_` to `true`, sets `leaf_ = root_`, and calls `ex_.post(coro_chain{this})` so the root coroutine unwinds on its own executor thread.
-- **Owner context has entered `shutdown()` (or `ex_` is empty on a 1-frame root):** Worker threads on that context have already stopped and joined before `shutdown()` began. `abandon()` calls `std::exchange(root_, nullptr).destroy()` right in place. Inside the root `promise_type::~promise_type()` (or `root_work_base::on_abandon()`), the child task handle is destroyed before member destructors, unwinding `c`, then `b`, then `a` while `chain_state`, `await_context`, and `work_guard` are still live.
+When an armed `coro_chain` or `work_item` holding a `chain_state` is instead destroyed or reset without being resumed, `chain_state::abandon()` runs:
+
+- **Live abandonment (`ex_ && !ex_.context().is_shutdown()` on first `abandon()`):** `abandon()` flips `unwinding_` to `true` via `unwinding_.exchange(true, std::memory_order_acq_rel)`, redirects `leaf_ = root_`, clears `alloc_ = nullptr`, and posts `coro_chain{this}` to `ex_`. When `ex_` runs that item, `chain_state::do_resume()` **resumes** `root_` (it does not call `.destroy()` on `root_`) on its bound executor thread. Each root inspects `chain_.abandoned()` and unwinds its child chain (`c`, then `b`, then `a`) without invoking user completion handlers (or returning `false` / `std::nullopt` in `root_promise_base`, or calling `on_abandon()` in `root_work_base`).
+- **Shutdown disposal (`ex_.context().is_shutdown()`, empty `ex_`, or a second `abandon()` with `unwinding_` already `true`):** `abandon()` skips posting and calls `std::exchange(root_, nullptr).destroy()` right in place. Inside the root `promise_type::~promise_type()` (or `run_async_op::do_destroy()`, or `root_work_base::do_destroy()`), the child task handle is destroyed before member destructors, unwinding `c`, then `b`, then `a` while `chain_state`, `await_context`, and `work_guard` are still live.
+
+During context teardown, `execution_context::shutdown()` sets `shutdown_` atomically (`std::memory_order_acq_rel`) before invoking `p->shutdown()` on services in reverse order of creation, and services join any internal worker threads before returning. If a pre-join service thread checked `!ex_.context().is_shutdown()` just before `shutdown_` became `true` and posted `coro_chain{this}`, that `post()` finishes before the service's `shutdown()` returns, and `thread_pool::drain_abandoned()`, `reactor_scheduler::destroy_queued()`, `uring_scheduler::destroy_queued()`, and `win_scheduler::sweep_port()` drain until the queue is empty (and drain a second time after `destroy()`). Draining those posted unwinds invokes `abandon()` a second time; since `unwinding_` is already `true`, it takes the `else if(root_)` branch and destroys `root_` in place. (External threads must still never call `post()` concurrently with context destruction.)
 
 ### 11. Compact 8-Byte `task<T>`
 
-In `context_awaitable_promise_base`, `env_` starts as `nullptr` at `initial_suspend()`, becomes non-null in `set_environment(env)` when awaited, and `h.done()` becomes `true` at `final_suspend()`. Checking `env_ && !h.done() && !env_->is_unwinding()` inside `context_awaitable_promise_base::destroy_coro(h)` catches illegal destruction of a live awaited task while keeping `task<T>` to a single 8-byte `std::coroutine_handle<promise_type>`.
+In `task<T>` (`include/boost/capy/task.hpp`) and `context_awaitable_promise_base` (`include/boost/capy/ex/context_awaitable_promise_base.hpp`), `task<T>` tracks whether its frame is currently lent to an awaiting parent (`mark_lent()` in `await_suspend()`, `clear_lent()` in `await_resume()`). When `BOOST_CAPY_TASK_TAGGED_LENT` is `1` (all supported compilers except GCC `< 14`, which hits a `__builtin_coro_done` alias-tracking issue), `task<T>` stores `std::uintptr_t h_` and tags bit 0 to record lent state with zero promise overhead; on GCC `< 14` (`BOOST_CAPY_TASK_TAGGED_LENT == 0`), `context_awaitable_promise_base` stores `bool lent_ = false`.
+
+When `~task()` (or `task::operator=`) destroys a lent frame, `destroy_frame()` delegates to `context_awaitable_promise_base::destroy_coro_lent(h)`, which terminates unless `h.done()` or `p.env_ && p.env_->is_unwinding()`. This catches illegal destruction of any started `task<T>` (even before it reaches a child `co_await`) while keeping `sizeof(task<T>) == sizeof(void*)` (`8B`) in all configurations.
 
 ---
 
 ## Part V: Evaluation Against the Five Priorities
 
-- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `work_node` in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio reactors; zero pointer-tagging overhead.
+- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; `sizeof(frame_cb) == 16B`; `sizeof(work_node) == 24B`; `sizeof(chain_state) == 72B` on 64-bit; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `invoker_node` with intrusive refcount in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio schedulers. Size and teardown invariants are verified in `test/unit/ex/coro_chain.cpp` (`sizeof` checks for `frame_cb`, `work_node`, `coro_chain`, `work_item`, `work_queue`), `test/unit/task.cpp` (`sizeof(task<void>)`, `sizeof(task<int>)`, and `testTeardownDestroysInnermostFirst`), and `test/cxx17/work.cpp` (C++17 compilation without `<coroutine>`).
 - **Priority 2 (User Ergonomics):** Plain `task<T>` coroutines with `run_async`, `when_all`, `when_any`, and `run`, supporting both structured `stop_token` + `join()` shutdown and abrupt `~thread_pool()` / `~io_context()` teardown. `work_item` implements `operator()()`, enabling direct submission to Boost.Asio and BDE callable queues.
 - **Priority 3 (Resistance to Misuse):** Armed `coro_chain` instances are created through `env->park(h)` (plus `from_address(void*)` for proactor round-trips); `work_item`, `coro_chain`, and `work_queue` are `[[nodiscard]]` / move-only RAII types; zero `detail::` reach-ins.
 - **Priority 4 (Complexity in Reactors/Event Loops):** All concurrency and shutdown mechanics live inside `chain_state`, `work_queue`, `thread_pool`, `strand_service`, and Corosio's scheduler backends.
