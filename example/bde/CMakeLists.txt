@@ -169,3 +169,4 @@ function(capy_add_bde_demo target source)
 endfunction()
 
 capy_add_bde_demo(capy_example_bde_demo_1 demo_1_cxx17_work_queue.cpp)
+capy_add_bde_demo(capy_example_bde_demo_2 demo_2_callback_bridge.cpp)
