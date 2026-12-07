@@ -21,7 +21,7 @@ This architecture does not force every team to rewrite onto one model. Because q
 1. **Zero-allocation `schedule_op`.** `schedule_op` derives directly from `capy::work_node`. Calling `start()` posts `work_item{this}` with zero heap allocation. If the queue runs it, `do_resume` calls `set_value`. If the queue shuts down first, `do_destroy` calls `set_stopped`.
 2. **Non-allocation `sender_bridge_op`.** `sender_bridge_op` derives from `capy::root_work_base` and embeds `std::optional<capy::task<int>>` and the P2300 receiver inline. `start()` binds the synthetic root handle and launches `root_task -> mid_task -> leaf_task`.
 3. **Normal FIFO coexistence (Part 4a).** `schedule_op`, `callback_work`, and the yielded `coro_chain` all pass through one `work_queue` in FIFO order: `"sender:set_value"`, `"bde:callback"`, `"coro:set_value=42"`.
-4. **Abrupt teardown of a mixed queue (Part 4b).** `root_task` parks at `yield_to_queue`, followed by `schedule_op` and `callback_work`. Destroying `queue_context` triggers `~work_queue()`, which calls `work_item::reset()` on all three items:
+4. **Abrupt teardown of a mixed queue (Part 4b).** `root_task` parks at `yield_to_queue`, followed by `schedule_op` and `callback_work`. Destroying `queue_context` calls `shutdown()` and `queue_.clear()`, which calls `work_item::reset()` on all three items before `~work_queue()` runs on an empty queue:
    - `sender_bridge_op` unwinds `c local`, `b local`, `a local` and delivers `coro:set_stopped`.
    - `schedule_op` delivers `sender:set_stopped`.
    - `callback_work` frees back to `counting_pmr_arena` without invoking the callback.

@@ -30,7 +30,6 @@
 #include <boost/capy/test/stream.hpp>
 
 #include <array>
-#include <cassert>
 #include <cctype>
 #include <cstddef>
 #include <exception>
@@ -42,6 +41,19 @@
 #include <string>
 #include <thread>
 #include <utility>
+
+/*
+    Implementation overview:
+    - async_callback_op derives from capy::root_work_base so a non-coroutine
+      callback caller can drive a ContextAwaitable (capy::task<>) with zero
+      trampoline coroutine frame.
+    - Before invoking the user callback or error callback, on_resume() destroys
+      the child task and deallocates async_callback_op back to the caller's
+      pmr arena inside a scope guard while keeping on_resume() noexcept.
+    - When loop_context shuts down before a suspended read completes,
+      on_abandon() destroys aw_ while env_ and chain_ are still live and
+      notifies on_cancel without invoking on_reply.
+*/
 
 namespace capy = boost::capy;
 
@@ -381,7 +393,7 @@ void test_suspended_echo_and_callback()
             reply_bytes = n;
         });
 
-    assert(!got_reply);
+    bde_demo::check(!got_reply);
 
     // Post a legacy callback_work item that feeds a line, waking echo_step.
     ex.post(bde_demo::make_callback_work(&arena, [&] {
@@ -390,12 +402,12 @@ void test_suspended_echo_and_callback()
 
     loop.run();
 
-    assert(got_reply);
-    assert(!reply_err);
-    assert(reply_bytes == 10);
-    assert(peer.data() == "HELLO BDE\n");
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
+    bde_demo::check(got_reply);
+    bde_demo::check(!reply_err);
+    bde_demo::check(reply_bytes == 10);
+    bde_demo::check(peer.data() == "HELLO BDE\n");
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
 
     std::cout << "[Demo 2a] Suspended echo via root_work_base: echoed \"HELLO BDE\" ("
               << reply_bytes << " bytes), 0 leaked\n";
@@ -442,24 +454,24 @@ void test_fuse_error_injection()
         if(captured_ep)
             std::rethrow_exception(captured_ep);
 
-        assert(got_reply);
+        bde_demo::check(got_reply);
         if(reply_err)
         {
             ++error_passes;
         }
         else
         {
-            assert(reply_bytes == 9);
-            assert(peer.data() == "PINGPONG\n");
+            bde_demo::check(reply_bytes == 9);
+            bde_demo::check(peer.data() == "PINGPONG\n");
             ++ok_passes;
         }
     });
 
-    assert(r.success);
-    assert(error_passes > 0);
-    assert(ok_passes >= 1);
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
+    bde_demo::check(r.success);
+    bde_demo::check(error_passes > 0);
+    bde_demo::check(ok_passes >= 1);
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
 
     std::cout << "[Demo 2b] test::fuse injection: " << error_passes
               << " error-code paths + " << ok_passes
@@ -487,7 +499,7 @@ void test_abrupt_teardown_while_suspended()
             [&](bde_demo::bde_error, std::size_t) { reply_called = true; },
             [&] { abandon_called = true; });
 
-        assert(arena.in_use() > 0);
+        bde_demo::check(arena.in_use() > 0);
 
         // Destroying peer wakes the suspended read and posts coro_chain into
         // loop's work_queue; destroying loop without running clears work_queue
@@ -497,10 +509,10 @@ void test_abrupt_teardown_while_suspended()
         }
     }
 
-    assert(!reply_called);
-    assert(abandon_called);
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
+    bde_demo::check(!reply_called);
+    bde_demo::check(abandon_called);
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
 
     std::cout << "[Demo 2c] Abrupt teardown while suspended: "
               << "on_abandon ran cleanly, 0 leaked\n";

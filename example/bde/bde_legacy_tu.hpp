@@ -59,10 +59,11 @@ struct callback_work final : boost::capy::work_node
     std::pmr::memory_resource* mr_;
     F fn_;
 
-    callback_work(std::pmr::memory_resource* mr, F&& fn)
+    template<class G>
+    callback_work(std::pmr::memory_resource* mr, G&& fn)
         : boost::capy::work_node{{&do_resume, &do_destroy}, nullptr}
         , mr_(mr)
-        , fn_(std::forward<F>(fn))
+        , fn_(std::forward<G>(fn))
     {
     }
 

@@ -137,14 +137,24 @@ void callback_pool_executor::post(boost::capy::work_item&& w) const
     }
 
     // std::function<void()> (like bdlmt::ThreadPool::Job) requires copyable
-    // callables. Moving work_item into a shared_ptr ensures that if
-    // callback_thread_pool::shutdown() drops queued jobs unexecuted,
-    // ~work_item() still runs reset() and unwinds any held coro_chain.
-    auto holder = std::make_shared<boost::capy::work_item>(std::move(w));
-    int rc = ctx_->pool_.enqueue_job([holder]() mutable {
-        if(*holder)
-            holder->resume();
-    });
+    // callables. Allocate the shared box before moving w so a throwing
+    // make_shared or enqueue_job leaves w intact in the caller per
+    // Executor::post requirements.
+    auto holder = std::make_shared<boost::capy::work_item>();
+    *holder = std::move(w);
+    int rc = 0;
+    try
+    {
+        rc = ctx_->pool_.enqueue_job([holder]() mutable {
+            if(*holder)
+                holder->resume();
+        });
+    }
+    catch(...)
+    {
+        w = std::move(*holder);
+        throw;
+    }
     if(rc != 0)
     {
         // Pool refused queuing (shutting down); unwind/destroy the held item.

@@ -27,7 +27,6 @@
 #include <boost/capy/task.hpp>
 
 #include <array>
-#include <cassert>
 #include <coroutine>
 #include <cstddef>
 #include <exception>
@@ -38,6 +37,18 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+/*
+    Implementation overview:
+    - queue_context::~queue_context() calls shutdown() before queue_.clear()
+      so chain_state::abandon() destroys suspended chains in place rather
+      than reposting them.
+    - Part 4b keeps bridge and sched_op alive until std::optional<queue_context>
+      is reset, ensuring queued operation states remain valid during teardown.
+    - sender_bridge_op::on_abandon() calls aw_.reset() to destroy awaited
+      coroutine frames while chain_ and env_ are still alive before calling
+      set_stopped on the receiver.
+*/
 
 namespace capy = boost::capy;
 
@@ -335,7 +346,7 @@ struct log_receiver
 
     void set_error(std::exception_ptr) && noexcept
     {
-        assert(false);
+        bde_demo::check(false);
     }
 };
 
@@ -406,16 +417,16 @@ void test_normal_coexistence()
 
     ctx.run();
 
-    assert(stopped == 0);
-    assert(unwind_log.empty());
-    assert((event_log == std::vector<std::string>{
+    bde_demo::check(stopped == 0);
+    bde_demo::check(unwind_log.empty());
+    bde_demo::check(event_log == std::vector<std::string>{
         "sender:set_value",
         "bde:callback",
         "coro:set_value=42"
-    }));
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
-    assert(arena.heap_fallbacks() == 0);
+    });
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
+    bde_demo::check(arena.heap_fallbacks() == 0);
 
     std::cout << "[Demo 4a] Coexistence in one FIFO work_queue: "
               << "sender + BDE callback + task<int> completed in order, 0 leaked\n";
@@ -442,7 +453,7 @@ void test_abrupt_teardown_coexistence()
             [&] { return root_task(unwind_log); },
             log_receiver{&event_log, "coro", &stopped});
         bridge.start(ex, &arena);
-        assert(arena.in_use() > 0);
+        bde_demo::check(arena.in_use() > 0);
 
         // Queue a P2300 schedule_op and a C++17 callback_work behind it.
         schedule_op sched_op(ex, log_receiver{&event_log, "sender", &stopped});
@@ -453,24 +464,25 @@ void test_abrupt_teardown_coexistence()
         }));
 
         // Destroy queue_context while bridge and sched_op are still alive:
-        // ~work_queue() resets all 3 items safely.
+        // ~queue_context()'s queue_.clear() resets all 3 items safely before
+        // ~work_queue() runs on an empty queue.
         ctx.reset();
     }
 
-    assert(!cb_ran);
-    assert(stopped == 2);
-    assert((unwind_log == std::vector<std::string>{
+    bde_demo::check(!cb_ran);
+    bde_demo::check(stopped == 2);
+    bde_demo::check(unwind_log == std::vector<std::string>{
         "c local",
         "b local",
         "a local"
-    }));
-    assert((event_log == std::vector<std::string>{
+    });
+    bde_demo::check(event_log == std::vector<std::string>{
         "coro:set_stopped",
         "sender:set_stopped"
-    }));
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
-    assert(arena.heap_fallbacks() == 0);
+    });
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
+    bde_demo::check(arena.heap_fallbacks() == 0);
 
     std::cout << "[Demo 4b] Abrupt teardown of mixed work_queue: "
               << "set_stopped delivered x2, callback freed, c->b->a unwound, 0 leaked\n";

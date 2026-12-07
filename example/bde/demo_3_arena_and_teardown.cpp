@@ -32,9 +32,7 @@
 
 #include <array>
 #include <atomic>
-#include <cassert>
 #include <cstddef>
-#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <memory_resource>
@@ -42,6 +40,20 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+/*
+    Implementation overview:
+    - Part 3a verifies that capy::task<T> stays 8 bytes without encoding any
+      allocator or environment in its type, while run_async(..., &arena) and
+      co_await run(&sub_arena)(...) steer frame allocations via TLS. Steady-
+      state recycling runs on a single-threaded loop_context so frames are
+      allocated and freed in the same thread's TLS recycling pool.
+    - Part 3b suspends a 3-level task chain on test::stream::read_some().
+      Destroying the peer wakes the read and posts coro_chain into loop's
+      work_queue; loop_context::~loop_context() calls shutdown() before
+      queue_.clear() so chain_state::abandon() destroys root_ in place
+      innermost-first (c, b, a, handler).
+*/
 
 namespace capy = boost::capy;
 
@@ -153,23 +165,17 @@ static_assert(capy::Executor<loop_context::executor_type>);
 
 // ---------------- Part A: Arena Propagation ----------------
 
-void check(bool cond) noexcept
-{
-    if(!cond)
-        std::abort();
-}
-
 capy::task<int> leaf_c(std::pmr::memory_resource* expected)
 {
     auto* cur = co_await capy::this_coro::frame_allocator;
-    check(cur == expected);
+    bde_demo::check(cur == expected);
     co_return 7;
 }
 
 capy::task<int> middle_b(std::pmr::memory_resource* expected)
 {
     auto* cur = co_await capy::this_coro::frame_allocator;
-    check(cur == expected);
+    bde_demo::check(cur == expected);
     int v = co_await leaf_c(expected);
     co_return v * 3;
 }
@@ -179,14 +185,14 @@ capy::task<int> outer_a(
     std::pmr::memory_resource* inner_arena)
 {
     auto* cur = co_await capy::this_coro::frame_allocator;
-    check(cur == outer_expected);
+    bde_demo::check(cur == outer_expected);
 
     // Override frame allocator for the inner subtree without changing task<int>.
     int v = co_await capy::run(inner_arena)(middle_b(inner_arena));
 
     // Caller's frame allocator is restored automatically after co_await run(...).
     auto* restored = co_await capy::this_coro::frame_allocator;
-    check(restored == outer_expected);
+    bde_demo::check(restored == outer_expected);
     co_return v + 1;
 }
 
@@ -207,32 +213,33 @@ void test_arena_propagation()
 
     pool.join();
 
-    assert(result.load() == 22);
+    bde_demo::check(result.load() == 22);
     // outer_arena: run_async_op + outer_a frame (>= 2 allocs)
-    assert(arena.allocs() >= 2);
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
-    assert(arena.heap_fallbacks() == 0);
+    bde_demo::check(arena.allocs() >= 2);
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
+    bde_demo::check(arena.heap_fallbacks() == 0);
 
     // sub_arena: run wrapper + middle_b frame + leaf_c frame (>= 2 allocs)
-    assert(sub_arena.allocs() >= 2);
-    assert(sub_arena.in_use() == 0);
-    assert(sub_arena.allocs() == sub_arena.deallocs());
-    assert(sub_arena.heap_fallbacks() == 0);
+    bde_demo::check(sub_arena.allocs() >= 2);
+    bde_demo::check(sub_arena.in_use() == 0);
+    bde_demo::check(sub_arena.allocs() == sub_arena.deallocs());
+    bde_demo::check(sub_arena.heap_fallbacks() == 0);
 
-    // Warmup + steady-state with Capy's recycling_memory_resource.
+    // Warmup + steady-state with Capy's recycling_memory_resource on one thread
+    // so freed frames stay in the calling thread's TLS recycling pool.
     auto* rmr = capy::get_recycling_memory_resource();
-    std::atomic<int> steady_sum{0};
+    int steady_sum = 0;
+    loop_context recycle_loop;
+    auto rex = recycle_loop.get_executor();
     for(int i = 0; i < 64; ++i)
     {
-        capy::thread_pool p(1);
-        auto pex = p.get_executor();
-        capy::run_async(pex, rmr, [&steady_sum](int v) noexcept {
-            steady_sum.fetch_add(v, std::memory_order_relaxed);
+        capy::run_async(rex, rmr, [&steady_sum](int v) noexcept {
+            steady_sum += v;
         })(leaf_c(rmr));
-        p.join();
+        recycle_loop.run();
     }
-    assert(steady_sum.load() == 64 * 7);
+    bde_demo::check(steady_sum == 64 * 7);
 
     std::cout << "[Demo 3a] sizeof(task<int>)=" << sizeof(capy::task<int>)
               << "B, outer arena allocs=" << arena.allocs()
@@ -327,13 +334,13 @@ void test_midflight_teardown()
                     completion_called = true;
                 },
                 [](std::exception_ptr) noexcept {
-                    assert(false);
+                    bde_demo::check(false);
                 })(teardown_a(raii_note(log, "a param"), client, log));
 
             // Run until root -> a -> b -> c suspends at client.read_some().
             loop.run();
-            assert(arena.in_use() > 0);
-            assert(!completion_called);
+            bde_demo::check(arena.in_use() > 0);
+            bde_demo::check(!completion_called);
 
             // Dropping peer wakes client and posts the parked coro_chain
             // into loop's work_queue; destroying loop tears down mid-flight.
@@ -343,7 +350,7 @@ void test_midflight_teardown()
         }
     }
 
-    assert(!completion_called);
+    bde_demo::check(!completion_called);
     std::vector<std::string> const expected{
         "c local",
         "c param",
@@ -353,10 +360,10 @@ void test_midflight_teardown()
         "a param",
         "handler"
     };
-    assert(log == expected);
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
-    assert(arena.heap_fallbacks() == 0);
+    bde_demo::check(log == expected);
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
+    bde_demo::check(arena.heap_fallbacks() == 0);
 
     std::cout << "[Demo 3b] Mid-flight teardown of root->a->b->c: "
               << "destroyed strictly innermost-first (" << log.size()

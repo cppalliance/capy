@@ -23,13 +23,26 @@
 
 #include <array>
 #include <atomic>
-#include <cassert>
 #include <condition_variable>
 #include <cstddef>
 #include <iostream>
 #include <mutex>
 #include <utility>
 #include <vector>
+
+/*
+    Implementation overview:
+    - bde_legacy_tu.cpp is compiled strictly as C++17 (without <coroutine>)
+      and exposes intrusive legacy_io_op and arena-backed callback_work nodes
+      over Capy's work_node / executor_ref ABI.
+    - Part 1a interleaves C++17 submissions and C++20 task<> coroutines in
+      one capy::strand work_queue, guaranteeing FIFO execution without tags.
+    - Part 1b wraps a copyable-callable callback_thread_pool as a Capy
+      Executor via shared_ptr<work_item> so abrupt stop() destroys queued
+      work items and unwinds parked coroutines; the worker-gate state lives
+      in an outer scope so ~callback_pool_context() joins the worker before
+      gate_mtx and release_worker are destroyed.
+*/
 
 namespace capy = boost::capy;
 
@@ -112,12 +125,12 @@ void test_cpp17_to_capy_strand()
 
     pool.join();
 
-    assert(intrusive_op.completed);
-    assert(!intrusive_op.abandoned);
-    assert((log == std::vector<int>{100, 201, 202, 203, 300}));
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
-    assert(arena.heap_fallbacks() == 0);
+    bde_demo::check(intrusive_op.completed);
+    bde_demo::check(!intrusive_op.abandoned);
+    bde_demo::check(log == std::vector<int>{100, 201, 202, 203, 300});
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
+    bde_demo::check(arena.heap_fallbacks() == 0);
 
     std::cout << "[Demo 1a] Unified FIFO strand: 5 items executed in order, "
               << arena.allocs() << " arena allocs, 0 leaked\n";
@@ -146,25 +159,26 @@ void test_legacy_pool_as_capy_executor()
         bde_demo::submit_legacy_batch(ex, &arena, op, log, log_mtx, 10, 20);
         legacy_pool.join();
 
-        assert(sum.load() == 42);
-        assert(op.completed);
-        assert(log.size() == 3);
-        assert(arena.in_use() == 0);
+        bde_demo::check(sum.load() == 42);
+        bde_demo::check(op.completed);
+        bde_demo::check(log.size() == 3);
+        bde_demo::check(arena.in_use() == 0);
     }
 
     // Part B: abrupt shutdown drops queued std::function jobs; shared_ptr<work_item>
     // still invokes ~work_item() -> reset() so queued coroutine chains unwind cleanly.
+    // Declare gate state before abort_pool so ~callback_pool_context() joins the
+    // worker before gate_mtx, gate_cv, and release_worker are destroyed.
     std::atomic<int> coro_unwound{0};
     std::atomic<bool> body_ran{false};
+    std::mutex gate_mtx;
+    std::condition_variable gate_cv;
+    bool worker_entered = false;
+    bool release_worker = false;
     {
         bde_demo::callback_pool_context abort_pool(1);
         abort_pool.set_frame_allocator(&arena);
         auto ex = abort_pool.get_executor();
-
-        std::mutex gate_mtx;
-        std::condition_variable gate_cv;
-        bool worker_entered = false;
-        bool release_worker = false;
 
         ex.post(bde_demo::make_callback_work(&arena, [&] {
             std::unique_lock<std::mutex> lk(gate_mtx);
@@ -190,10 +204,10 @@ void test_legacy_pool_as_capy_executor()
         gate_cv.notify_all();
     }
 
-    assert(!body_ran.load());
-    assert(coro_unwound.load() == 1);
-    assert(arena.in_use() == 0);
-    assert(arena.allocs() == arena.deallocs());
+    bde_demo::check(!body_ran.load());
+    bde_demo::check(coro_unwound.load() == 1);
+    bde_demo::check(arena.in_use() == 0);
+    bde_demo::check(arena.allocs() == arena.deallocs());
 
     std::cout << "[Demo 1b] Legacy callback pool as Capy Executor: "
               << "normal drain + abrupt shutdown unwind verified (0 leaked)\n";

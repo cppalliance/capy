@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -25,6 +26,13 @@
 #include <vector>
 
 namespace bde_demo {
+
+// Active invariant check that remains enabled even when NDEBUG is defined.
+inline void check(bool cond) noexcept
+{
+    if(!cond)
+        std::abort();
+}
 
 // Lightweight stand-in for bslma::TestAllocator + bdlma::BufferedSequentialAllocator.
 // Uses a caller-supplied stack buffer first (zero OS heap allocations while capacity lasts)
@@ -271,6 +279,8 @@ public:
             enabled_ = false;
             stop_workers_ = true;
             dropped.swap(queue_);
+            if(active_ == 0)
+                drain_cv_.notify_all();
         }
         cv_.notify_all();
         // Destroy dropped jobs outside the lock so ~work_item() / abandon()
