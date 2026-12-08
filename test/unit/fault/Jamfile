@@ -32,5 +32,5 @@ project
 # else; the CMake side gates the same way.
 if [ os.name ] = LINUX
 {
-    run thread_pool_faults.cpp fault_posix.cpp ;
+    run thread_pool_faults.cpp fault_posix.cpp fault_alloc.cpp ;
 }
