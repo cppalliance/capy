@@ -17,6 +17,7 @@
 
 #include <coroutine>
 #include <stop_token>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 
@@ -114,6 +115,17 @@ struct immediate
     }
 };
 
+namespace detail {
+
+// Keeps ready(error::eof) from matching the value overloads exactly
+// and yielding a success that holds the enum as a value.
+template<class T>
+inline constexpr bool is_error_enum_v =
+    std::is_error_code_enum_v<T> ||
+    std::is_error_condition_enum_v<T>;
+
+} // detail
+
 /** Create an immediate awaitable for a successful `results`.
 
     This helper creates an @ref immediate wrapping a @ref results
@@ -136,6 +148,11 @@ ready() noexcept
 
 /** Create an immediate awaitable for a successful `results` with one value.
 
+    This overload and the other value-only overloads do not take an
+    error code or error condition enum as the first argument. An
+    error code enum such as `error::eof` selects the overloads taking
+    `std::error_code`, so `ready( error::eof )` yields a failed result.
+
     @par Exception Safety
     Propagates any exception from copying or moving the arguments.
 
@@ -145,6 +162,7 @@ ready() noexcept
     @return An immediate awaitable containing `results<T1>{std::error_code(), t1}`.
 */
 template<class T1>
+    requires (!detail::is_error_enum_v<T1>)
 immediate<results<T1>>
 ready(T1 t1)
 {
@@ -164,6 +182,7 @@ ready(T1 t1)
     @return An immediate awaitable containing `results<T1,T2>{std::error_code(), t1, t2}`.
 */
 template<class T1, class T2>
+    requires (!detail::is_error_enum_v<T1>)
 immediate<results<T1, T2>>
 ready(T1 t1, T2 t2)
 {
@@ -185,6 +204,7 @@ ready(T1 t1, T2 t2)
     @return An immediate awaitable containing `results<T1,T2,T3>{std::error_code(), t1, t2, t3}`.
 */
 template<class T1, class T2, class T3>
+    requires (!detail::is_error_enum_v<T1>)
 immediate<results<T1, T2, T3>>
 ready(T1 t1, T2 t2, T3 t3)
 {
