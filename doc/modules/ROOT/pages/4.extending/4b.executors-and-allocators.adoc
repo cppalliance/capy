@@ -181,6 +181,10 @@ Capy routes these allocations through a `std::pmr::memory_resource*` stored in t
 
 An `execution_context` defaults its frame allocator to cpp:get_recycling_memory_resource[] (note that `thread_pool` overrides this default with `std::allocator<void>{}` in its constructor; call `set_frame_allocator(capy::get_recycling_memory_resource())` if you want pooling on a `thread_pool`).
 
+`set_frame_allocator` may be called after work has started.
+Coroutines started earlier keep the resource that allocated their frames, and a resource the context owned (one installed from an allocator, such as the `thread_pool` default) stays alive until the context is destroyed.
+The call must not race with launches on the context's executor, since each launch reads the current frame allocator.
+
 cpp:recycling_memory_resource[] (`<boost/capy/ex/recycling_memory_resource.hpp>`) maintains lock-free thread-local pools backed by a mutex-guarded global pool across six power-of-two size classes (`64`, `128`, `256`, `512`, `1024`, and `2048` bytes, caching up to 256 KiB per class per pool):
 
 * Requests up to 2048 bytes hit the calling thread's lock-free pool first, then the global pool, then `::operator new`.

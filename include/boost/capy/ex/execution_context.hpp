@@ -189,7 +189,9 @@ public:
 
         @par Effects
         All services are shut down and deleted in reverse order
-        of creation.
+        of creation. Then every frame allocator resource this context
+        owns, including ones replaced by @ref set_frame_allocator, is
+        destroyed.
 
         @par Exception Safety
         No-throw guarantee.
@@ -371,9 +373,18 @@ public:
 
     /** Return the memory resource used for coroutine frame allocation.
 
-        The returned pointer is valid for the lifetime of this context.
         By default, this returns a pointer to the recycling memory
         resource which pools frame allocations for reuse.
+
+        A resource this context owns, one installed from an allocator
+        by @ref set_frame_allocator, stays valid for the lifetime of
+        this context, even after another resource replaces it. A
+        resource passed to @ref set_frame_allocator as a pointer stays
+        valid for as long as the caller keeps it alive.
+
+        @par Thread Safety
+        Safe to call concurrently with itself. Not safe to call
+        concurrently with @ref set_frame_allocator.
 
         @return Pointer to the frame allocator.
 
@@ -391,9 +402,18 @@ public:
         remains valid for the lifetime of all coroutines started
         using this context's executor.
 
+        Coroutines started earlier, including ones still suspended or
+        queued, keep using the resource that allocated their frames.
+        A resource this context owned before the call is kept until
+        the context is destroyed, so those frames and any pointer
+        obtained from @ref get_frame_allocator remain valid.
+
         @par Thread Safety
-        Not thread-safe. Must not be called while any thread may
-        be referencing this execution context or its executor.
+        Not thread-safe. Must not be called concurrently with another
+        call to `set_frame_allocator` or with @ref get_frame_allocator,
+        which includes launching a coroutine on this context's
+        executor. Coroutines already running on the context may
+        continue to run.
 
         @param mr Pointer to the memory resource.
 
@@ -402,7 +422,6 @@ public:
     void
     set_frame_allocator(std::pmr::memory_resource* mr) noexcept
     {
-        owned_.reset();
         frame_alloc_ = mr;
     }
 
@@ -410,13 +429,18 @@ public:
     /** Set the frame allocator from a standard Allocator.
 
         The allocator is wrapped in an internal memory resource
-        adapter owned by this context. The wrapper remains valid
-        for the lifetime of this context or until a subsequent
-        call to set_frame_allocator.
+        adapter owned by this context. The adapter remains valid
+        for the lifetime of this context, even after a later call
+        to `set_frame_allocator` replaces it, so coroutines started
+        earlier keep using it. Each call therefore holds one more
+        adapter until the context is destroyed.
 
         @par Thread Safety
-        Not thread-safe. Must not be called while any thread may
-        be referencing this execution context or its executor.
+        Not thread-safe. Must not be called concurrently with another
+        call to `set_frame_allocator` or with @ref get_frame_allocator,
+        which includes launching a coroutine on this context's
+        executor. Coroutines already running on the context may
+        continue to run.
 
         @par Exception Safety
         Strong guarantee.
@@ -453,10 +477,10 @@ public:
             "Allocator must be copy constructible");
 #endif
 
-        auto p = std::make_shared<
-            detail::frame_memory_resource<Allocator>>(a);
-        frame_alloc_ = p.get();
-        owned_ = std::move(p);
+        auto* p = new owned_resource_impl<Allocator>(a);
+        p->prev = owned_;
+        owned_ = p;
+        frame_alloc_ = &p->mr;
     }
 
     /** Return a pointer to this context if it matches the
@@ -591,15 +615,35 @@ private:
         ~factory() = default;
     };
 
+    // Replaced resources stay chained until the context is destroyed,
+    // because frames allocated earlier free through them.
+    struct owned_resource
+    {
+        owned_resource* prev = nullptr;
+
+        virtual ~owned_resource() = default;
+    };
+
+    template<class Allocator>
+    struct owned_resource_impl : owned_resource
+    {
+        detail::frame_memory_resource<Allocator> mr;
+
+        explicit owned_resource_impl(Allocator const& a)
+            : mr(a)
+        {
+        }
+    };
+
     service* find_impl(detail::type_index ti) const noexcept;
     service& use_service_impl(factory& f);
     service& make_service_impl(factory& f);
 
-// warning C4251: std::mutex, std::shared_ptr, std::atomic need dll-interface
+// warning C4251: std::mutex, std::atomic need dll-interface
     BOOST_CAPY_MSVC_WARNING_PUSH
     BOOST_CAPY_MSVC_WARNING_DISABLE(4251)
     mutable std::mutex mutex_;
-    std::shared_ptr<void> owned_;
+    owned_resource* owned_ = nullptr;
     std::pmr::memory_resource* frame_alloc_ = nullptr;
     service* head_ = nullptr;
     std::atomic<bool> shutdown_{false};
