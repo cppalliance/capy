@@ -42,14 +42,19 @@ When you call `handle.resume()`, the compiler invokes the `resume` slot at offse
 Capy encapsulates that prefix behind an opaque, immovable base class `capy::frame_cb` (`include/boost/capy/ex/frame_cb.hpp`, modeled on [P4126R2](https://isocpp.org/files/papers/P4126R2.pdf)) paired with `capy::root_work_base<Derived>` (`include/boost/capy/ex/root_promise_base.hpp`):
 
 ```cpp
-template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
+    requires (/* Resume and Destroy are non-null */)
 struct frame_cb_target {};
 
 class frame_cb
 {
     // private two-pointer prefix (with compile-time fastcall shim on 32-bit x86 Clang)
+
+protected:
+    ~frame_cb() = default;
+
 public:
-    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
     explicit constexpr frame_cb(frame_cb_target<Resume, Destroy>) noexcept;
 
     frame_cb(frame_cb const&) = delete;
@@ -59,9 +64,9 @@ public:
 };
 ```
 
-Two pointers. Sixteen bytes on a 64-bit platform. Through `root_work_base`, the sender's immovable operation state derives privately from `capy::frame_cb` and binds its completion callbacks at compile time via `capy::frame_cb_target<&on_resume, &on_destroy>{}`. Passing `Resume` and `Destroy` as template arguments lets `frame_cb` store `{Resume, Destroy}` directly on 64-bit MSVC, GCC, and Clang while generating a compile-time `fastcall` shim on 32-bit x86 Clang.
+Two pointers. Sixteen bytes on a 64-bit platform. Through `root_work_base`, the sender's immovable operation state derives privately from `capy::frame_cb` and binds its completion callbacks at compile time via `capy::frame_cb_target<&on_resume, &on_destroy>{}`. `frame_cb_target` enforces non-null pointers and a non-throwing `Destroy` callback at compile time, `~frame_cb()` is `protected` and trivial (keeping derived operation states `constinit`-friendly), and passing `Resume` and `Destroy` as template arguments lets `frame_cb` store `{Resume, Destroy}` directly on 64-bit MSVC, GCC, and Clang while generating a compile-time `fastcall` shim on 32-bit x86 Clang.
 
-Calling `this->handle()` (via `root_work_base::bind_chain(...)`) returns a `std::coroutine_handle<>` addressing the `frame_cb` base subobject. When `.resume()` or `.destroy()` runs on that handle, the bound callback receives `frame_cb*` and recovers `self` via `static_cast` to the enclosing operation state. The `on_resume` path harvests the awaitable result and signals the receiver; the `on_abandon` path (reached when an uncompleted segment is torn down) destroys the awaitable and completes the receiver with `set_stopped`. The awaitable receives a standard `std::coroutine_handle<>` and treats it identically to any caller coroutine.
+Calling `this->handle()` (via `root_work_base::bind_chain(...)`) returns a `std::coroutine_handle<>` addressing the `frame_cb` base subobject. When `.resume()` or `.destroy()` runs on that handle, the bound callback receives `frame_cb*` and recovers `self` via `static_cast` to the enclosing operation state. The `on_resume` path harvests the awaitable result and signals the receiver (synchronous non-tail `await_resume()` plus `set_value` completions use one stack frame per synchronous hop unless queued via an executor); the `on_abandon` path (reached when an uncompleted segment is torn down) destroys the awaitable and completes the receiver with `set_stopped`. The awaitable receives a standard `std::coroutine_handle<>` and treats it identically to any caller coroutine.
 
 ## The Flow
 
