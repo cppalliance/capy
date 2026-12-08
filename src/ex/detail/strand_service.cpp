@@ -37,11 +37,7 @@ struct strand_call_frame
     strand_call_frame* prev;
 };
 
-#if defined(BOOST_CAPY_TLS_KEYWORD)
-BOOST_CAPY_TLS_KEYWORD strand_call_frame* tl_strand_top = nullptr;
-#else
 thread_local strand_call_frame* tl_strand_top = nullptr;
-#endif
 
 struct scoped_active_strand
 {

@@ -159,15 +159,6 @@
 # define BOOST_CAPY_MSVC_WARNING_POP
 #endif
 
-// Efficient thread-local storage keyword for POD types
-#if !defined(BOOST_CAPY_TLS_KEYWORD)
-# if defined(_MSC_VER)
-#  define BOOST_CAPY_TLS_KEYWORD __declspec(thread)
-# elif defined(__GNUC__) || defined(__clang__)
-#  define BOOST_CAPY_TLS_KEYWORD __thread
-# endif
-#endif
-
 // GCC 13 loses alias tracking for __builtin_coro_done when a coroutine handle
 // is round-tripped through uintptr_t bit-tagging (fixed in GCC 14).
 #if !defined(__clang__) && BOOST_CAPY_WORKAROUND(__GNUC__, < 14)

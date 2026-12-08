@@ -9,7 +9,6 @@
 //
 
 #include <boost/capy/ex/thread_pool.hpp>
-#include <boost/capy/detail/thread_local_ptr.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/thread_name.hpp>
 #include <algorithm>
@@ -82,6 +81,16 @@ public:
 using pool_slot_mutex = std::mutex;
 #endif
 
+struct worker_context
+{
+    void const* pool;
+    std::size_t index;
+};
+
+// Identifies the pool and slot index owning the current worker thread,
+// or nullptr if the calling thread is not a pool worker.
+thread_local worker_context const* tl_current_worker = nullptr;
+
 } // namespace
 
 class thread_pool::impl
@@ -95,16 +104,6 @@ class thread_pool::impl
         std::atomic<bool> has_work{false};
     };
     BOOST_CAPY_MSVC_WARNING_POP
-
-    struct worker_context
-    {
-        impl* pool;
-        std::size_t index;
-    };
-
-    // Identifies the pool and slot index owning the current worker thread,
-    // or nullptr if the calling thread is not a pool worker.
-    static inline detail::thread_local_ptr<worker_context const> current_;
 
     work_queue queue_;
 
@@ -138,7 +137,7 @@ public:
     bool
     running_in_this_thread() const noexcept
     {
-        auto* wc = current_.get();
+        auto* wc = tl_current_worker;
         return wc && wc->pool == this;
     }
 
@@ -192,7 +191,7 @@ public:
     void
     post(work_item&& w)
     {
-        if(auto* wc = current_.get(); wc && wc->pool == this)
+        if(auto* wc = tl_current_worker; wc && wc->pool == this)
         {
             auto& slot = slots_[wc->index];
             {
@@ -337,8 +336,12 @@ private:
         worker_context const wc{this, index};
         struct scoped_pool
         {
-            scoped_pool(worker_context const* p) noexcept { current_.set(p); }
-            ~scoped_pool() noexcept { current_.set(nullptr); }
+            worker_context const* prev;
+            explicit scoped_pool(worker_context const* p) noexcept
+                : prev(std::exchange(tl_current_worker, p))
+            {
+            }
+            ~scoped_pool() noexcept { tl_current_worker = prev; }
         } guard(&wc);
 
         auto& my_slot = slots_[index];
