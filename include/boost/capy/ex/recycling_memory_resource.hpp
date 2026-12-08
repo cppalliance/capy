@@ -165,6 +165,8 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     {
         bucket buckets[num_classes];
         std::size_t arrivals = 0;
+        // 0 = unarmed, 1 = armed, 2 = drained at thread exit.
+        unsigned char cleanup_state = 0;
 
         // No destructor: a non-trivial dtor forces a guard variable on the
         // thread_local in local(), checked on every alloc/free. Constant
@@ -176,12 +178,12 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
 
 #if (defined(BOOST_CAPY_DYN_LINK) || defined(BOOST_ALL_DYN_LINK)) && \
     !defined(BOOST_CAPY_STATIC_LINK)
-    // A shared build defines this thread's pool, and the flag below, in
-    // the library: inline, each module would cache in a pool of its own,
-    // which the library's thread-exit cleanup never drains.
+    // A shared build defines this thread's pool in the library: inline,
+    // each module would cache in a pool of its own, which the library's
+    // thread-exit cleanup never drains.
     static pool& local() noexcept;
 #else
-    static pool& local() noexcept
+    static BOOST_CAPY_TLS_NOINLINE pool& local() noexcept
     {
         static thread_local pool p;
         return p;
@@ -201,23 +203,10 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
 
     // Register a thread-exit callback that drains this thread's local
     // pool back to the OS. Called only off the hot path: unconditionally
-    // from the slow paths, and from deallocate_fast while the flag below
-    // is clear. Returns false once that callback has run: nothing drains
-    // the local pool after it, so frees must bypass it.
-    static bool arm_thread_cleanup() noexcept;
-
-    // Guard-free flag (constinit bool, trivial dtor): set once cleanup is
-    // armed, and cleared again when the cleanup has run.
-#if (defined(BOOST_CAPY_DYN_LINK) || defined(BOOST_ALL_DYN_LINK)) && \
-    !defined(BOOST_CAPY_STATIC_LINK)
-    static bool& thread_armed() noexcept;
-#else
-    static bool& thread_armed() noexcept
-    {
-        static thread_local bool armed = false;
-        return armed;
-    }
-#endif
+    // from the slow paths, and from deallocate_fast while cleanup_state != 1.
+    // Returns false once that callback has run: nothing drains the local
+    // pool after it, so frees must bypass it.
+    static bool arm_thread_cleanup(pool& lp) noexcept;
 
 public:
     /** Destroy the resource.
@@ -294,17 +283,15 @@ public:
         // Arms thread-exit cleanup for any thread that caches via
         // deallocate, including consumer threads that never hit a slow
         // path; after that cleanup, the block bypasses the local pool.
-        auto& armed = thread_armed();
-        if(!armed)
+        auto& lp = local();
+        if(lp.cleanup_state != 1) BOOST_CAPY_UNLIKELY
         {
-            if(!arm_thread_cleanup())
+            if(!arm_thread_cleanup(lp))
             {
                 deallocate_slow(p, idx);
                 return;
             }
-            armed = true;
         }
-        auto& lp = local();
         if(++lp.arrivals == decay_period)
             decay(lp);
         if(lp.buckets[idx].push(p, bucket_capacity(idx)))

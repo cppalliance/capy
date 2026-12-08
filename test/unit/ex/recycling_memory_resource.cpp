@@ -12,11 +12,13 @@
 
 #include <algorithm>
 #include <barrier>
+#include <coroutine>
 #include <cstddef>
 #include <latch>
 #include <limits>
 #include <new>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "test_suite.hpp"
@@ -415,8 +417,11 @@ public:
                 ~late_user()
                 {
                     recycling_memory_resource mr;
-                    void* p = mr.allocate_fast(bytes, align);
-                    mr.deallocate_fast(p, bytes, align);
+                    for(int i = 0; i < 4; ++i)
+                    {
+                        void* p = mr.allocate_fast(bytes, align);
+                        mr.deallocate_fast(p, bytes, align);
+                    }
                 }
             };
             thread_local late_user user;
@@ -431,6 +436,75 @@ public:
         }).join();
 
         BOOST_TEST_PASS();
+    }
+
+    void
+    testAllocateAndDeallocateAcrossThreadHop()
+    {
+        struct hop_coro
+        {
+            struct promise_type
+            {
+                hop_coro get_return_object()
+                {
+                    return {std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept { return {}; }
+                std::suspend_always final_suspend() noexcept { return {}; }
+                void return_void() noexcept {}
+                void unhandled_exception() noexcept { std::terminate(); }
+            };
+            std::coroutine_handle<promise_type> h;
+            ~hop_coro() { if(h) h.destroy(); }
+        };
+
+        std::thread([] {
+            constexpr std::size_t bytes = 128;
+            constexpr std::size_t align = 8;
+            recycling_memory_resource mr;
+
+            void* b0 = mr.allocate_fast(bytes, align);
+            void* b1 = mr.allocate_fast(bytes, align);
+            void* b2 = mr.allocate_fast(bytes, align);
+            mr.deallocate_fast(b0, bytes, align);
+            mr.deallocate_fast(b1, bytes, align);
+            mr.deallocate_fast(b2, bytes, align);
+
+            void* p1 = nullptr;
+            void* p2 = nullptr;
+            auto make_hop = [&]() -> hop_coro
+            {
+                p1 = mr.allocate_fast(bytes, align);
+                mr.deallocate_fast(p1, bytes, align);
+                co_await std::suspend_always{};
+                p2 = mr.allocate_fast(bytes, align);
+                mr.deallocate_fast(p2, bytes, align);
+            };
+
+            auto coro = make_hop();
+            coro.h.resume();
+            BOOST_TEST_EQ(p1, b2);
+
+            std::thread([&] {
+                coro.h.resume();
+            }).join();
+
+            BOOST_TEST_NE(p2, nullptr);
+            BOOST_TEST_NE(p2, b0);
+            BOOST_TEST_NE(p2, b1);
+            BOOST_TEST_NE(p2, b2);
+
+            // Thread 1's local pool must remain intact in LIFO order.
+            void* r2 = mr.allocate_fast(bytes, align);
+            void* r1 = mr.allocate_fast(bytes, align);
+            void* r0 = mr.allocate_fast(bytes, align);
+            BOOST_TEST_EQ(r2, b2);
+            BOOST_TEST_EQ(r1, b1);
+            BOOST_TEST_EQ(r0, b0);
+            mr.deallocate_fast(r0, bytes, align);
+            mr.deallocate_fast(r1, bytes, align);
+            mr.deallocate_fast(r2, bytes, align);
+        }).join();
     }
 
     void
@@ -480,6 +554,7 @@ public:
         testAllocateOnlyThreadDecays();
         testThreadExitTeardown();
         testUseAfterThreadExitDrain();
+        testAllocateAndDeallocateAcrossThreadHop();
     }
 };
 

@@ -31,25 +31,10 @@ recycling_memory_resource::local() noexcept
     return p;
 }
 
-bool&
-recycling_memory_resource::thread_armed() noexcept
-{
-    static thread_local bool armed = false;
-    return armed;
-}
-
 #endif
 
-namespace {
-
-// Set once this thread's pool was drained at exit. Another thread_local
-// destroyed later can still free frames; they must not be cached.
-thread_local bool pool_drained = false;
-
-} // namespace
-
 bool
-recycling_memory_resource::arm_thread_cleanup() noexcept
+recycling_memory_resource::arm_thread_cleanup(pool& lp) noexcept
 {
     struct janitor
     {
@@ -58,18 +43,21 @@ recycling_memory_resource::arm_thread_cleanup() noexcept
             // Return this thread's cached blocks to the OS so nothing
             // leaks at thread exit. The pool has a trivial dtor, so its
             // thread-local storage is still valid here.
-            auto& lp = local();
-            for(auto& b : lp.buckets)
+            auto& p = local();
+            for(auto& b : p.buckets)
                 while(b.count > 0)
                     ::operator delete(b.pop());
-            pool_drained = true;
-            thread_armed() = false;
+            p.cleanup_state = 2;
         }
     };
-    if(pool_drained)
+    if(lp.cleanup_state == 2)
         return false;
-    static thread_local janitor j;
-    std::ignore = j;
+    if(lp.cleanup_state == 0)
+    {
+        static thread_local janitor j;
+        std::ignore = j;
+        lp.cleanup_state = 1;
+    }
     return true;
 }
 
@@ -125,7 +113,8 @@ recycling_memory_resource::allocate_slow(
 {
     // Once this thread's pool was drained at exit, take one block and
     // leave the pool empty: nothing would release a refill.
-    bool const cache = arm_thread_cleanup();
+    auto& lp = local();
+    bool const cache = arm_thread_cleanup(lp);
     void* p = nullptr;
     std::size_t refilled = 0;
     {
@@ -135,7 +124,7 @@ recycling_memory_resource::allocate_slow(
             auto& b = global().buckets[idx];
             if(cache)
             {
-                auto& lb = local().buckets[idx];
+                auto& lb = lp.buckets[idx];
                 p = b.pop(lb);
                 refilled = lb.count;
             }
@@ -150,7 +139,6 @@ recycling_memory_resource::allocate_slow(
 
     // A thread that only allocates never frees into its pool, so its
     // refills are what drive its decay passes.
-    auto& lp = local();
     lp.arrivals += refilled;
     if(lp.arrivals >= decay_period)
         decay(lp);
