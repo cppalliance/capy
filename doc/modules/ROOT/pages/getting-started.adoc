@@ -31,6 +31,10 @@ Capy requires {cpp}20. CI tests these compilers:
 * clang-cl
 * Clang on FreeBSD 14.3 and 15.0
 
+NOTE: MSVC before 14.50 (`cl` 19.50), and MSVC targeting ARM64, miscompile symmetric transfer, so Capy resumes the awaited coroutine with a nested call there instead.
+On those toolsets, a loop that awaits tasks which complete without suspending grows the stack with each iteration and can exhaust the 1 MB default Windows stack.
+A loop that suspends on each iteration, for example on I/O that does not complete inline, does not grow the stack.
+
 === Dependencies
 
 Capy is self-contained and builds with only a {cpp}20 compiler and standard library.

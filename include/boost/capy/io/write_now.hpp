@@ -221,7 +221,8 @@ class write_now
                         // the frame.
                         auto await_suspend(std::coroutine_handle<> h)
                         {
-                            return detail::symmetric_transfer(
+                            return detail::symmetric_transfer_from(
+                                h,
                                 detail::call_await_suspend(
                                     &inner_, h,
                                     p_->env_));

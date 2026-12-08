@@ -356,7 +356,8 @@ struct when_any_results_runner
             {
                 using R = decltype(a_.await_suspend(h, &p_->env_));
                 if constexpr (!std::is_void_v<R> && !std::is_same_v<R, bool>)
-                    return detail::symmetric_transfer(a_.await_suspend(h, &p_->env_));
+                    return detail::symmetric_transfer_from(
+                        h, a_.await_suspend(h, &p_->env_));
                 else
                     return a_.await_suspend(h, &p_->env_);
             }

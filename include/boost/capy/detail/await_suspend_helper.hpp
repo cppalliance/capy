@@ -44,8 +44,15 @@ namespace detail {
 
     On affected compilers this function calls `h.resume()` on the
     current stack and returns `void`, causing unconditional
-    suspension. The trade-off is O(n) stack growth instead of
-    O(1) tail-calls.
+    suspension. The nested `resume()` returns only once nothing it
+    resumed is still running, so the stack grows with the number of
+    transfers made before then, not with the nesting depth. A loop
+    that awaits child tasks which complete inline grows the stack on
+    every iteration: the child's final transfer resumes the parent
+    inside the nested call, and the parent's next `co_await` nests
+    again. Where the suspending coroutine is known, use
+    `symmetric_transfer_from`, which keeps a transfer back to that
+    coroutine from growing the stack.
 
     This defect affects MSVC 19.34 through 19.44 on every target
     and is fixed in MSVC 19.50 (VS 2026 / 18.0). Measured on
@@ -121,6 +128,52 @@ symmetric_transfer(std::coroutine_handle<> h) noexcept
 }
 #endif
 
+/** Transfer from a suspending coroutine to the handle its awaitable chose.
+
+    Use this instead of `symmetric_transfer` in an `await_suspend`
+    that forwards to another awaitable's handle-returning
+    `await_suspend`. That awaitable may return the suspending
+    coroutine itself, as the fast paths of `async_mutex`,
+    `async_event` and `async_waker` do when stop was already
+    requested.
+
+    Where the symmetric-transfer workaround is on, resuming that
+    coroutine from inside its own `await_suspend` would add a stack
+    frame set on every such `co_await`, and a loop of them would
+    overflow the stack. Instead this returns `false`, so the
+    coroutine continues without suspending. Any other handle is
+    resumed as `symmetric_transfer` does and `true` is returned.
+
+    On unaffected compilers `next` is returned unchanged.
+
+    Callers must use `auto` return type on their `await_suspend`
+    so the return type adapts per platform.
+
+    @param h The coroutine performing the `co_await`.
+
+    @param next The coroutine handle to transfer to.
+*/
+#if BOOST_CAPY_SYMMETRIC_TRANSFER_WORKAROUND
+inline bool
+symmetric_transfer_from(
+    std::coroutine_handle<> h,
+    std::coroutine_handle<> next) noexcept
+{
+    if(next == h)
+        return false;
+    symmetric_transfer(next);
+    return true;
+}
+#else
+inline std::coroutine_handle<>
+symmetric_transfer_from(
+    std::coroutine_handle<>,
+    std::coroutine_handle<> next) noexcept
+{
+    return next;
+}
+#endif
+
 #if BOOST_CAPY_SYMMETRIC_TRANSFER_WORKAROUND
 /** Ask whether an awaitable is ready, and suspend on it if not.
 
@@ -143,10 +196,11 @@ symmetric_transfer(std::coroutine_handle<> h) noexcept
 
     The awaiting coroutine continues without suspending when the
     wrapped awaitable is ready, or when its `await_suspend` returns
-    `false`. When the wrapped `await_suspend` returns a handle, that
-    handle is resumed through `symmetric_transfer` and the awaiting
-    coroutine stays suspended. Returning `false` instead of resuming
-    inline keeps immediate completions from growing the stack.
+    `false`, or returns the awaiting coroutine's own handle. Any other
+    handle it returns is resumed through `symmetric_transfer` and the
+    awaiting coroutine stays suspended. Returning `false` instead of
+    resuming inline keeps immediate completions from growing the
+    stack.
 
     @param a The wrapped awaitable.
 
@@ -179,8 +233,7 @@ await_ready_then_suspend(
     }
     else
     {
-        symmetric_transfer(a.await_suspend(h, env));
-        return true;
+        return symmetric_transfer_from(h, a.await_suspend(h, env));
     }
 }
 #endif
