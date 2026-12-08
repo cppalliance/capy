@@ -13,6 +13,8 @@
 
 #include <boost/capy/concept/execution_context.hpp>
 #include <boost/capy/concept/executor.hpp>
+#include <boost/capy/ex/async_event.hpp>
+#include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/work_guard.hpp>
@@ -1258,6 +1260,66 @@ struct thread_pool_test
         BOOST_TEST(cctx.target<thread_pool>() == &pool);
     }
 
+    static task<void>
+    park_then_count(
+        async_event& ev,
+        std::atomic<bool>& parked,
+        std::atomic<int>& done)
+    {
+        parked = true;
+        std::ignore = co_await ev.wait();
+        ++done;
+    }
+
+    static task<void>
+    set_event(async_event& ev)
+    {
+        ev.set();
+        co_return;
+    }
+
+    void
+    testReplaceFrameAllocatorWithParkedTask()
+    {
+        thread_pool pool(1);
+        async_event ev;
+        std::atomic<bool> parked{false};
+        std::atomic<int> done{0};
+        run_async(pool.get_executor())(park_then_count(ev, parked, done));
+        BOOST_TEST(wait_for([&]{ return parked.load(); }));
+
+        pool.set_frame_allocator(get_recycling_memory_resource());
+
+        run_async(pool.get_executor())(set_event(ev));
+        pool.join();
+        BOOST_TEST_EQ(done.load(), 1);
+    }
+
+    void
+    testReplaceFrameAllocatorWithQueuedTask()
+    {
+        // The queued task's frame may be destroyed by the pool's
+        // destructor, after the replacement, through the old resource.
+        std::atomic<bool> busy{false};
+        std::atomic<bool> release{false};
+        std::atomic<int> ran{0};
+        {
+            thread_pool pool(1);
+            auto ex = pool.get_executor();
+            run_async(ex, [&]{
+                busy = true;
+                while(!release)
+                    std::this_thread::yield();
+            })(void_task());
+            BOOST_TEST(wait_for([&]{ return busy.load(); }));
+
+            run_async(ex, [&]{ ++ran; })(void_task());
+            pool.set_frame_allocator(get_recycling_memory_resource());
+            release = true;
+        }
+        BOOST_TEST_LE(ran.load(), 1);
+    }
+
     void
     run()
     {
@@ -1302,6 +1364,8 @@ struct thread_pool_test
         testJoinWaitingThenFirstPost();
         testStopRacesJoinAndDestroy();
         testForeignWorkFinishedRacesJoin();
+        testReplaceFrameAllocatorWithParkedTask();
+        testReplaceFrameAllocatorWithQueuedTask();
     }
 };
 

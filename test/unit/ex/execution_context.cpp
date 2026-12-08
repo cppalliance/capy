@@ -9,7 +9,10 @@
 
 // Test that header file is self-contained.
 #include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/recycling_memory_resource.hpp>
+#include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/task.hpp>
 
 #include "death_test.hpp"
 #include "test_helpers.hpp"
@@ -40,6 +43,13 @@ struct use_service_key_derived_b : use_service_key_base
     using key_type = use_service_key_base;
     explicit use_service_key_derived_b(execution_context&) {}
 };
+
+task<>
+wait_then_count(async_event& ev, int& done)
+{
+    std::ignore = co_await ev.wait();
+    ++done;
+}
 
 // Simple service for basic tests
 struct simple_service : execution_context::service
@@ -787,6 +797,84 @@ struct execution_context_test
     }
 
     void
+    testReplacedAllocatorOutlivesParkedTask()
+    {
+        // Declared first: the context keeps the allocator until it dies
+        alloc_counts counts;
+        test_io_context ctx;
+        ctx.set_frame_allocator(counting_allocator<std::byte>(counts));
+
+        async_event ev;
+        int done = 0;
+        run_async(ctx.get_executor())(wait_then_count(ev, done));
+        BOOST_TEST_EQ(done, 0);
+        BOOST_TEST_GT(counts.allocs.load(), 0);
+
+        ctx.set_frame_allocator(get_recycling_memory_resource());
+        ev.set();
+
+        BOOST_TEST_EQ(done, 1);
+        BOOST_TEST(counts.balanced());
+    }
+
+    void
+    testReplacedAllocatorPointerStaysValid()
+    {
+        // Declared first: the context keeps the allocator until it dies
+        alloc_counts counts;
+        test_io_context ctx;
+        ctx.set_frame_allocator(counting_allocator<std::byte>(counts));
+        auto* mr = ctx.get_frame_allocator();
+
+        ctx.set_frame_allocator(std::allocator<std::byte>{});
+        BOOST_TEST_NE(ctx.get_frame_allocator(), mr);
+
+        void* p = mr->allocate(64);
+        mr->deallocate(p, 64);
+        BOOST_TEST_EQ(counts.allocs.load(), 1);
+        BOOST_TEST(counts.balanced());
+    }
+
+    void
+    testReplaceAllocatorRepeatedly()
+    {
+        constexpr int n = 4;
+        alloc_counts counts[n];
+        async_event ev;
+        int done = 0;
+        {
+            test_io_context ctx;
+            std::pmr::memory_resource* mrs[n];
+            for(int i = 0; i < n; ++i)
+            {
+                ctx.set_frame_allocator(
+                    counting_allocator<std::byte>(counts[i]));
+                mrs[i] = ctx.get_frame_allocator();
+                run_async(ctx.get_executor())(wait_then_count(ev, done));
+                ctx.set_frame_allocator(get_recycling_memory_resource());
+            }
+            BOOST_TEST_EQ(done, 0);
+
+            ev.set();
+            BOOST_TEST_EQ(done, n);
+            for(int i = 0; i < n; ++i)
+            {
+                BOOST_TEST_GT(counts[i].allocs.load(), 0);
+                BOOST_TEST(counts[i].balanced());
+
+                void* p = mrs[i]->allocate(32);
+                mrs[i]->deallocate(p, 32);
+            }
+        }
+        // Destroying the context releases every replaced adapter.
+        for(int i = 0; i < n; ++i)
+        {
+            BOOST_TEST(counts[i].balanced());
+            BOOST_TEST_EQ(counts[i].live.load(), 0);
+        }
+    }
+
+    void
     run()
     {
         testLosingRacerShutDown();
@@ -814,6 +902,9 @@ struct execution_context_test
         testGetFrameAllocator();
         testSetFrameAllocatorRawPointer();
         testSetFrameAllocatorTemplate();
+        testReplacedAllocatorOutlivesParkedTask();
+        testReplacedAllocatorPointerStaysValid();
+        testReplaceAllocatorRepeatedly();
 #if !defined(_WIN32) && !defined(NDEBUG)
         testServiceCreatedAfterDestroyAsserts();
 #endif

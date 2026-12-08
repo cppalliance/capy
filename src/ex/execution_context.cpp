@@ -29,6 +29,13 @@ execution_context::
     BOOST_CAPY_ASSERT(!destroyed_ || !head_);
     shutdown();
     destroy();
+
+    // Last, since destroying queued work and services frees frames.
+    while(owned_resource* p = owned_)
+    {
+        owned_ = p->prev;
+        delete p;
+    }
 }
 
 void
