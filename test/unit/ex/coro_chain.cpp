@@ -428,6 +428,48 @@ struct coro_chain_test
         set_current_frame_allocator(nullptr);
     }
 
+    void testResumeRestoresTlsOnException()
+    {
+        auto* outer_alloc = std::pmr::null_memory_resource();
+        auto* inner_alloc = std::pmr::new_delete_resource();
+
+        struct throwing_coro
+        {
+            struct promise_type
+            {
+                throwing_coro get_return_object() noexcept
+                {
+                    return {std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept { return {}; }
+                std::suspend_always final_suspend() noexcept { return {}; }
+                void return_void() noexcept {}
+                void unhandled_exception() { throw; }
+            };
+            std::coroutine_handle<promise_type> h;
+            ~throwing_coro() { if(h) h.destroy(); }
+        };
+
+        auto make_thrower = []() -> throwing_coro
+        {
+            static volatile bool always = true;
+            if(always)
+                throw std::runtime_error("boom");
+            co_return;
+        };
+
+        auto tc = make_thrower();
+        chain_state st;
+        st.bind_root(tc.h, inner_alloc);
+        st.arm_root();
+
+        set_current_frame_allocator(outer_alloc);
+        auto c = coro_chain::from_address(&st);
+        BOOST_TEST_THROWS(c.resume(), std::runtime_error);
+        BOOST_TEST(get_current_frame_allocator() == outer_alloc);
+        set_current_frame_allocator(nullptr);
+    }
+
     void testQueueMoveAssignPreservesReentrantPosts()
     {
         struct reentrant_ctx : execution_context
@@ -636,6 +678,7 @@ struct coro_chain_test
         testEmptyAndMove();
         testResumeAndFrameAllocator();
         testResumeRestoresTlsWhenSavedEqualsAlloc();
+        testResumeRestoresTlsOnException();
         testReleaseHandleAndAddress();
         testQueueFifoSpliceAndRaiiClear();
         testQueueMoveAssignPreservesReentrantPosts();

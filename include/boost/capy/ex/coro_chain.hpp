@@ -392,18 +392,23 @@ public:
     void resume()
     {
         parked_ = false;
-        auto* saved = get_current_frame_allocator();
-        struct guard
-        {
-            std::pmr::memory_resource* saved;
-            ~guard()
-            {
-                set_current_frame_allocator(saved);
-            }
-        } g{saved};
+        auto*& slot = detail::current_frame_allocator_ref();
+        auto* const saved = slot;
         if(saved != alloc_)
-            set_current_frame_allocator(alloc_);
-        leaf_.resume();
+            slot = alloc_;
+        // Explicit try/catch rather than a local RAII guard: MSVC /O2
+        // treats __builtin_coro_resume as non-throwing and omits unwind
+        // tables for automatic destructors around leaf_.resume().
+        try
+        {
+            leaf_.resume();
+        }
+        catch(...)
+        {
+            slot = saved;
+            throw;
+        }
+        slot = saved;
     }
 
     /** Post `c` through the bound executor.
