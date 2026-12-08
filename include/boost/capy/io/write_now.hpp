@@ -24,6 +24,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <new>
 #include <optional>
@@ -95,9 +96,16 @@ class write_now
     Stream& stream_;
     void* cached_frame_ = nullptr;
     std::size_t cached_size_ = 0;
-#ifndef NDEBUG
     bool in_use_ = false;
-#endif
+
+    // Each frame carries a trailing owner pointer so the static
+    // operator delete can tell the cached frame from an uncached one.
+    static constexpr std::size_t
+    owner_offset(std::size_t size) noexcept
+    {
+        constexpr std::size_t a = alignof(write_now*);
+        return (size + a - 1) & ~(a - 1);
+    }
 
     struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         op_type
@@ -112,21 +120,6 @@ class write_now
 
             // The awaiting op_type while a parent awaits this frame.
             op_type* owner_ = nullptr;
-#ifndef NDEBUG
-            bool* in_use_ = nullptr;
-
-            promise_type(write_now& self, auto&) noexcept
-                : in_use_(&self.in_use_)
-            {
-                *in_use_ = true;
-            }
-
-            ~promise_type()
-            {
-                if(in_use_)
-                    *in_use_ = false;
-            }
-#endif
 
             op_type get_return_object()
             {
@@ -257,23 +250,51 @@ class write_now
                 write_now& self,
                 auto&)
             {
-#ifndef NDEBUG
+                std::size_t const off = owner_offset(size);
+                std::size_t const total = off + sizeof(write_now*);
+                void* p;
+                write_now* owner;
                 assert(!self.in_use_);
-#endif
-                if(self.cached_frame_ &&
-                    self.cached_size_ >= size)
-                    return self.cached_frame_;
-                void* p = ::operator new(size);
-                if(self.cached_frame_)
-                    ::operator delete(self.cached_frame_);
-                self.cached_frame_ = p;
-                self.cached_size_ = size;
+                if(self.in_use_)
+                {
+                    // Overlap violates the precondition; a private frame
+                    // keeps release builds from corrupting the live op.
+                    // LCOV_EXCL_START debug builds assert first
+                    p = ::operator new(total);
+                    owner = nullptr;
+                    // LCOV_EXCL_STOP
+                }
+                else
+                {
+                    if(self.cached_size_ < total)
+                    {
+                        void* np = ::operator new(total);
+                        ::operator delete(self.cached_frame_);
+                        self.cached_frame_ = np;
+                        self.cached_size_ = total;
+                    }
+                    p = self.cached_frame_;
+                    owner = &self;
+                    self.in_use_ = true;
+                }
+                std::memcpy(
+                    static_cast<char*>(p) + off,
+                    &owner, sizeof(owner));
                 return p;
             }
 
             static void
-            operator delete(void*, std::size_t) noexcept
+            operator delete(void* p, std::size_t size) noexcept
             {
+                write_now* owner;
+                std::memcpy(
+                    &owner,
+                    static_cast<char*>(p) + owner_offset(size),
+                    sizeof(owner));
+                if(owner)
+                    owner->in_use_ = false;
+                else
+                    ::operator delete(p); // LCOV_EXCL_LINE overlap, release only
             }
         };
 
