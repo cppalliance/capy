@@ -104,7 +104,7 @@ Copying breaks `chain` pointer tracking if anything inspects the segment state a
 Inside a coroutine built on `context_awaitable_promise_base`, user code can read the active environment at any time with `co_await` using the four `constexpr` tag objects in namespace `boost::capy::this_coro` (`<boost/capy/ex/this_coro.hpp>`):
 
 * cpp:this_coro::environment[] - yields `await_context const*`
-* cpp:this_coro::executor[] - yields `executor_ref`
+* cpp:this_coro::executor[] - yields `executor_ref` borrowing the executor stored in the current segment's launch state (valid while the current segment runs; see xref:3.guide/3c.lifetimes-and-cancellation.adoc#_spawning_detached_tasks_borrowed_vs_owning_executors[Spawning Detached Tasks])
 * cpp:this_coro::stop_token[] - yields `std::stop_token`
 * cpp:this_coro::frame_allocator[] - yields `std::pmr::memory_resource*`
 

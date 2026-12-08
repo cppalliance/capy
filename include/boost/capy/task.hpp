@@ -111,6 +111,13 @@ struct task_return_base<void>
     Distinct objects: Safe.
     Shared objects: Unsafe.
 
+    @note Tearing down a suspended coroutine chain (through
+    @ref coro_chain abandonment or execution-context shutdown) destroys
+    each child frame from the destructor of the parent frame awaiting
+    it. Unwinding recurses on the call stack once per nested `task`, so
+    the maximum nesting depth of any chain that may be torn down must
+    fit the thread's stack.
+
     @par Example
 
     @par !example example
@@ -299,6 +306,10 @@ struct [[nodiscard]] BOOST_CAPY_CORO_AWAIT_ELIDABLE
         Destroying a lent frame otherwise calls `std::terminate`; end
         a running chain by requesting stop, or by destroying its
         execution context.
+
+        @note Destroying a suspended frame destroys its live locals,
+        including any awaiter owning a child `task`, recursing on the
+        call stack once per nested level.
     */
     ~task()
     {

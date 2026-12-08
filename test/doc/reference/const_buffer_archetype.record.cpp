@@ -32,11 +32,25 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
+// 1. Instantiate a generic algorithm to check both its constraints and body:
+template<capy::ConstBufferSequence CB>
+std::size_t total_bytes(CB const& buffers)
+{
+    return capy::buffer_size(buffers);
+}
+template std::size_t total_bytes(capy::const_buffer_archetype const&);
+template std::size_t total_bytes(capy::const_buffer_sequence_archetype const&);
+
+// 2. Check both single-buffer and range cases in a custom sink concept:
 template<typename T>
 concept MyWritable =
-    requires(T& stream, capy::const_buffer_archetype buffers)
+    requires(
+        T& sink,
+        capy::const_buffer_archetype single,
+        capy::const_buffer_sequence_archetype seq)
     {
-        stream.write(buffers);
+        sink.write(single);
+        sink.write(seq);
     };
 // end::example[]
 } // namespace ex_1

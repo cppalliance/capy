@@ -503,6 +503,9 @@ constexpr struct
     If a type models both @ref ConstBuffer and a range thereof,
     then it is treated as @ref ConstBuffer.
 
+    The sum of `const_buffer(b).size()` across all buffers in the
+    sequence shall fit in `std::size_t` (at most `SIZE_MAX`).
+
     @note Function templates in this library constrained by this concept,
     such as @ref buffer_size, are often `noexcept`, so if the operations used
     to iterate over the buffer range - such as `.begin()` or the iterator API -
@@ -582,6 +585,9 @@ constexpr struct
         Sums the `size()` of each buffer in the sequence. This differs
         from @ref buffers_count which counts the number of buffer elements.
 
+        @pre The sum of `const_buffer(b).size()` across all buffers in
+        `bs` fits in `std::size_t` (at most `SIZE_MAX`).
+
         @par Example
         @par !example example
 
@@ -600,7 +606,11 @@ constexpr struct
         std::size_t n = 0;
         auto const e = capy::buffer_sequence_end(bs);
         for(auto it = capy::buffer_sequence_begin(bs); it != e; ++it)
-            n += const_buffer(*it).size();
+        {
+            auto const s = const_buffer(*it).size();
+            BOOST_CAPY_ASSERT(s <= static_cast<std::size_t>(-1) - n);
+            n += s;
+        }
         return n;
     }
 #if defined(__GNUC__) && !defined(__clang__)

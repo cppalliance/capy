@@ -88,12 +88,23 @@ Capy is also used by [Beast2](https://github.com/cppalliance/beast2), which uses
 
 The Beast2 family of libraries includes:
 
-- **[Capy](https://github.com/cppalliance/capy)** — The foundation of I/O.
-- **[Corosio](https://github.com/cppalliance/corosio)** — Coroutine-only portable networking. This is the successor to Boost.Asio.
-- **[Http](https://github.com/cppalliance/http)** — Sans-I/O HTTP/1.1. This is a high-level library: servers, clients, Express JS middleware.
-- **[Websocket](https://github.com/cppalliance/websocket)** — Sans-I/O Websocket. This is also a high-level library.
-- **[Beast2](https://github.com/cppalliance/beast2)** — High-level HTTP and WebSocket servers. Express.js-style routing, multithreaded, idiomatic C++.
-- **[Burl](https://github.com/cppalliance/burl)** — High-level HTTP client. The features of curl, the ergonomics of coroutines, and the design sensibility of Python Requests.
+- **[Capy](https://github.com/cppalliance/capy)** - The foundation of I/O.
+- **[Corosio](https://github.com/cppalliance/corosio)** - Coroutine-only portable networking. This is the successor to Boost.Asio.
+- **[Http](https://github.com/cppalliance/http)** - Sans-I/O HTTP/1.1. This is a high-level library: servers, clients, Express JS middleware.
+- **[Websocket](https://github.com/cppalliance/websocket)** - Sans-I/O WebSocket built on Boost.Http.
+- **[Beast2](https://github.com/cppalliance/beast2)** - High-level HTTP and WebSocket servers. Express.js-style routing, multithreaded, idiomatic C++.
+- **[Burl](https://github.com/cppalliance/burl)** - High-level HTTP client. The features of curl, the ergonomics of coroutines, and the design sensibility of Python Requests.
+
+## Projects Using Capy
+
+External libraries and research projects building on Capy (with or without Corosio):
+
+- **[nativepg](https://github.com/anarthal/nativepg)** - Native C++ PostgreSQL protocol library and connector built on Capy and Corosio.
+- **[simple_http](https://github.com/fantasy-peak/simple_http)** - Header-only C++23 HTTP/1.1, HTTP/2, HTTP/3, and WebSocket server and client built on `capy::task` and Corosio.
+- **[co_usb](https://github.com/gubnik/co_usb)** - Asynchronous C++20 `libusb` wrapper built directly on Capy.
+- **[coro-ldap](https://github.com/Jhetzlen/coro-ldap)** - Asynchronous C++23 LDAP client library built on Capy and Corosio.
+- **[c-ares-async](https://github.com/pgit/c-ares-async)** and **[anyhttp](https://github.com/pgit/anyhttp)** - Experimental asynchronous `c-ares` DNS and multi-version HTTP/QUIC libraries supporting Capy and Corosio.
+- **[CERN NextGen WP 1.7 Coroutine Tests](https://github.com/cern-nextgen/wp1.7-coroutine-tests)** - Task-scheduling studies evaluating Capy with Intel TBB and CUDA GPU track-reconstruction pipelines.
 
 ## License
 

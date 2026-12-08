@@ -80,6 +80,7 @@ private:
     {
         ::new(storage_ + n_ * sizeof(value_type)) value_type(b);
         ++n_;
+        BOOST_CAPY_ASSERT(b.size() <= static_cast<std::size_t>(-1) - size_);
         size_ += b.size();
     }
 
@@ -136,10 +137,13 @@ public:
         }
     }
 
-    /** Construct from a buffer sequence with overflow checking.
+    /** Construct from a buffer sequence with descriptor-count checking.
 
         Copies buffer descriptors from the source sequence
         into the internal array.
+
+        @pre The sum of the retained buffers' byte sizes fits in
+        `std::size_t`.
 
         @param bs The buffer sequence to copy from.
 
@@ -187,10 +191,13 @@ public:
         }
     }
 
-    /** Construct from an iterator range with overflow checking.
+    /** Construct from an iterator range with descriptor-count checking.
 
         Copies all non-empty buffer descriptors from the range
         `[first, last)` into the internal array.
+
+        @pre The sum of the retained buffers' byte sizes fits in
+        `std::size_t`.
 
         @param first Iterator to the first buffer descriptor.
         @param last Sentinel past the last buffer descriptor.

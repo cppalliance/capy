@@ -32,9 +32,25 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-capy::task<void> example()
+capy::task<> background_job()
+{
+    co_return;
+}
+
+// Pass an owning executor (concrete executor or any_executor built from
+// one) when spawning a detached child that can outlive the parent.
+capy::task<> spawn_with_owned_executor(capy::any_executor owned_ex)
+{
+    capy::run_async(owned_ex)(background_job());
+    co_return;
+}
+
+// Or recover a copy of the concrete executor via target<T>() when T is known:
+capy::task<> spawn_on_known_pool()
 {
     capy::executor_ref ex = co_await capy::this_coro::executor;
+    if(auto* pool_ex = ex.target<capy::thread_pool::executor_type>())
+        capy::run_async(*pool_ex)(background_job());
 }
 // end::example[]
 } // namespace ex_1

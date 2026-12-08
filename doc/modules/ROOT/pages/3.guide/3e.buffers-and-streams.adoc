@@ -110,7 +110,7 @@ Capy includes a small set of `constexpr` algorithms for working across arbitrary
 | Utility | What It Does
 
 | cpp:buffer_size[]`(bs)`
-| Returns the total byte count across all buffers in `bs`.
+| Returns the total byte count across all buffers in `bs` (the sum of buffer sizes must fit in `std::size_t`).
 
 | cpp:buffers_count[]`(bs)`
 | Returns the number of buffer elements in `bs` (`1` for a single buffer).
@@ -274,7 +274,7 @@ Compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<b
 | The stream reached its natural end (such as a peer sending TCP FIN or reaching the end of a file).
 
 | cpp:cond::canceled[cond::canceled]
-| The operation was canceled via a `stop_token`, an I/O object's `cancel()`, or an OS cancellation error.
+| The local operation was canceled by the program via a `stop_token`, an I/O object's `cancel()`, or local handle closure (matching `capy::error::canceled` and `std::errc::operation_canceled`, distinct from peer errors such as `std::errc::connection_reset`).
 
 | cpp:cond::stream_truncated[cond::stream_truncated]
 | A TLS peer closed the transport without sending a clean shutdown alert.

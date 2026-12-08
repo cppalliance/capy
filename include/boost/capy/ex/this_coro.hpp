@@ -102,12 +102,13 @@ struct frame_allocator_tag {};
 */
 inline constexpr environment_tag environment{};
 
-/** Yield the running coroutine's executor when awaited.
+/** Yield a borrowed reference to the running coroutine's executor when awaited.
 
     Use `co_await this_coro::executor` inside a coroutine whose promise
-    type supports executor access (e.g., inherits from
-    @ref context_awaitable_promise_base). The returned executor reflects the
-    executor this coroutine is bound to.
+    type supports executor access (for example, inherits from
+    @ref context_awaitable_promise_base). The returned @ref executor_ref
+    borrows the executor object held by the current segment's launch state
+    (such as @ref run_async or @ref run).
 
     @pre An `await_context` has been installed for this coroutine
     before the tag is awaited (see @ref environment). Awaiting it
@@ -115,18 +116,34 @@ inline constexpr environment_tag environment{};
     assertion fires in debug builds).
 
     @par Behavior
-    @li Returns the installed environment's `executor` field. If the started
-        chain installed an `await_context` whose `executor` was left default, the
-        result is a default-constructed `executor_ref` (where `operator bool()`
+    @li Returns the installed environment's `executor` field as an
+        @ref executor_ref. If the started chain installed an
+        `await_context` whose `executor` was left default, the result is a
+        default-constructed `executor_ref` (where `operator bool()`
         returns `false`).
+    @li The returned `executor_ref` remains valid while the current
+        coroutine segment runs.
     @li This operation never suspends; `await_ready()` always returns `true`.
+
+    @warning Because the returned @ref executor_ref points to the executor
+    stored in the current segment's launch state, its target is destroyed
+    when that segment finishes. Passing it (or `any_executor(ex)` built
+    from it) to @ref run_async for a detached child that outlives the
+    parent, or storing it in an object that outlives the segment, leaves a
+    dangling pointer. To spawn detached work or store an executor beyond
+    the current segment, pass one of:
+    @li a concrete executor from the launch site (such as
+        `pool.get_executor()`, a @ref strand, or an I/O context executor)
+        as a parameter or member;
+    @li an @ref any_executor constructed directly from that concrete
+        executor; or
+    @li `*ex.target<Ex>()` when the concrete executor type `Ex` is known.
 
     @par Example
     @par !example example
 
 
-    @see @ref executor_tag
-    @see @ref context_awaitable_promise_base
+    @see @ref executor_tag, @ref context_awaitable_promise_base, @ref executor_ref, @ref any_executor, @ref run_async
 */
 inline constexpr executor_tag executor{};
 

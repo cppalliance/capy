@@ -289,8 +289,8 @@ Pausing execution of a coroutine, yielding control to the caller or resumer.
 
 [[symmetric-transfer]]Symmetric Transfer::
 Resuming another coroutine directly from `await_suspend` by returning its
-handle, so that the stack does not grow. A finished task returns to its
-parent this way.
+handle, so that the call stack stays constant when the compiler emits a tail
+call. A finished task returns to its parent this way.
 
 [[system-context]]System Context::
 A process-wide thread pool, available through cpp:get_system_context[], for

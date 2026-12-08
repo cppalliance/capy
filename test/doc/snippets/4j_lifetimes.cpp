@@ -85,6 +85,25 @@ void start_owned()
     // end::run_async_owned[]
 }
 
+// tag::spawn_owned_executor[]
+capy::task<> child_work(capy::async_event& go, std::latch& done)
+{
+    std::ignore = co_await go.wait();
+    done.count_down();
+}
+
+// Take an owning executor from the launch site when the spawned child
+// can outlive this coroutine.
+capy::task<> parent_spawner(
+    capy::any_executor ex,
+    capy::async_event& go,
+    std::latch& done)
+{
+    capy::run_async(ex)(child_work(go, done));
+    co_return;
+}
+// end::spawn_owned_executor[]
+
 // tag::unwind[]
 struct slot_guard
 {
@@ -205,6 +224,25 @@ struct lifetimes_test
     }
 
     void
+    testSpawnDetachedChild()
+    {
+        capy::thread_pool pool(1);
+        capy::async_event go;
+        std::latch parent_done(1);
+        std::latch child_done(1);
+
+        capy::any_executor owned_ex = pool.get_executor();
+        capy::run_async(pool.get_executor(),
+            [&] { parent_done.count_down(); })(
+                parent_spawner(owned_ex, go, child_done));
+        parent_done.wait();
+
+        go.set();
+        child_done.wait();
+        pool.join();
+    }
+
+    void
     run()
     {
         testAwaitedAtOnce();
@@ -212,6 +250,7 @@ struct lifetimes_test
         testGuardOnCompletion();
         testGuardOnUnwind();
         testShutdownOrder();
+        testSpawnDetachedChild();
     }
 };
 

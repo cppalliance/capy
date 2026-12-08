@@ -229,6 +229,8 @@ auto copy = ex;                               // shares ownership; both remain v
 Both `executor_ref` and `any_executor` still require the underlying `execution_context` (such as `pool`) to outlive any work submitted through them.
 When you need a type-erased view of a `strand`, pass `executor_ref` bound to a named `strand` lvalue, because `any_executor` rejects `strand<E>` at compile time.
 
+WARNING: Inside a coroutine, `co_await` cpp:this_coro::executor[] yields an `executor_ref` pointing into the current segment's launch state, and wrapping that `executor_ref` in `any_executor` copies the reference pointer rather than the concrete executor. Always build `any_executor` from a concrete executor at the launch site (or pass `*ex.target<Ex>()` when the concrete type is known) before handing it to `run_async` or a longer-lived object; see xref:3.guide/3c.lifetimes-and-cancellation.adoc#_spawning_detached_tasks_borrowed_vs_owning_executors[Spawning Detached Tasks].
+
 == Next
 
 You can now launch tasks, manage thread pools, hop across executors, and serialize access with strands.

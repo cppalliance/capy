@@ -73,12 +73,12 @@ include::example$programs/tutorial_chaining_errors.cpp[tag=produce_results]
 
 Look at the four branches:
 
-* For `"empty"`, `read_config` returns `capy::error::eof` alongside an empty string. Both `capy::error` and `std::errc` convert implicitly to `std::error_code`.
-* For `"missing"`, it returns `std::errc::no_such_file_or_directory`.
+* For `"empty"`, `read_config` returns `capy::error::eof` alongside an empty string. Because `capy::error` is registered as an `error_code` enum (`std::is_error_code_enum`), it converts implicitly to `std::error_code`.
+* For `"missing"`, it returns `std::make_error_code(std::errc::no_such_file_or_directory)`. Standard `std::errc` is an `error_condition` enum rather than an `error_code` enum, so you call `std::make_error_code(...)` whenever you construct a `std::error_code` to return from `std::errc`.
 * For `"corrupt"`, something genuinely broken happened, so it throws `std::runtime_error`.
 * For `"port"`, it returns a default-constructed (falsy) `std::error_code{}` and `"8080"`.
 
-== Unpacking `results<T>` and Checking Conditions
+== Unpacking `results<T>` and Understanding Codes, Categories, and Conditions
 
 When you `co_await` a task returning `results<T>`, unpack the tuple with structured bindings and test `ec` before using the payload:
 
@@ -87,19 +87,20 @@ When you `co_await` a task returning `results<T>`, unpack the tuple with structu
 include::example$programs/tutorial_chaining_errors.cpp[tag=consume_results]
 ----
 
-Two details matter here:
+First, `co_await` on any `results`-returning operation is marked `\[[nodiscard]]`, so the compiler warns if you ignore the `std::error_code`.
+(Inside a loop where you want to reuse existing variables across iterations, assign with `std::tie(ec, raw) = co_await ...;`.)
 
-First, `co_await` on any `results`-returning operation is marked `\[[nodiscard]]`, so the compiler catches it if you accidentally ignore the `std::error_code`.
-(Inside a loop where you want to reuse existing variables instead of declaring new ones every iteration, use `std::tie(ec, raw) = co_await ...;`.)
+Second, notice that `read_config` *returned* `capy::error::eof`, yet `load_port` *tested* `ec == capy::cond::eof`.
+Standard `<system_error>` splits error reporting into three cooperating pieces so libraries keep exact source codes intact while callers stay portable:
 
-Second, compare `ec` against `capy::cond::eof`, *not* `capy::error::eof`.
-Why?
-cpp:cond[] is a portable `std::error_condition` enum.
-Comparing against `capy::cond::eof`, `capy::cond::canceled`, or `capy::cond::timeout` matches Capy's own error codes as well as equivalent platform or third-party codes (for example, `ECANCELED` matches `capy::cond::canceled`).
-Use cpp:error[] values when *producing* an error, and compare received `std::error_code` values against cpp:cond[] or `std::errc` (the one exception is `capy::error::test_failure`, which has no `cond` equivalent).
+* *`std::error_code`* stores a raw `(int value, std::error_category const&)` pair inline. It preserves the exact origin of the failure: a POSIX `errno`, a Windows `DWORD`, a `capy::error` value, or your own domain enum.
+* *`std::error_category`* is a singleton table identifying which domain that integer belongs to (so `1` in `"boost.capy"` stays distinct from `1` in `std::system_category()`) and defining equivalence mappings to portable conditions.
+* *`std::error_condition`* (such as cpp:cond[] and `std::errc`) names a portable failure class that callers test against. Evaluating `ec == capy::cond::canceled` or `ec == std::errc::no_such_file_or_directory` asks the categories whether `ec` belongs to that abstract condition, matching Capy codes, POSIX `errno` codes, and normalized OS codes with a single `==` check.
 
-In `load_port`, seeing `capy::cond::eof` lets the function recover cleanly with a default port of `80`.
-Any other error code is forwarded up to `load_port`'s caller via `co_return {ec, 0};`, and on success `load_port` awaits `parse_port(raw)` and returns `{std::error_code{}, port}`.
+Follow one rule in your own code: *produce specific codes* (`capy::error::...`, `std::make_error_code(std::errc::...)`, or your own `error_code` enum) and *compare against portable conditions* (cpp:cond[] or `std::errc`; the sole exception is `capy::error::test_failure`, which is compared directly in unit tests).
+
+In `load_port`, matching `capy::cond::eof` lets the function recover cleanly with a default port of `80`.
+Any other error code is forwarded untouched to `load_port`'s caller via `co_return {ec, 0};`, preserving its original category and value, and on success `load_port` awaits `parse_port(raw)` and returns `{std::error_code{}, port}`.
 
 == Expected Errors vs. Exceptions Across `co_await`
 

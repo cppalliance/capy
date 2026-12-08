@@ -120,8 +120,15 @@ Instead, `task` uses {cpp}20 *symmetric transfer*: both `await_suspend` (enterin
 include::example$snippets/4b_tasks.cpp[tag=final_suspend,indent=0]
 ----
 
-The compiler turns that returned handle into a tail jump.
-Returning from `c()` to `b()` to `a()` uses constant stack space regardless of depth and executes inline on the current thread without queuing on an executor.
+When the compiler emits a tail call for that returned handle, returning from `c()` to `b()` to `a()` uses constant stack space regardless of depth and executes inline on the current thread.
+
+[NOTE]
+====
+Two practical stack limits apply to deep task chains:
+
+* *Toolchain tail-call optimization*: Constant-stack symmetric transfer requires the compiler to lower the handle return as a tail jump. GCC at `-O0` or `-O1`, GCC builds with AddressSanitizer (`-fsanitize=address`), and MSVC targets where `BOOST_CAPY_SYMMETRIC_TRANSFER_WORKAROUND` is active (MSVC toolsets prior to 19.50 on all architectures, and MSVC on ARM64 or ARM64EC) resume on the current call stack instead, adding one stack frame per synchronous transfer. Compile long synchronous `co_await` loops at `-O2` or higher on GCC, or break unbounded synchronous loops with `executor.post(...)`.
+* *Teardown recursion*: Unwinding a suspended chain (during abandonment or execution-context shutdown) destroys each child frame from its awaiting parent's destructor, recursing once per nested `task` on every compiler. Keep maximum coroutine nesting depth within the thread's stack budget.
+====
 
 == Exception Propagation
 
@@ -197,10 +204,11 @@ include::example$snippets/4k_results.cpp[tag=partial]
 If the stream held `"hi"`, `ec` equals `capy::cond::eof`, `n` is `2`, and `buf[0..2)` holds `"hi"`.
 Always check each operation's reference to see whether its payload is meaningful when `ec` is set.
 
-== Checking Conditions with `cond`
+== Checking Conditions with `cond` and `std::errc`
 
-Never compare `ec` directly against raw `capy::error` enumerators or platform-specific error numbers like `ECANCELED`.
-Instead, compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<boost/capy/cond.hpp>`):
+A `std::error_code` stores an integer value alongside a `std::error_category` pointer naming the library or OS subsystem that produced it.
+Comparing `ec` against raw `capy::error` enumerators or platform numbers like `ECANCELED` ties caller logic to one implementation.
+Instead, compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<boost/capy/cond.hpp>`) or `std::errc` (`<system_error>`), which ask the category whether `ec` is equivalent to that condition across platforms:
 
 [source,cpp]
 ----
@@ -215,7 +223,7 @@ else if (ec == capy::cond::timeout)
 The four portable conditions in cpp:cond[] are:
 
 * cpp:cond::eof[cond::eof] - end of stream (such as TCP FIN or file EOF).
-* cpp:cond::canceled[cond::canceled] - operation canceled via a stop token, `cancel()`, or OS cancellation (matches both `capy::error::canceled` and `std::errc::operation_canceled`).
+* cpp:cond::canceled[cond::canceled] - local operation canceled by the program via a `stop_token`, `cancel()`, or local handle closure (matches `capy::error::canceled` and codes equivalent to `std::errc::operation_canceled`; remote peer resets such as `std::errc::connection_reset` remain distinct transport errors).
 * cpp:cond::timeout[cond::timeout] - operation timed out (matches both `capy::error::timeout` and `std::errc::timed_out`).
 * cpp:cond::stream_truncated[cond::stream_truncated] - TLS peer closed the connection without sending a clean shutdown alert.
 
@@ -230,10 +238,11 @@ Your own higher-level async operations can follow the same convention by returni
 include::example$snippets/4k_results.cpp[tag=produce]
 ----
 
-Notice two convenient ergonomics:
+Notice three conventions when producing your own `std::error_code` results:
 
-* For `task<results<>>` (zero payloads), `std::error_code` converts implicitly, so `co_return some_ec;` works on failure and `co_return {};` returns success (`std::error_code{}`).
-* For `task<results<Ts...>>` with payloads, construct the tuple explicitly - either with a `using result = capy::results<...>;` alias or `co_return {ec, value};`.
+* *Constructing from `std::errc`*: Standard `std::errc` is an `error_condition` enum (so `ec == std::errc::not_connected` works directly when *comparing*), whereas *returning* one as a `std::error_code` uses `std::make_error_code(std::errc::not_connected)`. Domain `error_code` enums such as cpp:error[] (or a custom enum specializing `std::is_error_code_enum` with an ADL `make_error_code` function) convert implicitly to `std::error_code`.
+* *Zero payloads (`task<results<>>`)*: `std::error_code` converts implicitly to `results<>`, so `co_return std::make_error_code(std::errc::not_connected);` returns a failure and `co_return {};` returns success (`std::error_code{}`).
+* *With payloads (`task<results<Ts...>>`)*: Construct the tuple explicitly - either with a `using result = capy::results<...>;` alias or `co_return {ec, value};`.
 
 == Next
 

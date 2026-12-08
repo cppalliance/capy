@@ -352,6 +352,13 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
     (`doc/modules/ROOT/pages/4.extending/4b.executors-and-allocators.adoc`) for the full
     C++17-evaluation-order rationale behind this constraint.
 
+    @pre `ex` (and, when `Ex` is @ref executor_ref or an @ref any_executor
+    wrapping `executor_ref`, the concrete executor it refers to) remains
+    valid until the launched task completes or unwinds. Avoid passing
+    `co_await this_coro::executor` to spawn a detached task that can
+    outlive the calling segment; pass a concrete executor, an
+    `any_executor` built from a concrete executor, or `*ex.target<T>()`.
+
     @par Example
     @par !example example
 
@@ -360,7 +367,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
     @tparam Handlers The handler type (default_handler or handler_pair).
     @tparam Alloc The allocator type (value type or memory_resource*).
 
-    @see @ref run_async
+    @see @ref run_async, @ref this_coro::executor
 */
 template<Executor Ex, class Handlers, class Alloc>
 class [[nodiscard]] run_async_wrapper
@@ -540,6 +547,13 @@ public:
     Construct the task as the direct argument of the two-call expression
     `run_async(ex)(task)`.
 
+    @pre `ex` is stored in the start state and used through task
+    completion and `on_work_finished()`. When `Ex` is @ref executor_ref
+    (or an @ref any_executor wrapping `executor_ref`), the referenced
+    concrete executor must outlive the launched task. Avoid passing
+    `co_await this_coro::executor` when the launched task can outlive
+    the calling segment.
+
     @par Thread Safety
     The wrapper itself should only be used from one thread.
 
@@ -551,9 +565,7 @@ public:
 
     @return A wrapper that accepts a `task<T>` for immediate execution.
 
-    @see @ref task
-    @see @ref Executor
-    @see @ref run_async_wrapper
+    @see @ref task, @ref Executor, @ref run_async_wrapper, @ref this_coro::executor
 */
 template<Executor Ex>
 [[nodiscard]] auto

@@ -215,13 +215,19 @@ public:
         stores it internally. The executor must satisfy the
         @ref Executor concept. Passing a `strand<E>` does not compile.
 
+        @note Constructing `any_executor` from an @ref executor_ref
+        (such as `co_await this_coro::executor`) stores a copy of the
+        `executor_ref` pointer rather than copying the underlying
+        concrete executor, so the resulting `any_executor` remains bound
+        by the lifetime of that referenced executor object. Construct
+        `any_executor` directly from a concrete executor (or from
+        `*ex.target<T>()`) when independent shared ownership is required.
+
         @par Postconditions
         @li `static_cast<bool>(*this)` is `true`
 
         @par Exception Safety
         Strong guarantee.
-
-        @throws std::bad_alloc If memory allocation fails.
 
         @tparam Ex A copyable type satisfying @ref Executor other than @ref strand.
 

@@ -43,12 +43,17 @@ enum class cond
     */
     eof = 1,
 
-    /** Match codes that report a canceled operation.
+    /** Match codes that report a locally canceled operation.
 
-        An `error_code` compares equal to `canceled` when the
-        operation's stop token was activated, the I/O object's
-        `cancel()` was called, or a platform cancellation error
-        occurred.
+        An `error_code` compares equal to `canceled` when it equals
+        `error::canceled` or is equivalent to
+        `std::errc::operation_canceled` (such as POSIX `ECANCELED`).
+        This condition indicates that the program canceled the local
+        operation - via its `stop_token`, an I/O object's `cancel()`,
+        local handle closure, or an OS cancel request such as
+        `CancelIoEx` or `io_uring` cancel. Remote peer disconnects
+        such as `std::errc::connection_reset` remain distinct
+        transport errors.
     */
     canceled = 2,
 

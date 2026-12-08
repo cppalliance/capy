@@ -143,6 +143,26 @@ include::example$snippets/5a_contiguous_buffers.cpp[tag=bad_management,indent=0]
 
 For the same reason, if a coroutine takes a buffer sequence as a parameter, pass the buffer sequence by value so its descriptors live inside the coroutine frame, and keep the underlying byte storage alive until the operation finishes.
 
+=== Spawning Detached Tasks: Borrowed vs. Owning Executors
+
+Inside a coroutine, `co_await` cpp:this_coro::executor[] returns an cpp:executor_ref[] pointing to the executor stored inside the current segment's launch state (such as `run_async`'s operation state or a cross-executor `run` awaitable).
+That `executor_ref` stays valid while the current segment runs, and becomes dangling as soon as the parent segment completes and frees its launch state.
+
+Passing `co_await this_coro::executor` to cpp:run_async[] to spawn a detached child compiles because `executor_ref` models cpp:Executor[], yet if the parent finishes first, the child's next `post`, `dispatch`, or `on_work_finished` reads freed memory.
+Wrapping that `executor_ref` in `capy::any_executor(ex)` has the same lifetime bound because `any_executor` stores a copy of the `executor_ref` pointer rather than copying the underlying concrete executor.
+
+When spawning a detached task (or storing an executor in an object that outlives the current coroutine chain), pass an owning executor instead:
+
+* *A concrete executor from the launch site* (`pool.get_executor()`, a `strand`, or an I/O context executor) passed as a parameter or member.
+* *An cpp:any_executor[] constructed directly from that concrete executor* when you want to hide the concrete executor type:
++
+[source,cpp]
+----
+include::example$snippets/4j_lifetimes.cpp[tag=spawn_owned_executor]
+----
+
+* *`*ex.target<Ex>()`* when the concrete executor type `Ex` is known at the call site (for example, `*ex.target<capy::thread_pool::executor_type>()`), which copies the concrete executor into the child's start state.
+
 == Cooperative Cancellation
 
 Long-running reads, periodic loops, and user-initiated aborts all require a clean way to stop work early.
@@ -233,8 +253,11 @@ include::example$snippets/4j_lifetimes.cpp[tag=unwind]
 <1> `slot_guard`'s destructor still runs and decrements `in_use`, whether the task finishes normally or is abandoned during teardown.
 <2> Code after `co_await ready.wait()` never runs if the task is abandoned while suspended.
 
+Unwinding destroys each nested coroutine frame from the destructor of the parent frame awaiting it, recursing once on the call stack per nesting level.
+Keep the maximum nesting depth of any chain that may be abandoned within the thread's stack size.
+
 Even though RAII destructors keep local resources from leaking during abandonment, always prefer cooperative shutdown (`request_stop()` followed by `pool.join()`) whenever tasks reference shared objects or span multiple execution contexts.
-Also ensure no external thread calls `post()` or `dispatch()` on a context during or after its destruction.
+External threads must finish all `post()` and `dispatch()` calls before context destruction begins.
 
 == Next
 

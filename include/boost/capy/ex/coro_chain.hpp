@@ -80,6 +80,10 @@ safe_resume(std::coroutine_handle<> h) noexcept
     from its root frame so local destructors run innermost-first (`c`,
     then `b`, then `a`).
 
+    @note Each frame in the chain is destroyed by the destructor of the
+    frame awaiting it. Unwinding consumes call-stack space proportional
+    to the chain's coroutine nesting depth.
+
     @par Thread Safety
     Distinct objects: Safe.
     Shared objects: Unsafe.
@@ -428,6 +432,9 @@ public:
         `root_` and posts `coro_chain{this}` back to `ex_`. If the context
         has entered shutdown, no executor is bound, or an already-posted
         unwind chain is discarded again, destroys `root_` in place.
+
+        @note Destroying `root_` unwinds nested frames recursively, using
+        call-stack space proportional to the segment's nesting depth.
     */
     BOOST_CAPY_NOINLINE void abandon() noexcept
     {

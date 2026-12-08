@@ -49,13 +49,18 @@ namespace capy {
     Distinct objects may be accessed concurrently. Access to a single
     object requires external synchronization.
 
+    @note The guard stores `Ex` by value and calls `on_work_finished()`
+    on it during destruction or @ref reset. When `Ex` is
+    @ref executor_ref, the referenced concrete executor must outlive the
+    guard.
+
     @par Example
     @par !example work_guard
 
 
     @tparam Ex A type satisfying the @ref Executor concept.
 
-    @see @ref make_work_guard, @ref Executor
+    @see @ref make_work_guard, @ref Executor, @ref executor_ref
 */
 template<Executor Ex>
 #else
@@ -74,6 +79,9 @@ public:
 
         Calls `ex.on_work_started()` to inform the executor that
         work is outstanding.
+
+        @pre When `Ex` is @ref executor_ref, the referenced concrete
+        executor outlives this guard and any guard moved or copied from it.
 
         @par Exception Safety
         No-throw guarantee.

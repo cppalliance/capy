@@ -210,9 +210,9 @@ A buffer refers to a contiguous region of memory.
 A buffer sequence is one buffer or a range of them.
 cpp:make_buffer[] makes a buffer from a region of memory, a string view, or a contiguous range.
 The other functions measure a buffer sequence, copy it, return its first buffer, or iterate over its buffers or bytes.
-An archetype is a type for testing concept constraints in `requires`-clauses.
-Each archetype satisfies its sequence concept but has no default constructor.
-See xref:3.guide/3e.buffers-and-streams.adoc[Buffers and Streams].
+The buffer archetypes check generic buffer algorithms in `static_assert` tests and stand in for buffer sequence parameters inside `requires`-clauses.
+Because a buffer sequence is either a single buffer or a bidirectional range of buffers, pair the single-buffer archetype with the sequence archetype so both cases are checked, with default construction deleted on each archetype.
+See xref:3.guide/3e.buffers-and-streams.adoc[Buffers and Streams] and xref:9.design/9c.ReadStream.adoc[ReadStream].
 
 [cols="1,4"]
 |===
