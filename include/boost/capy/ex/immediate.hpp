@@ -17,6 +17,7 @@
 
 #include <coroutine>
 #include <stop_token>
+#include <type_traits>
 #include <utility>
 
 namespace boost {
@@ -87,12 +88,16 @@ struct immediate
 
     /** Return the wrapped value.
 
-        @note A move constructor of `T` that throws calls `std::terminate`.
+        @par Exception Safety
+        Propagates any exception from constructing the result from the
+        stored value: the move constructor of `T`, or its copy constructor
+        when `T` has no move constructor. `noexcept` when `T` is nothrow
+        move constructible.
 
         @return The stored value, moved out.
     */
     [[nodiscard]] constexpr T
-    await_resume() noexcept
+    await_resume() noexcept(std::is_nothrow_move_constructible_v<T>)
     {
         return std::move(value_);
     }
