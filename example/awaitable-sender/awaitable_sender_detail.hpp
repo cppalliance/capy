@@ -16,6 +16,7 @@
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/results.hpp>
 
@@ -564,6 +565,21 @@ struct awaitable_op_state
 
         auto h = this->bind_chain(io_ex, st, fa);
 
+        struct tls_guard
+        {
+            std::pmr::memory_resource* saved;
+            bool active;
+            ~tls_guard()
+            {
+                if(active)
+                    set_current_frame_allocator(saved);
+            }
+        } guard{
+            fa ? get_current_frame_allocator() : nullptr,
+            fa != nullptr};
+        if(fa)
+            set_current_frame_allocator(fa);
+
         if(aw_->await_ready())
         {
             complete();
@@ -574,10 +590,10 @@ struct awaitable_op_state
         // must be driven by hand: any non-noop handle (our own
         // frame on immediate completion, or a wrapped task's
         // handle that still needs to run) has to be resumed
-        // explicitly or nothing ever completes.
+        // through safe_resume so TLS is preserved on return.
         auto resumed = detail::call_await_suspend(&*aw_, h, &this->env_);
         if(resumed != std::noop_coroutine())
-            resumed.resume();
+            safe_resume(resumed);
     }
 };
 

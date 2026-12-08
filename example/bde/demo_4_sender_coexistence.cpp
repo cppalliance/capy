@@ -20,6 +20,7 @@
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
@@ -269,7 +270,7 @@ struct sender_bridge_op final
         }
         auto next = capy::detail::call_await_suspend(&*aw_, h, &this->env_);
         if(next != std::noop_coroutine())
-            next.resume();
+            capy::safe_resume(next);
     }
 
     void on_resume() noexcept
@@ -402,10 +403,14 @@ void test_normal_coexistence()
         }));
 
         // 3. C++20 task<int> driven by P2300 sender_bridge_op (root_work_base)
+        auto* const sentinel = std::pmr::null_memory_resource();
+        capy::set_current_frame_allocator(sentinel);
         sender_bridge_op bridge(
             [&] { return root_task(unwind_log); },
             log_receiver{&event_log, "coro", &stopped});
         bridge.start(ex, &multipool);
+        bde_demo::check(capy::get_current_frame_allocator() == sentinel);
+        capy::set_current_frame_allocator(nullptr);
 
         ctx.run();
     }

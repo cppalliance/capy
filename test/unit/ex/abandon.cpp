@@ -12,11 +12,13 @@
 #include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
 
+#include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/task.hpp>
 
@@ -737,6 +739,95 @@ struct abandon_test
         BOOST_TEST_EQ(unwound, 1);
     }
 
+    // A non-coroutine root_work_base bridge calling safe_resume preserves
+    // the caller thread's TLS frame allocator across start() and resume().
+    void testRootWorkBaseSafeResumePreservesTls()
+    {
+        struct bridge_op final : root_work_base<bridge_op>
+        {
+            std::optional<task<int>> aw_;
+            std::pmr::memory_resource* alloc_ = nullptr;
+            std::optional<int> result_;
+            bool abandoned_ = false;
+
+            bridge_op(task<int> t, std::pmr::memory_resource* alloc) noexcept
+                : aw_(std::move(t))
+                , alloc_(alloc)
+            {
+            }
+
+            void start(executor_ref ex)
+            {
+                auto h = this->bind_chain(ex, {}, alloc_);
+                if(aw_->await_ready())
+                {
+                    on_resume();
+                    return;
+                }
+                auto next = detail::call_await_suspend(&*aw_, h, &this->env_);
+                if(next != std::noop_coroutine())
+                    safe_resume(next);
+            }
+
+            void on_resume()
+            {
+                result_ = aw_->await_resume();
+                aw_.reset();
+            }
+
+            void on_abandon() noexcept
+            {
+                aw_.reset();
+                abandoned_ = true;
+            }
+        };
+
+        std::pmr::monotonic_buffer_resource outer_mr;
+        std::pmr::monotonic_buffer_resource inner_mr;
+        std::queue<work_item> q;
+        queuing_executor ex(q);
+
+        auto child = [](
+            parked* s,
+            std::pmr::memory_resource*& seen) -> task<int>
+        {
+            seen = co_await this_coro::frame_allocator;
+            co_await park_awaitable{s};
+            co_return 42;
+        };
+
+        set_current_frame_allocator(&outer_mr);
+        {
+            parked slot;
+            std::pmr::memory_resource* seen = nullptr;
+            bridge_op op(child(&slot, seen), &inner_mr);
+            op.start(ex);
+            BOOST_TEST(get_current_frame_allocator() == &outer_mr);
+            BOOST_TEST(seen == &inner_mr);
+            BOOST_TEST(slot);
+
+            slot.resume();
+            BOOST_TEST(op.result_ == 42);
+            BOOST_TEST(!op.abandoned_);
+            BOOST_TEST(get_current_frame_allocator() == &outer_mr);
+        }
+        {
+            parked slot;
+            std::pmr::memory_resource* seen = nullptr;
+            bridge_op op(child(&slot, seen), &inner_mr);
+            op.start(ex);
+            BOOST_TEST(get_current_frame_allocator() == &outer_mr);
+            BOOST_TEST(slot);
+
+            slot.reset();
+            pump(q);
+            BOOST_TEST(!op.result_);
+            BOOST_TEST(op.abandoned_);
+            BOOST_TEST(get_current_frame_allocator() == &outer_mr);
+        }
+        set_current_frame_allocator(nullptr);
+    }
+
     void
     run()
     {
@@ -752,6 +843,7 @@ struct abandon_test
         testAbandonWithoutOwnerDestroys();
         testAbandonableSeesCompletion();
         testAbandonableSeesAbandon();
+        testRootWorkBaseSafeResumePreservesTls();
     }
 };
 

@@ -464,7 +464,7 @@ struct async_callback_op final
         }
         auto next = capy::detail::call_await_suspend(&*aw_, h, &this->env_);
         if (next != std::noop_coroutine())
-            next.resume();
+            capy::safe_resume(next);
     }
 
     void on_resume()
