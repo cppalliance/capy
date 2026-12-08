@@ -10,6 +10,7 @@
 // Test that header file is self-contained.
 #include <boost/capy/io/any_write_stream.hpp>
 
+#include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
@@ -799,6 +800,103 @@ public:
         testMoveStartedAwaitable();
         testMoveAssignOwning();
         testConstructThrows();
+        testCustomResultType();
+    }
+
+    struct custom_write_result
+    {
+        std::error_code ec;
+        std::size_t n;
+    };
+
+    struct custom_task_write_stream
+    {
+        std::string* out = nullptr;
+
+        template<ConstBufferSequence CB>
+        task<custom_write_result> write_some(CB buffers)
+        {
+            auto sz = buffer_size(buffers);
+            if(out && sz > 0)
+            {
+                auto prev = out->size();
+                out->resize(prev + sz);
+                buffer_copy(mutable_buffer(out->data() + prev, sz), buffers);
+            }
+            co_return custom_write_result{{}, sz};
+        }
+    };
+
+    struct ref_write_awaitable
+    {
+        custom_write_result res{{}, 4};
+        bool await_ready() const noexcept { return true; }
+        void await_suspend(std::coroutine_handle<>, await_context const*) noexcept {}
+        custom_write_result const& await_resume() const noexcept { return res; }
+    };
+
+    struct pair_write_awaitable
+    {
+        bool await_ready() const noexcept { return true; }
+        void await_suspend(std::coroutine_handle<>, await_context const*) noexcept {}
+        std::pair<std::error_code, std::size_t> await_resume() const noexcept
+        {
+            return {{}, 4};
+        }
+    };
+
+    struct ref_write_stream
+    {
+        template<ConstBufferSequence CB>
+        ref_write_awaitable write_some(CB)
+        {
+            return {};
+        }
+    };
+
+    struct pair_write_stream
+    {
+        template<ConstBufferSequence CB>
+        pair_write_awaitable write_some(CB)
+        {
+            return {};
+        }
+    };
+
+    void
+    testCustomResultType()
+    {
+        static_assert(WriteStream<custom_task_write_stream>);
+        static_assert(WriteStream<ref_write_stream>);
+        static_assert(WriteStream<pair_write_stream>);
+
+        std::string out1;
+        std::string out2;
+        custom_task_write_stream s1{&out1};
+        any_write_stream aws_ref(&s1);
+        any_write_stream aws_own(custom_task_write_stream{&out2});
+        any_write_stream aws_lval{ref_write_stream{}};
+        any_write_stream aws_pair{pair_write_stream{}};
+
+        test::run_blocking()([&]() -> task<> {
+            auto [ec1, n1] = co_await aws_ref.write_some(make_buffer(std::string_view("hi")));
+            BOOST_TEST(!ec1);
+            BOOST_TEST_EQ(n1, 2u);
+            BOOST_TEST_EQ(out1, "hi");
+
+            auto [ec2, n2] = co_await aws_own.write_some(make_buffer(std::string_view("ok")));
+            BOOST_TEST(!ec2);
+            BOOST_TEST_EQ(n2, 2u);
+            BOOST_TEST_EQ(out2, "ok");
+
+            auto [ec3, n3] = co_await aws_lval.write_some(make_buffer(std::string_view("abcd")));
+            BOOST_TEST(!ec3);
+            BOOST_TEST_EQ(n3, 4u);
+
+            auto [ec4, n4] = co_await aws_pair.write_some(make_buffer(std::string_view("wxyz")));
+            BOOST_TEST(!ec4);
+            BOOST_TEST_EQ(n4, 4u);
+        }());
     }
 };
 

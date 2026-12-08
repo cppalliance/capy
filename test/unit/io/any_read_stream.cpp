@@ -10,6 +10,7 @@
 // Test that header file is self-contained.
 #include <boost/capy/io/any_read_stream.hpp>
 
+#include <boost/capy/buffers/buffer_copy.hpp>
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/cond.hpp>
@@ -936,6 +937,102 @@ public:
         testMoveAssignOwning();
         testConstructThrows();
         testReadSomeSuspends();
+        testCustomResultType();
+    }
+
+    struct custom_read_result
+    {
+        std::error_code ec;
+        std::size_t n;
+    };
+
+    struct custom_task_read_stream
+    {
+        std::string_view src = "abc";
+
+        template<MutableBufferSequence MB>
+        task<custom_read_result> read_some(MB buffers)
+        {
+            if(src.empty())
+                co_return custom_read_result{error::eof, 0};
+            auto n = buffer_copy(buffers, make_buffer(src));
+            src.remove_prefix(n);
+            co_return custom_read_result{{}, n};
+        }
+    };
+
+    struct ref_read_awaitable
+    {
+        custom_read_result res{{}, 2};
+        bool await_ready() const noexcept { return true; }
+        void await_suspend(std::coroutine_handle<>, await_context const*) noexcept {}
+        custom_read_result const& await_resume() const noexcept { return res; }
+    };
+
+    struct pair_read_awaitable
+    {
+        bool await_ready() const noexcept { return true; }
+        void await_suspend(std::coroutine_handle<>, await_context const*) noexcept {}
+        std::pair<std::error_code, std::size_t> await_resume() const noexcept
+        {
+            return {{}, 5};
+        }
+    };
+
+    struct ref_read_stream
+    {
+        template<MutableBufferSequence MB>
+        ref_read_awaitable read_some(MB)
+        {
+            return {};
+        }
+    };
+
+    struct pair_read_stream
+    {
+        template<MutableBufferSequence MB>
+        pair_read_awaitable read_some(MB)
+        {
+            return {};
+        }
+    };
+
+    void
+    testCustomResultType()
+    {
+        static_assert(ReadStream<custom_task_read_stream>);
+        static_assert(ReadStream<ref_read_stream>);
+        static_assert(ReadStream<pair_read_stream>);
+
+        // Non-owning and owning wrappers over custom result streams
+        custom_task_read_stream s1;
+        any_read_stream ars_ref(&s1);
+        any_read_stream ars_own(custom_task_read_stream{});
+        any_read_stream ars_lval{ref_read_stream{}};
+        any_read_stream ars_pair{pair_read_stream{}};
+
+        test::run_blocking()([&]() -> task<> {
+            char buf[8] = {};
+            auto [ec1, n1] = co_await ars_ref.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(!ec1);
+            BOOST_TEST_EQ(std::string_view(buf, n1), "abc");
+
+            auto [ec2, n2] = co_await ars_ref.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(ec2 == cond::eof);
+            BOOST_TEST_EQ(n2, 0u);
+
+            auto [ec3, n3] = co_await ars_own.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(!ec3);
+            BOOST_TEST_EQ(n3, 3u);
+
+            auto [ec4, n4] = co_await ars_lval.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(!ec4);
+            BOOST_TEST_EQ(n4, 2u);
+
+            auto [ec5, n5] = co_await ars_pair.read_some(mutable_buffer(buf, sizeof(buf)));
+            BOOST_TEST(!ec5);
+            BOOST_TEST_EQ(n5, 5u);
+        }());
     }
 };
 

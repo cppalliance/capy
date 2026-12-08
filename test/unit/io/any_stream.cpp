@@ -414,6 +414,61 @@ public:
         testReadWrite();
         testReadViaBase();
         testWriteViaBase();
+        testCustomResultType();
+    }
+
+    struct custom_bi_result
+    {
+        std::error_code ec;
+        std::size_t n;
+    };
+
+    struct custom_bi_stream
+    {
+        std::string data = "ping";
+
+        template<MutableBufferSequence MB>
+        task<custom_bi_result> read_some(MB buffers)
+        {
+            auto n = buffer_copy(buffers, make_buffer(data));
+            data.erase(0, n);
+            co_return custom_bi_result{{}, n};
+        }
+
+        template<ConstBufferSequence CB>
+        task<custom_bi_result> write_some(CB buffers)
+        {
+            auto sz = buffer_size(buffers);
+            auto prev = data.size();
+            data.resize(prev + sz);
+            buffer_copy(mutable_buffer(data.data() + prev, sz), buffers);
+            co_return custom_bi_result{{}, sz};
+        }
+    };
+
+    void
+    testCustomResultType()
+    {
+        static_assert(ReadStream<custom_bi_stream>);
+        static_assert(WriteStream<custom_bi_stream>);
+
+        any_stream as(custom_bi_stream{});
+        int dc = 0;
+        test_executor ex(dc);
+        run_async(ex)([&]() -> task<> {
+            char buf[8] = {};
+            auto [ec1, n1] = co_await as.read_some(mutable_buffer(buf, 4));
+            BOOST_TEST(!ec1);
+            BOOST_TEST_EQ(std::string_view(buf, n1), "ping");
+
+            auto [ec2, n2] = co_await as.write_some(make_buffer(std::string_view("pong")));
+            BOOST_TEST(!ec2);
+            BOOST_TEST_EQ(n2, 4u);
+
+            auto [ec3, n3] = co_await as.read_some(mutable_buffer(buf, 4));
+            BOOST_TEST(!ec3);
+            BOOST_TEST_EQ(std::string_view(buf, n3), "pong");
+        }());
     }
 };
 

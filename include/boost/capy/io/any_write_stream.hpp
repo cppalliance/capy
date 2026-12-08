@@ -364,8 +364,9 @@ struct any_write_stream::vtable_for_impl
             return detail::call_await_suspend(
                 static_cast<Awaitable*>(p), h, env);
         },
-        +[](void* p) {
-            return static_cast<Awaitable*>(p)->await_resume();
+        +[](void* p) -> results<std::size_t> {
+            auto&& [ec, n] = static_cast<Awaitable*>(p)->await_resume();
+            return {ec, n};
         },
         +[](void* p) noexcept {
             static_cast<Awaitable*>(p)->~Awaitable();
