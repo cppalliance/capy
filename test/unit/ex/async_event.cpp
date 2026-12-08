@@ -27,6 +27,7 @@
 #include <semaphore>
 #include <stop_token>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include "test_helpers.hpp"
@@ -35,6 +36,17 @@ namespace boost {
 namespace capy {
 
 static_assert(ContextAwaitable<async_event::wait_awaiter>);
+
+// Waiters link into the event's queue by address, so neither the event
+// nor a waiter may be copied or assigned; an unsuspended waiter moves.
+static_assert(!std::is_copy_constructible_v<async_event>);
+static_assert(!std::is_move_constructible_v<async_event>);
+static_assert(!std::is_copy_assignable_v<async_event>);
+static_assert(!std::is_move_assignable_v<async_event>);
+static_assert(std::is_nothrow_move_constructible_v<async_event::wait_awaiter>);
+static_assert(!std::is_copy_constructible_v<async_event::wait_awaiter>);
+static_assert(!std::is_copy_assignable_v<async_event::wait_awaiter>);
+static_assert(!std::is_move_assignable_v<async_event::wait_awaiter>);
 
 struct async_event_test
 {

@@ -286,6 +286,85 @@ struct tls_recording_stream
 };
 static_assert(WriteStream<tls_recording_stream>);
 
+// A stream that accepts at most max_chunk bytes per write_some. The
+// first ready_calls writes complete immediately, later ones suspend.
+// The write at index fail_at reports broken_pipe along with up to
+// fail_bytes bytes. Bytes are committed in await_resume, so a write
+// that is created but never resumed transfers nothing.
+struct partial_then_suspend_stream
+{
+    static constexpr std::size_t never = std::size_t(-1);
+
+    std::string data;
+    std::size_t max_chunk = 3;
+    std::size_t ready_calls = 0;
+    std::size_t fail_at = never;
+    std::size_t fail_bytes = 0;
+    std::size_t completed = 0;
+    std::size_t suspended = 0;
+
+    struct write_awaitable
+    {
+        partial_then_suspend_stream* s;
+        bool ready;
+        std::string bytes;
+
+        bool await_ready() const noexcept { return ready; }
+
+        std::coroutine_handle<>
+        await_suspend(std::coroutine_handle<> h, await_context const*) noexcept
+        {
+            ++s->suspended;
+            return h;
+        }
+
+        results<std::size_t> await_resume()
+        {
+            if(s->completed++ == s->fail_at)
+            {
+                std::size_t const n = (std::min)(s->fail_bytes, bytes.size());
+                s->data.append(bytes, 0, n);
+                return {std::make_error_code(std::errc::broken_pipe), n};
+            }
+            s->data += bytes;
+            return {std::error_code(), bytes.size()};
+        }
+    };
+
+    void
+    reset(
+        std::size_t chunk,
+        std::size_t ready,
+        std::size_t fail = never,
+        std::size_t fail_n = 0)
+    {
+        data.clear();
+        max_chunk = chunk;
+        ready_calls = ready;
+        fail_at = fail;
+        fail_bytes = fail_n;
+        completed = 0;
+        suspended = 0;
+    }
+
+    template<ConstBufferSequence CB>
+    write_awaitable write_some(CB const& buffers)
+    {
+        std::string bytes;
+        auto const end = buffer_sequence_end(buffers);
+        for(auto it = buffer_sequence_begin(buffers);
+            it != end && bytes.size() < max_chunk; ++it)
+        {
+            const_buffer b(*it);
+            bytes.append(
+                static_cast<char const*>(b.data()),
+                (std::min)(b.size(), max_chunk - bytes.size()));
+        }
+        return {this, completed < ready_calls, std::move(bytes)};
+    }
+};
+static_assert(WriteStream<partial_then_suspend_stream>);
+
 class write_now_test
 {
 public:
@@ -913,9 +992,104 @@ public:
 #endif
     }
 
+    // Partial immediate writes followed by partial suspending writes
+    // must account for every byte across the fast-to-slow transition,
+    // including when the transition falls inside a buffer.
+    void
+    testFastToSlowPartialCounts()
+    {
+        std::string const a("ab");
+        std::string const b("cdefg");
+        std::string const c("hij");
+        std::array<const_buffer, 4> const bufs{{
+            const_buffer(a.data(), a.size()),
+            const_buffer(),
+            const_buffer(b.data(), b.size()),
+            const_buffer(c.data(), c.size())}};
+
+        partial_then_suspend_stream s;
+        write_now wn(s);
+        for(std::size_t chunk : {1u, 2u, 3u, 4u, 7u, 10u, 11u})
+        {
+            std::size_t const calls = (10 + chunk - 1) / chunk;
+            for(std::size_t ready : {0u, 1u, 2u, 3u, 5u, 100u})
+            {
+                s.reset(chunk, ready);
+                results<std::size_t> out{};
+                auto coro = [&]() -> task<> {
+                    out = co_await wn(bufs);
+                };
+                test::run_blocking()(coro());
+                BOOST_TEST(!std::get<0>(out));
+                BOOST_TEST_EQ(std::get<1>(out), 10u);
+                BOOST_TEST_EQ(s.data, "abcdefghij");
+                BOOST_TEST_EQ(s.completed, calls);
+                BOOST_TEST_EQ(s.suspended,
+                    calls > ready ? calls - ready : 0);
+            }
+        }
+    }
+
+    // An error mid-transfer reports the bytes written so far, including
+    // those carried by the failing write, whether it fails before, at,
+    // or after the first suspension. An error carried with the final
+    // bytes is a success. The same write_now then completes a full write.
+    void
+    testFastToSlowPartialError()
+    {
+        struct row
+        {
+            std::size_t ready;
+            std::size_t fail_at;
+            std::size_t fail_bytes;
+            bool failed;
+            std::size_t n;
+        };
+        row const rows[] = {
+            {0, 0, 0, true, 0},
+            {0, 0, 2, true, 2},
+            {3, 1, 0, true, 3},
+            {3, 1, 2, true, 5},
+            {1, 1, 0, true, 3},
+            {1, 1, 2, true, 5},
+            {1, 2, 1, true, 7},
+            {1, 3, 0, true, 9},
+            {2, 3, 1, false, 10},
+            {0, 3, 1, false, 10},
+        };
+
+        std::string_view const payload("abcdefghij");
+        partial_then_suspend_stream s;
+        write_now wn(s);
+        for(auto const& r : rows)
+        {
+            s.reset(3, r.ready, r.fail_at, r.fail_bytes);
+            results<std::size_t> out{};
+            auto coro = [&]() -> task<> {
+                out = co_await wn(make_buffer(payload));
+            };
+            test::run_blocking()(coro());
+            if(r.failed)
+                BOOST_TEST(std::get<0>(out) == std::errc::broken_pipe);
+            else
+                BOOST_TEST(!std::get<0>(out));
+            BOOST_TEST_EQ(std::get<1>(out), r.n);
+            BOOST_TEST_EQ(s.data, std::string(payload.substr(0, r.n)));
+            BOOST_TEST_EQ(s.completed, r.fail_at + 1);
+
+            s.reset(3, r.ready);
+            test::run_blocking()(coro());
+            BOOST_TEST(!std::get<0>(out));
+            BOOST_TEST_EQ(std::get<1>(out), 10u);
+            BOOST_TEST_EQ(s.data, std::string(payload));
+        }
+    }
+
     void
     run()
     {
+        testFastToSlowPartialCounts();
+        testFastToSlowPartialError();
         testRestoresFrameAllocatorOnEntry();
         testSuspendingWriteCalledOnce();
         testImmediatePartialError();
