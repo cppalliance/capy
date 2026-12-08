@@ -105,6 +105,21 @@ struct converts_non_const
     operator const_buffer() noexcept { return {}; }
 };
 
+// The library iterates buffer sequences through a const reference
+struct non_const_seq
+{
+    const_buffer bufs[2];
+    const_buffer* begin() noexcept { return bufs; }
+    const_buffer* end() noexcept { return bufs + 2; }
+};
+
+struct non_const_mut_seq
+{
+    mutable_buffer bufs[2];
+    mutable_buffer* begin() noexcept { return bufs; }
+    mutable_buffer* end() noexcept { return bufs + 2; }
+};
+
 struct user_buffer
 {
     char* p;
@@ -147,6 +162,12 @@ static_assert(! MutableBufferSequence<converts_to_mutable_only>);
 static_assert(! MutableBufferSequence<std::array<converts_to_mutable_only, 2>>);
 static_assert(! ConstBufferSequence<converts_non_const>);
 static_assert(! MutableBufferSequence<converts_non_const>);
+static_assert(! ConstBufferSequence<non_const_seq>);
+static_assert(! MutableBufferSequence<non_const_seq>);
+static_assert(! ConstBufferSequence<non_const_mut_seq>);
+static_assert(! MutableBufferSequence<non_const_mut_seq>);
+static_assert(! std::invocable<decltype(buffer_sequence_begin), non_const_seq const&>);
+static_assert(! std::invocable<decltype(buffer_sequence_end), non_const_seq const&>);
 static_assert(  ConstBufferSequence<converts_to_both>);
 static_assert(  MutableBufferSequence<converts_to_both>);
 static_assert(  MutableBufferSequence<std::array<converts_to_both, 2>>);
@@ -268,15 +289,13 @@ using rev_mb = decltype(std::declval<span_mb>() | std::views::reverse);
 static_assert(std::ranges::bidirectional_range<rev_mb>);
 static_assert(MutableBufferSequence<rev_mb>);
 
-// filter_view is bidirectional but not const-iterable;
-// it satisfies ConstBufferSequence for non-const lvalue
-// but the buffer APIs take const& so filter_view cannot
-// be used directly with buffer_size, buffer_copy, etc.
+// filter_view is bidirectional on non-const lvalues only and not const-iterable,
+// so it does not satisfy ConstBufferSequence.
 using filt_cb = decltype(
     std::declval<span_cb>()
         | std::views::filter([](const_buffer b) { return b.size() > 0; }));
 static_assert(std::ranges::bidirectional_range<filt_cb>);
-static_assert(ConstBufferSequence<filt_cb>);
+static_assert(!ConstBufferSequence<filt_cb>);
 static_assert(!ConstBufferSequence<filt_cb const>);
 
 namespace {

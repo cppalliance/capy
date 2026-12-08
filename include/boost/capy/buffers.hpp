@@ -281,77 +281,6 @@ template<typename T>
 concept MutableBuffer =
     ConstBuffer<T> && std::convertible_to<T const&, mutable_buffer>;
 
-/** Type recognized by the library as a _sequence_ of buffers with const access to data: either a type modelling @ref ConstBuffer or a range thereof.
-
-    @par Semantic Requirements
-
-    A copy-constructed buffer sequence shall refer to the same contiguous memory regions as the original.
-    This can be expressed as:
-
-    @code
-    bool copy_postcondition(ConstBufferSequence auto const& x)
-    {
-      ConstBufferSequence auto y = x;
-      return std::ranges::equal(
-        buffer_sequence_begin(x), buffer_sequence_end(x),
-        buffer_sequence_begin(y), buffer_sequence_end(y),
-        [](const const_buffer& bx, const const_buffer& by)
-        {
-          return bx.data() == by.data()
-              && bx.size() == by.size();
-        }
-      );
-    }
-    @endcode
-
-    A move-constructed buffer sequence shall refer to the same contiguous memory regions
-    as the original did prior to the move.
-
-    If a type models both @ref ConstBuffer and a range thereof,
-    then it is treated as @ref ConstBuffer.
-
-    @note Function templates in this library constrained by this concept,
-    such as @ref buffer_size, are often `noexcept`, so if the operations used
-    to iterate over the buffer range - such as `.begin()` or the iterator API -
-    throw, this results in calling `std::terminate()`.
-
-    @see @ref const_buffer, @ref MutableBufferSequence
-*/
-// tag::const_buffer_sequence_concept[]
-template<typename T>
-concept ConstBufferSequence =
-     (ConstBuffer<T> || (
-        std::ranges::bidirectional_range<T> &&
-        ConstBuffer<std::ranges::range_value_t<T>>))
-        && std::copy_constructible<T>;
-// end::const_buffer_sequence_concept[]
-
-/** Type recognized by the library as a _sequence_ of buffers with mutable access to data: either a type modelling @ref MutableBuffer or a range thereof.
-
-    @par Semantic Requirements
-
-    If a type models both @ref MutableBuffer and a range thereof,
-    then it is treated as @ref MutableBuffer.
-
-    @note A type satisfying @ref ConstBuffer is never considered to be a range of
-    mutable buffers.
-
-    @note Function templates in this library constrained by this concept,
-    such as @ref buffer_size, are often `noexcept`, so if the operations used
-    to iterate over the buffer range - such as `.begin()` or the iterator API -
-    throw, this results in calling `std::terminate()`.
-
-    @see @ref mutable_buffer, @ref ConstBufferSequence
-*/
-// tag::mutable_buffer_sequence_concept[]
-template<typename T>
-concept MutableBufferSequence =
-    ConstBufferSequence<T> && (MutableBuffer<T> || (
-        !ConstBuffer<T> &&
-        std::ranges::bidirectional_range<T> &&
-        MutableBuffer<std::ranges::range_value_t<T>>));
-// end::mutable_buffer_sequence_concept[]
-
 #else // BOOST_CAPY_HAS_CONCEPTS
 
 namespace detail {
@@ -386,15 +315,19 @@ struct is_bidirectional_buffer_range : std::false_type {};
 
 template<class T>
 struct is_bidirectional_buffer_range<T, std::void_t<
-    decltype(adl_begin(std::declval<T&>())),
-    decltype(adl_end(std::declval<T&>())),
-    typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::iterator_category
+    decltype(adl_begin(std::declval<T const&>())),
+    decltype(adl_end(std::declval<T const&>())),
+    decltype(*std::declval<decltype(adl_begin(std::declval<T const&>()))&>()),
+    typename std::iterator_traits<decltype(adl_begin(std::declval<T const&>()))>::iterator_category
 >> : std::conjunction<
     std::is_convertible<
-        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::iterator_category,
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T const&>()))>::iterator_category,
         std::bidirectional_iterator_tag>,
     is_const_buffer<
-        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::value_type>> {};
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T const&>()))>::value_type>,
+    std::is_convertible<
+        decltype(*std::declval<decltype(adl_begin(std::declval<T const&>()))&>()),
+        const_buffer>> {};
 
 template<class T>
 struct is_const_buffer_sequence : std::conjunction<
@@ -408,11 +341,15 @@ struct is_mutable_buffer_range : std::false_type {};
 
 template<class T>
 struct is_mutable_buffer_range<T, std::void_t<
-    decltype(adl_begin(std::declval<T&>()))
+    decltype(adl_begin(std::declval<T const&>())),
+    decltype(*std::declval<decltype(adl_begin(std::declval<T const&>()))&>())
 >> : std::conjunction<
     is_bidirectional_buffer_range<T>,
     is_mutable_buffer<
-        typename std::iterator_traits<decltype(adl_begin(std::declval<T&>()))>::value_type>> {};
+        typename std::iterator_traits<decltype(adl_begin(std::declval<T const&>()))>::value_type>,
+    std::is_convertible<
+        decltype(*std::declval<decltype(adl_begin(std::declval<T const&>()))&>()),
+        mutable_buffer>> {};
 
 template<class T>
 struct is_mutable_buffer_sequence : std::conjunction<
@@ -459,40 +396,22 @@ constexpr struct
 
         @return An iterator to the first buffer of `bs`.
     */
-    template<ConstBufferSequence BS>
-        requires (!ConstBuffer<BS>)
+    template<class BS>
+        requires (!ConstBuffer<BS>) &&
+            std::ranges::bidirectional_range<BS const> &&
+            ConstBuffer<std::ranges::range_value_t<BS const>> &&
+            std::convertible_to<
+                std::ranges::range_reference_t<BS const>,
+                const_buffer>
     constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::begin(bs);
     }
 #else
     template<class BS,
-        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
-            !detail::is_const_buffer<BS>::value, int> = 0>
+        std::enable_if_t<!detail::is_const_buffer<BS>::value &&
+            detail::is_bidirectional_buffer_range<BS>::value, int> = 0>
     constexpr auto operator()(BS const& bs) const noexcept
-    {
-        return detail::adl_begin(bs);
-    }
-#endif
-
-#if BOOST_CAPY_HAS_CONCEPTS
-    /** Return an iterator to the first buffer of a sequence.
-
-        @param bs The buffer sequence.
-
-        @return An iterator to the first buffer of `bs`.
-    */
-    template<ConstBufferSequence BS>
-        requires (!ConstBuffer<BS>)
-    constexpr auto operator()(BS& bs) const noexcept
-    {
-        return std::ranges::begin(bs);
-    }
-#else
-    template<class BS,
-        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
-            !detail::is_const_buffer<BS>::value, int> = 0>
-    constexpr auto operator()(BS& bs) const noexcept
     {
         return detail::adl_begin(bs);
     }
@@ -531,45 +450,115 @@ constexpr struct
 
         @return An iterator one past the last buffer of `bs`.
     */
-    template<ConstBufferSequence BS>
-        requires (!ConstBuffer<BS>)
+    template<class BS>
+        requires (!ConstBuffer<BS>) &&
+            std::ranges::bidirectional_range<BS const> &&
+            ConstBuffer<std::ranges::range_value_t<BS const>> &&
+            std::convertible_to<
+                std::ranges::range_reference_t<BS const>,
+                const_buffer>
     constexpr auto operator()(BS const& bs) const noexcept
     {
         return std::ranges::end(bs);
     }
 #else
     template<class BS,
-        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
-            !detail::is_const_buffer<BS>::value, int> = 0>
+        std::enable_if_t<!detail::is_const_buffer<BS>::value &&
+            detail::is_bidirectional_buffer_range<BS>::value, int> = 0>
     constexpr auto operator()(BS const& bs) const noexcept
-    {
-        return detail::adl_end(bs);
-    }
-#endif
-
-#if BOOST_CAPY_HAS_CONCEPTS
-    /** Return an iterator past the last buffer of a sequence.
-
-        @param bs The buffer sequence.
-
-        @return An iterator one past the last buffer of `bs`.
-    */
-    template<ConstBufferSequence BS>
-        requires (!ConstBuffer<BS>)
-    constexpr auto operator()(BS& bs) const noexcept
-    {
-        return std::ranges::end(bs);
-    }
-#else
-    template<class BS,
-        std::enable_if_t<detail::is_const_buffer_sequence<BS>::value &&
-            !detail::is_const_buffer<BS>::value, int> = 0>
-    constexpr auto operator()(BS& bs) const noexcept
     {
         return detail::adl_end(bs);
     }
 #endif
 } buffer_sequence_end {};
+
+#if BOOST_CAPY_HAS_CONCEPTS
+
+/** Type recognized by the library as a _sequence_ of buffers with const access to data: either a type modelling @ref ConstBuffer or a range thereof.
+
+    @par Semantic Requirements
+
+    A copy-constructed buffer sequence shall refer to the same contiguous memory regions as the original.
+    This can be expressed as:
+
+    @code
+    bool copy_postcondition(ConstBufferSequence auto const& x)
+    {
+      ConstBufferSequence auto y = x;
+      return std::ranges::equal(
+        buffer_sequence_begin(x), buffer_sequence_end(x),
+        buffer_sequence_begin(y), buffer_sequence_end(y),
+        [](const const_buffer& bx, const const_buffer& by)
+        {
+          return bx.data() == by.data()
+              && bx.size() == by.size();
+        }
+      );
+    }
+    @endcode
+
+    A move-constructed buffer sequence shall refer to the same contiguous memory regions
+    as the original did prior to the move.
+
+    If a type models both @ref ConstBuffer and a range thereof,
+    then it is treated as @ref ConstBuffer.
+
+    @note Function templates in this library constrained by this concept,
+    such as @ref buffer_size, are often `noexcept`, so if the operations used
+    to iterate over the buffer range - such as `.begin()` or the iterator API -
+    throw, this results in calling `std::terminate()`.
+
+    @see @ref const_buffer, @ref MutableBufferSequence
+*/
+// tag::const_buffer_sequence_concept[]
+template<typename T>
+concept ConstBufferSequence =
+    std::copy_constructible<T> &&
+    requires(T const& t)
+    {
+        { buffer_sequence_begin(t) } -> std::bidirectional_iterator;
+        { buffer_sequence_end(t) } ->
+            std::sentinel_for<decltype(buffer_sequence_begin(t))>;
+        requires ConstBuffer<
+            std::iter_value_t<decltype(buffer_sequence_begin(t))>>;
+        requires std::convertible_to<
+            std::iter_reference_t<decltype(buffer_sequence_begin(t))>,
+            const_buffer>;
+    };
+// end::const_buffer_sequence_concept[]
+
+/** Type recognized by the library as a _sequence_ of buffers with mutable access to data: either a type modelling @ref MutableBuffer or a range thereof.
+
+    @par Semantic Requirements
+
+    If a type models both @ref MutableBuffer and a range thereof,
+    then it is treated as @ref MutableBuffer.
+
+    @note A type satisfying @ref ConstBuffer is never considered to be a range of
+    mutable buffers.
+
+    @note Function templates in this library constrained by this concept,
+    such as @ref buffer_size, are often `noexcept`, so if the operations used
+    to iterate over the buffer range - such as `.begin()` or the iterator API -
+    throw, this results in calling `std::terminate()`.
+
+    @see @ref mutable_buffer, @ref ConstBufferSequence
+*/
+// tag::mutable_buffer_sequence_concept[]
+template<typename T>
+concept MutableBufferSequence =
+    ConstBufferSequence<T> &&
+    requires(T const& t)
+    {
+        requires MutableBuffer<
+            std::iter_value_t<decltype(buffer_sequence_begin(t))>>;
+        requires std::convertible_to<
+            std::iter_reference_t<decltype(buffer_sequence_begin(t))>,
+            mutable_buffer>;
+    };
+// end::mutable_buffer_sequence_concept[]
+
+#endif // BOOST_CAPY_HAS_CONCEPTS
 
 /** Return the total byte count across all buffers in a sequence.
 

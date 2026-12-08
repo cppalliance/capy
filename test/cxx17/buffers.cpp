@@ -39,6 +39,27 @@
 namespace boost {
 namespace capy {
 
+namespace {
+
+struct non_const_seq_cxx17
+{
+    const_buffer bufs[2];
+    const_buffer* begin() noexcept { return bufs; }
+    const_buffer* end() noexcept { return bufs + 2; }
+};
+
+struct non_const_mut_seq_cxx17
+{
+    mutable_buffer bufs[2];
+    mutable_buffer* begin() noexcept { return bufs; }
+    mutable_buffer* end() noexcept { return bufs + 2; }
+};
+
+static_assert(!detail::is_const_buffer_sequence<non_const_seq_cxx17>::value);
+static_assert(!detail::is_mutable_buffer_sequence<non_const_mut_seq_cxx17>::value);
+
+} // namespace
+
 struct buffers_cxx17_test
 {
     void

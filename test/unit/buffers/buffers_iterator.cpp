@@ -334,7 +334,7 @@ struct buffers_iterator_test
             fwd_iter end() const noexcept { return {bufs + 2}; }
         };
 
-        static_assert(ConstBufferSequence<mixed_seq>);
+        static_assert(!ConstBufferSequence<mixed_seq>);
         static_assert(!detail::common_buffer_sequence<mixed_seq>);
     }
 
