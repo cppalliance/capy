@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <thread>
+#include <type_traits>
 
 static_assert(
     sizeof(boost::capy::detail::executor_vtable) == 7 * sizeof(void*));
@@ -323,14 +324,17 @@ struct executor_ref_test
         auto executor = pool.get_executor();
         executor_ref ex(executor);
 
-        // Matching type returns non-null
+        // Matching type returns non-null. The executor was taken by
+        // const reference, so only const access is handed out.
         auto* p = ex.target<thread_pool::executor_type>();
+        static_assert(std::is_same_v<
+            decltype(p), thread_pool::executor_type const*>);
         BOOST_TEST_NE(p, nullptr);
+        BOOST_TEST(p == &executor);
 
-        // Const overload
         executor_ref const& cex = ex;
         auto* cp = cex.target<thread_pool::executor_type>();
-        BOOST_TEST_NE(cp, nullptr);
+        BOOST_TEST_EQ(cp, p);
 
         // Wrong type returns nullptr
         test::blocking_context bctx;
@@ -340,13 +344,13 @@ struct executor_ref_test
             ex2.target<thread_pool::executor_type>(),
             nullptr);
 
-        // Wrong type through the const overload returns nullptr.
+        // Wrong type through a const reference returns nullptr.
         executor_ref const& cex2 = ex2;
         BOOST_TEST_EQ(
             cex2.target<thread_pool::executor_type>(),
             nullptr);
 
-        // Empty: both overloads return nullptr
+        // Empty returns nullptr
         executor_ref empty;
         executor_ref const& cempty = empty;
         BOOST_TEST_EQ(
