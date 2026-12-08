@@ -241,7 +241,10 @@ public:
         consumes `c` via `c.release_handle()` to resume inline, or posts
         `std::move(c)` and returns `std::noop_coroutine()`.
 
-        @pre This instance was constructed with a valid executor.
+        @pre This instance (and any inner @ref executor_ref or
+             @ref any_executor it wraps) was constructed with a valid
+             executor in a translation unit compiled with C++20
+             coroutines enabled.
 
         @par Exception Safety
         Propagates any exception from the wrapped executor; if an
@@ -253,6 +256,7 @@ public:
     */
     std::coroutine_handle<> dispatch(coro_chain&& c) const
     {
+        BOOST_CAPY_ASSERT(vt_ && vt_->dispatch);
         return vt_->dispatch(ex_, std::move(c));
     }
 #endif

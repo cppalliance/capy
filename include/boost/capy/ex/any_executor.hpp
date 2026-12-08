@@ -24,6 +24,7 @@
 #if BOOST_CAPY_HAS_CONCEPTS
 # include <concepts>
 #endif
+#include <cstdlib>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -103,7 +104,11 @@ class any_executor
 #if BOOST_CAPY_HAS_COROUTINES
         virtual std::coroutine_handle<> dispatch(coro_chain&&) const = 0;
 #else
-        virtual void dispatch_slot_() const noexcept { }
+        virtual void dispatch_slot_() const noexcept
+        {
+            BOOST_CAPY_ASSERT(false);
+            std::abort();
+        }
 #endif
         virtual void post(work_item&&) const = 0;
         virtual bool equals(impl_base const*) const noexcept = 0;
@@ -153,7 +158,7 @@ class any_executor
         {
             if(target_type() != other->target_type())
                 return false;
-            return ex_ == static_cast<impl const*>(other)->ex_;
+            return ex_ == *static_cast<Ex const*>(other->target_ptr());
         }
 
         detail::type_info const& target_type() const noexcept override
@@ -230,6 +235,7 @@ public:
             std::copy_constructible<std::decay_t<Ex>>)
 #else
     template<class Ex,
+        bool HasCoro = static_cast<bool>(BOOST_CAPY_HAS_COROUTINES),
         std::enable_if_t<
             !std::is_same_v<std::decay_t<Ex>, any_executor> &&
             !detail::is_strand_type<std::decay_t<Ex>>::value &&
@@ -289,7 +295,10 @@ public:
         consumes `c` via `c.release_handle()` to resume inline, or posts
         `std::move(c)` and returns `std::noop_coroutine()`.
 
-        @pre This instance holds a valid executor.
+        @pre This instance (and any inner @ref executor_ref or
+             @ref any_executor it wraps) holds a valid executor
+             constructed in a translation unit compiled with C++20
+             coroutines enabled.
 
         @par Exception Safety
         Propagates any exception from the wrapped executor; if an

@@ -45,6 +45,29 @@ cxx17_make_any_executor(thread_pool::executor_type const& ex);
 
 namespace {
 
+struct cxx20_counter_node : work_node
+{
+    std::atomic<int>* count;
+
+    static void do_resume(work_node* p)
+    {
+        auto* self = static_cast<cxx20_counter_node*>(p);
+        self->count->fetch_add(1, std::memory_order_release);
+        delete self;
+    }
+
+    static void do_destroy(work_node* p) noexcept
+    {
+        delete static_cast<cxx20_counter_node*>(p);
+    }
+
+    explicit cxx20_counter_node(std::atomic<int>& c) noexcept
+        : work_node{&do_resume, &do_destroy, nullptr}
+        , count(&c)
+    {
+    }
+};
+
 task<int> bump_task(int x)
 {
     co_return x + 10;
@@ -68,13 +91,16 @@ struct cxx20_lib_to_cxx17_test
         BOOST_TEST(cross_test::cxx17_post_via_ref_and_any(
             er, ae, ex, st, count));
 
-        // Wrappers built in the C++17 TU remain valid in C++20
+        // Wrappers built in the C++17 TU support equality, target<Ex>(),
+        // and post() when called from C++20
         executor_ref er_from_17 = cross_test::cxx17_make_executor_ref(ex);
         any_executor ae_from_17 = cross_test::cxx17_make_any_executor(ex);
         BOOST_TEST(er_from_17 == er);
         BOOST_TEST(ae_from_17 == ae);
         BOOST_TEST(er_from_17.target<thread_pool::executor_type>() != nullptr);
         BOOST_TEST(ae_from_17.target<thread_pool::executor_type>() != nullptr);
+        er_from_17.post(work_item(new cxx20_counter_node(count)));
+        ae_from_17.post(work_item(new cxx20_counter_node(count)));
 
         // C++20 dispatch on strand and thread_pool must not be clobbered
         // by C++17 instantiations of vtable_for / any_executor::impl
@@ -93,7 +119,7 @@ struct cxx20_lib_to_cxx17_test
             bump_task(9));
 
         pool.join();
-        BOOST_TEST_EQ(count.load(), 4);
+        BOOST_TEST_EQ(count.load(), 6);
         BOOST_TEST_EQ(coro_sum.load(), 15 + 17 + 19);
     }
 
