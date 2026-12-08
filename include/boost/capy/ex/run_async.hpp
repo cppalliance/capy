@@ -137,7 +137,10 @@ struct run_async_op : frame_cb
             // Resumed with the task unfinished: the segment was abandoned, and
             // destroying the task unwinds it without calling a handler.
             if(!op->chain_.abandoned())
+            {
+                set_current_frame_allocator(nullptr);
                 op->invoke_(op->task_promise_, op->handlers_);
+            }
         }
         catch(...)
         {
@@ -251,7 +254,10 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
         {
             op_guard guard{op};
             if(!op->chain_.abandoned())
+            {
+                set_current_frame_allocator(nullptr);
                 op->invoke_(op->task_promise_, op->handlers_);
+            }
         }
         catch(...)
         {
@@ -336,8 +342,14 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
     in between. Creating or destroying another wrapper changes it, as
     does any `co_await` or task start.
 
-    See the Frame Allocators guide
-    (`doc/modules/ROOT/pages/4.coroutines/4h.allocators.adoc`) for the full
+    Completion handlers run after the launched chain completes, with the
+    thread-local frame allocator cleared to `nullptr`. A coroutine
+    constructed directly inside a handler allocates from
+    `std::pmr::get_default_resource()` unless started inside a new
+    `run_async` call.
+
+    See the Custom Executors and Frame Allocators guide
+    (`doc/modules/ROOT/pages/4.extending/4b.executors-and-allocators.adoc`) for the full
     C++17-evaluation-order rationale behind this constraint.
 
     @par Example

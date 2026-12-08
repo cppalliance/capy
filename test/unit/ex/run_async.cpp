@@ -13,6 +13,7 @@
 
 #include <boost/capy/task.hpp>
 #include <boost/capy/ex/execution_context.hpp>
+#include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 
 #include "test_helpers.hpp"
@@ -21,9 +22,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory_resource>
 #include <memory>
 #include <new>
+#include <optional>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -327,6 +330,72 @@ struct address_log : std::pmr::memory_resource
         return this == &other;
     }
 };
+
+// Scrubs freed storage with 0xFE so any use-after-free through a
+// destroyed embedded frame_memory_resource faults deterministically.
+template<class T>
+struct poisoning_allocator
+{
+    using value_type = T;
+
+    alloc_counts* c;
+
+    ~poisoning_allocator()
+    {
+        --c->live;
+    }
+
+    explicit poisoning_allocator(alloc_counts& counts) noexcept
+        : c(&counts)
+    {
+        ++c->live;
+    }
+
+    poisoning_allocator(poisoning_allocator const& o) noexcept
+        : c(o.c)
+    {
+        ++c->live;
+    }
+
+    template<class U>
+    poisoning_allocator(poisoning_allocator<U> const& o) noexcept
+        : c(o.c)
+    {
+        ++c->live;
+    }
+
+    poisoning_allocator& operator=(poisoning_allocator const&) = default;
+
+    T* allocate(std::size_t n)
+    {
+        ++c->allocs;
+        return static_cast<T*>(::operator new(n * sizeof(T)));
+    }
+
+    void deallocate(T* p, std::size_t n) noexcept
+    {
+        ++c->deallocs;
+        if(c->live.load() == 0)
+            ++c->late;
+        std::memset(p, 0xFE, n * sizeof(T));
+        ::operator delete(p);
+    }
+
+    template<class U>
+    bool operator==(poisoning_allocator<U> const& o) const noexcept
+    {
+        return c == o.c;
+    }
+};
+
+BOOST_CAPY_NOINLINE
+task<>
+make_followup_task(int v)
+{
+    volatile int local = v;
+    (void)local;
+    co_return;
+}
 
 struct run_async_test
 {
@@ -1156,6 +1225,114 @@ struct run_async_test
         testCustomTaskTypeVoid();
         testTaskDrainedBeforeStart();
         testTaskDrainedBeforeStartWithResource();
+        testHandlerCreatedTaskOutlivesLaunch();
+    }
+
+    void
+    testHandlerCreatedTaskOutlivesLaunch()
+    {
+        // 1. Synchronous value-allocator completion + outer TLS preservation
+        {
+            lease_resource outer_sentinel;
+            set_current_frame_allocator(&outer_sentinel);
+            struct reset_tls
+            {
+                ~reset_tls() noexcept { set_current_frame_allocator(nullptr); }
+            } guard;
+
+            std::unique_ptr<task<>> next;
+            std::pmr::memory_resource* seen = std::pmr::new_delete_resource();
+            alloc_counts counts;
+            {
+                int dc = 0;
+                sync_executor ex(dc);
+                run_async(ex, poisoning_allocator<std::byte>(counts),
+                    [&](int v) {
+                        seen = get_current_frame_allocator();
+                        next = std::make_unique<task<>>(make_followup_task(v));
+                    })([]() -> task<int> { co_return 42; }());
+                BOOST_TEST(get_current_frame_allocator() == &outer_sentinel);
+            }
+            BOOST_TEST(seen == nullptr);
+            BOOST_TEST_EQ(counts.live.load(), 0);
+            BOOST_TEST(counts.balanced());
+            next.reset();
+            BOOST_TEST(counts.balanced());
+        }
+
+        // 2. Queued value-allocator completion (value and exception handlers)
+        {
+            std::unique_ptr<task<>> next_val;
+            std::unique_ptr<task<>> next_err;
+            std::pmr::memory_resource* seen_val = std::pmr::new_delete_resource();
+            std::pmr::memory_resource* seen_err = std::pmr::new_delete_resource();
+            alloc_counts counts;
+            {
+                std::queue<work_item> q;
+                queuing_executor ex(q);
+                run_async(ex, poisoning_allocator<std::byte>(counts),
+                    [&](int v) {
+                        seen_val = get_current_frame_allocator();
+                        next_val = std::make_unique<task<>>(make_followup_task(v));
+                    })([]() -> task<int> { co_return 7; }());
+                run_async(ex, poisoning_allocator<std::byte>(counts),
+                    [](int) { BOOST_TEST(false); },
+                    [&](std::exception_ptr) {
+                        seen_err = get_current_frame_allocator();
+                        next_err = std::make_unique<task<>>(make_followup_task(9));
+                    })([]() -> task<int> {
+                        throw_test_exception("boom");
+                        co_return 0;
+                    }());
+                pump(q);
+            }
+            BOOST_TEST(seen_val == nullptr);
+            BOOST_TEST(seen_err == nullptr);
+            BOOST_TEST_EQ(counts.live.load(), 0);
+            BOOST_TEST(counts.balanced());
+            next_val.reset();
+            next_err.reset();
+            BOOST_TEST(counts.balanced());
+        }
+
+        // 3. Scoped memory_resource* overload: lease ends when launch completes
+        {
+            std::unique_ptr<task<>> next;
+            std::pmr::memory_resource* seen = std::pmr::new_delete_resource();
+            lease_resource mr;
+            {
+                std::queue<work_item> q;
+                queuing_executor ex(q);
+                run_async(ex, &mr,
+                    [&](int v) {
+                        seen = get_current_frame_allocator();
+                        next = std::make_unique<task<>>(make_followup_task(v));
+                    })([]() -> task<int> { co_return 11; }());
+                pump(q);
+                mr.leased.store(false);
+            }
+            BOOST_TEST(seen == nullptr);
+            BOOST_TEST(mr.balanced());
+            next.reset();
+            BOOST_TEST(mr.balanced());
+        }
+
+        // 4. Default thread_pool overload: pool destroyed before followup task
+        {
+            std::unique_ptr<task<>> next;
+            std::pmr::memory_resource* seen = std::pmr::new_delete_resource();
+            {
+                thread_pool pool(1);
+                run_async(pool.get_executor(),
+                    [&](int v) {
+                        seen = get_current_frame_allocator();
+                        next = std::make_unique<task<>>(make_followup_task(v));
+                    })([]() -> task<int> { co_return 13; }());
+                pool.join();
+            }
+            BOOST_TEST(seen == nullptr);
+            next.reset();
+        }
     }
 };
 
