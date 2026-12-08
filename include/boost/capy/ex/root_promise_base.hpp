@@ -225,9 +225,10 @@ public:
     If `await_suspend` returns `void`, the operation has suspended; if
     it returns `bool`, `false` means ready (`on_resume()`); if it
     returns a `std::coroutine_handle<>`, non-noop handles must be
-    resumed explicitly via `.resume()` (since non-coroutine code cannot
-    perform symmetric transfer). `detail::call_await_suspend` normalizes
-    all three return forms.
+    resumed via @ref safe_resume (since non-coroutine code cannot
+    perform symmetric transfer and the launched coroutine may modify
+    the thread-local frame allocator). `detail::call_await_suspend`
+    normalizes all three return forms.
 
     The derived class must provide:
     - `void on_resume()` - invoked when the awaited operation completes

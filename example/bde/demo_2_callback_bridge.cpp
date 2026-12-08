@@ -20,6 +20,7 @@
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/cond.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
@@ -204,7 +205,7 @@ struct async_callback_op final
         }
         auto next = capy::detail::call_await_suspend(&*aw_, h, &this->env_);
         if(next != std::noop_coroutine())
-            next.resume();
+            capy::safe_resume(next);
     }
 
     void on_resume() noexcept
@@ -363,6 +364,8 @@ void test_suspended_echo_and_callback()
     bde_demo::bde_error reply_err{};
     std::size_t reply_bytes = 0;
 
+    auto* const sentinel = std::pmr::null_memory_resource();
+    capy::set_current_frame_allocator(sentinel);
     legacy_rpc_echo(
         ex,
         &ta,
@@ -376,6 +379,8 @@ void test_suspended_echo_and_callback()
                 reply_bytes = n;
             }));
 
+    bde_demo::check(capy::get_current_frame_allocator() == sentinel);
+    capy::set_current_frame_allocator(nullptr);
     bde_demo::check(!got_reply);
 
     ex.post(bde_demo::make_callback_work(&ta, [&] {

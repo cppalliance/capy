@@ -295,7 +295,7 @@ Follow these five contract rules when implementing `Derived`:
 
 1. *Keep `*this` pinned at a stable address* (disable copies and moves - `root_work_base` deletes copy operations, suppressing implicit moves) and keep the awaited child alive (for instance in `std::optional<Awaitable> aw_`) until `on_resume()` or `on_abandon()` runs.
 2. *Bind the synthetic root handle* with `auto h = this->bind_chain(ex, st, alloc);`.
-3. *Drive `await_suspend` manually*: if `aw_->await_ready()` returns `true`, handle completion immediately (for example, call `on_resume()`). Otherwise invoke `aw_->await_suspend(h, &this->env_)` (handling `void`, `bool`, or `std::coroutine_handle<>` return types); if `await_suspend` returns `false`, call `on_resume()`, and if it returns a non-noop `std::coroutine_handle<>`, call `.resume()` on it explicitly because non-coroutine code cannot use symmetric transfer.
+3. *Drive `await_suspend` manually*: if `aw_->await_ready()` returns `true`, handle completion immediately (for example, call `on_resume()`). Otherwise invoke `aw_->await_suspend(h, &this->env_)` (handling `void`, `bool`, or `std::coroutine_handle<>` return types); if `await_suspend` returns `false`, call `on_resume()`, and if it returns a non-noop `std::coroutine_handle<>`, call cpp:safe_resume[] on it so non-coroutine callers preserve the thread-local frame allocator.
 4. *Implement `void on_resume()` and `void on_abandon() noexcept`*: `root_work_base` checks `chain_.abandoned()` in its `do_resume` hook and dispatches normal completions to `on_resume()`, while routing abandoned chains or `do_destroy` calls to `on_abandon()`.
 5. *Destroy the child before destroying `*this`*: `on_abandon()` must reset or destroy the child awaitable (unwinding `c -> b -> a`) *before* deleting or destroying `*this`, because unwinding reads `chain_` and `env_` inside `root_work_base`.
 
@@ -334,7 +334,7 @@ struct async_callback_op final
         {
             auto next = aw_->await_suspend(h, &this->env_);
             if (next != std::noop_coroutine())
-                next.resume();
+                capy::safe_resume(next);
         }
     }
 
