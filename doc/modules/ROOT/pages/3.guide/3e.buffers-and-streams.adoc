@@ -274,7 +274,7 @@ Compare `ec` against portable `std::error_condition` values from cpp:cond[] (`<b
 | The stream reached its natural end (such as a peer sending TCP FIN or reaching the end of a file).
 
 | cpp:cond::canceled[cond::canceled]
-| The local operation was canceled by the program via a `stop_token`, an I/O object's `cancel()`, or local handle closure (matching `capy::error::canceled` and `std::errc::operation_canceled`, distinct from peer errors such as `std::errc::connection_reset`).
+| Cooperative cancellation of a local operation via `stop_token` or `cancel()`, matching both `capy::error::canceled` and the OS completion code (`std::errc::operation_canceled`) posted when the kernel finishes canceling an in-flight operation (distinct from peer errors such as `std::errc::connection_reset`).
 
 | cpp:cond::stream_truncated[cond::stream_truncated]
 | A TLS peer closed the transport without sending a clean shutdown alert.
