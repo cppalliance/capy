@@ -54,15 +54,15 @@ template<class Ex, bool HasCoro = static_cast<bool>(BOOST_CAPY_HAS_COROUTINES)>
 inline constexpr executor_vtable vtable_for = {
     // context
     [](void const* p) noexcept -> execution_context& {
-        return const_cast<Ex*>(static_cast<Ex const*>(p))->context();
+        return static_cast<Ex const*>(p)->context();
     },
     // on_work_started
     [](void const* p) noexcept {
-        const_cast<Ex*>(static_cast<Ex const*>(p))->on_work_started();
+        static_cast<Ex const*>(p)->on_work_started();
     },
     // on_work_finished
     [](void const* p) noexcept {
-        const_cast<Ex*>(static_cast<Ex const*>(p))->on_work_finished();
+        static_cast<Ex const*>(p)->on_work_finished();
     },
     // post
     [](void const* p, work_item&& w) {
@@ -323,16 +323,6 @@ public:
     {
         if ( vt_ && *vt_->type_id == detail::type_id< Executor >() )
            return static_cast< Executor const* >( ex_ );
-        return nullptr;
-    }
-
-    /// @copydoc target() const
-    template< typename Executor>
-    Executor* target() noexcept
-    {
-        if ( vt_ && *vt_->type_id == detail::type_id< Executor >() )
-           return const_cast< Executor* >(
-               static_cast< Executor const* >( ex_ ));
         return nullptr;
     }
 };
