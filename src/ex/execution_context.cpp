@@ -100,13 +100,17 @@ use_service_impl(factory& f)
 
     if(auto* p = find_impl(f.t0))
     {
-        lock.unlock(); // LCOV_EXCL_LINE concurrent same-type registration race
-        delete sp; // LCOV_EXCL_LINE concurrent same-type registration race
-        return *p; // LCOV_EXCL_LINE concurrent same-type registration race
+        // The loser may already run work its constructor started, which
+        // the service contract stops in shutdown(), not the destructor.
+        lock.unlock();
+        sp->shutdown();
+        delete sp;
+        return *p;
     }
     if(f.t0 != f.t1 && find_impl(f.t1))
     {
         lock.unlock();
+        sp->shutdown();
         delete sp;
         detail::throw_invalid_argument();
     }
@@ -142,9 +146,10 @@ make_service_impl(factory& f)
     std::unique_lock<std::mutex> lock(mutex_);
     if(find_impl(f.t0))
     {
-        lock.unlock(); // LCOV_EXCL_LINE concurrent same-type registration race
-        delete p; // LCOV_EXCL_LINE concurrent same-type registration race
-        detail::throw_invalid_argument(); // LCOV_EXCL_LINE concurrent same-type registration race
+        lock.unlock();
+        p->shutdown();
+        delete p;
+        detail::throw_invalid_argument();
     }
 
     p->t0_ = f.t0;
@@ -153,6 +158,7 @@ make_service_impl(factory& f)
         if(find_impl(f.t1))
         {
             lock.unlock();
+            p->shutdown();
             delete p;
             detail::throw_invalid_argument();
         }

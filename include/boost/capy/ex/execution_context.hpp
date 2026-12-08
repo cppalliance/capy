@@ -147,6 +147,9 @@ public:
             it owns. Services are shut down in
             reverse order of creation. A service created after the
             context shut down has this called as soon as it is created.
+            A service discarded because another thread registered the
+            same type or `key_type` first has this called before it is
+            destroyed.
 
             @par Exception Safety
             No-throw guarantee.
@@ -246,7 +249,11 @@ public:
         is unchanged.
 
         @par Thread Safety
-        Thread-safe.
+        Thread-safe. The service is constructed without holding the
+        registry lock, so concurrent first calls may each construct a
+        `T`. Only one is registered; every other instance has its
+        `shutdown()` called and is then destroyed. A constructor may
+        therefore run more than once for the same context.
 
         @throws std::invalid_argument If a different service with the
             same `key_type` already exists.
@@ -308,7 +315,12 @@ public:
         is unchanged.
 
         @par Thread Safety
-        Thread-safe.
+        Thread-safe. The service is constructed without holding the
+        registry lock, so a concurrent registration of the same type
+        or `key_type` may complete first. The instance constructed
+        here then has its `shutdown()` called and is destroyed before
+        `std::invalid_argument` is thrown, so a constructor may run
+        even though registration fails.
 
         @throws std::invalid_argument if a service of the same type
             or `key_type` already exists.
