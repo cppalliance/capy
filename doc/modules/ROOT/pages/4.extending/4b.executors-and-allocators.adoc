@@ -257,7 +257,7 @@ Never preconstruct the task into a local variable (`auto t = my_task(); run_asyn
 Never rely on TLS remaining valid across a suspension point: a task may start later or resume on a different thread.
 Both `chain_state::resume()` and `context_awaiter::await_resume()` reinstall `env_->frame_allocator` into TLS before user code runs so child coroutines created inside the body always see the parent's allocator.
 
-NOTE: In static builds on MSVC, GCC, and Clang < 16, `detail::current_frame_allocator_ref()` is marked `BOOST_CAPY_NOINLINE` (and defined out-of-line in shared builds) so an optimizer never caches one thread's TLS address across a coroutine suspension that resumes on a different thread.
+NOTE: In static builds on MSVC, GCC, and Clang < 16, `detail::current_frame_allocator_ref()` and `recycling_memory_resource::local()` are marked `BOOST_CAPY_TLS_NOINLINE` (`__attribute__((noipa))` on GCC to block IPA hoisting as well as inlining, and `BOOST_CAPY_NOINLINE` on MSVC and Clang < 16), and defined out-of-line in shared builds, so an optimizer never caches one thread's TLS address across a coroutine suspension that resumes on a different thread.
 
 === `frame_alloc_mixin`
 

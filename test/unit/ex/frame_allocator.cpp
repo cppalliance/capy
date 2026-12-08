@@ -34,70 +34,76 @@ Allocation Flow
 ---------------
 
 1. User calls run_async(ex) or run_async(ex, allocator)
-2. run_async creates a trampoline coroutine whose promise constructor:
-   - For default: calls get_recycling_frame_allocator() to get recycling_memory_resource*
+2. run_async creates a run_async_wrapper which allocates run_async_op BEFORE
+   the task argument is evaluated (via C++17 postfix evaluation order):
+   - For default: uses ex.context().get_frame_allocator()
    - For memory_resource*: stores the pointer directly
-   - For standard Allocator: wraps it in frame_memory_resource<Alloc> stored in promise
-   - Calls set_current_frame_allocator(&resource) (or mr directly)
-3. Trampoline resumes the user's task
-4. task::promise_type (via context_awaitable_promise_base) provides operator new/delete
-   that call get_current_frame_allocator()->allocate/deallocate
-5. task::initial_suspend captures TLS into promise via set_frame_allocator()
-6. task::initial_suspend::await_resume restores TLS when body starts
-7. When task awaits a child, the awaiter's await_resume restores TLS
-8. Child tasks repeat steps 4-7, inheriting the same allocator
+   - For standard Allocator: wraps it in frame_memory_resource<Alloc> inside run_async_op
+   - Saves outer TLS and calls set_current_frame_allocator(op->get_resource())
+3. The task argument evaluates: task::promise_type (via frame_alloc_mixin /
+   context_awaitable_promise_base) provides operator new/delete that read
+   get_current_frame_allocator() and embed the chosen resource pointer next
+   to the frame so operator delete always frees back to the same resource
+4. run_async_wrapper::operator() stores the task's await_context (including
+   frame_allocator) and dispatches it; ~run_async_wrapper() restores outer TLS
+5. task::initial_suspend::await_resume() sets TLS from environment()->frame_allocator
+6. When task awaits a child, detail::context_awaiter::await_resume() restores
+   TLS from environment()->frame_allocator
+7. Child tasks repeat steps 3-6, inheriting the same allocator
 
 Key Components
 --------------
 
 get_current_frame_allocator() / set_current_frame_allocator()
-    Thread-local std::pmr::memory_resource* set by trampoline before any task
-    allocation. Tasks read this in operator new and capture it in initial_suspend.
+    Thread-local std::pmr::memory_resource* set by launchers and awaiters
+    before a child frame is allocated or resumed. Tasks read this in
+    operator new.
 
 frame_memory_resource<Alloc>
     Adapts a standard Allocator to memory_resource interface. Rebinds to
-    frame_unit, so every block is aligned for any frame.
-    Stored by value in trampoline's promise, ensuring lifetime exceeds all tasks.
+    frame_unit, so every block is aligned for any frame. Stored by value in
+    run_async_op or run's awaitable, ensuring lifetime exceeds all tasks.
 
 recycling_memory_resource
     Default allocator with thread-local and global pools for frame recycling.
     Accessed via get_recycling_memory_resource() which returns pointer to static.
 
-context_awaitable_promise_base
-    CRTP mixin providing:
-    - operator new/delete using get_current_frame_allocator()
-    - alloc_ member to store captured allocator pointer
-    - set_frame_allocator()/frame_allocator() accessors
+frame_alloc_mixin & context_awaitable_promise_base
+    Mixins providing:
+    - operator new/delete reading get_current_frame_allocator() and saving
+      the allocating resource beside the frame for operator delete
+    - environment() storing await_context const* (executor, stop_token,
+      frame_allocator, chain)
 
-trampoline
-    Launcher coroutine that:
-    - Is allocated BEFORE the user task (due to C++17 postfix evaluation order)
-    - Stores the allocator (wrapper or pointer) in its promise
-    - Sets TLS in promise constructor before task is created
-    - Destroys task after completion, then self-destructs
+run_async_op / run_awaitable / run_awaitable_ex
+    Launch state that:
+    - Stores the allocator (wrapper or pointer) in the op/awaitable
+    - Sets TLS via its wrapper before the task argument is evaluated
+    - Destroys the task before freeing the launch state or frame resource
 
 Gotchas
 -------
 
 TLS must be set before task frame allocation:
-    The trampoline's promise constructor sets TLS. This happens during
-    make_trampoline() before the user's task is even created.
+    The launch wrapper constructor sets TLS before the task argument is
+    evaluated. Preconstructing a task or evaluating a co_await inside the
+    task argument skips or overwrites that TLS setup.
 
-Trampoline uses default allocation:
-    The trampoline coroutine itself is allocated with global new because
-    TLS isn't set until its promise constructor runs. This is intentional.
+Launch ops allocate with their configured resource:
+    run_async_op allocates from the caller's chosen resource (not TLS).
 
 TLS restoration on resume:
     After awaiting a child, the parent's TLS may have been changed by the child.
-    The awaiter's await_resume restores parent's allocator from its promise.
+    context_awaiter::await_resume() and chain_state::resume() restore TLS from
+    the active environment.
 
-Event loops must use safe_resume:
+Event loops must use safe_resume or coro_chain::resume:
     Between a coroutine's await_resume (which sets TLS) and the next child
     invocation (whose operator new reads TLS), arbitrary user code runs. If
     that code resumes a coroutine from a different chain on the same thread,
-    the other coroutine's await_resume overwrites TLS. Event loops, strand
-    dispatch loops, and any code that calls .resume() must use safe_resume()
-    to save and restore TLS around the call.
+    the other coroutine's await_resume overwrites TLS. Event loops and
+    non-coroutine root bridges calling a raw std::coroutine_handle<>::resume()
+    must use safe_resume() (or coro_chain::resume()) to save and restore TLS.
 
 memory_resource* lifetime:
     When passing memory_resource* directly, the user is responsible for ensuring
@@ -105,17 +111,16 @@ memory_resource* lifetime:
 
 Allocator value types are safe:
     Standard Allocator types are wrapped in frame_memory_resource and stored
-    in the trampoline's promise, which is destroyed LAST (after all tasks).
+    in the launch op/awaitable, which is destroyed LAST (after all tasks).
 
 Lifetime Guarantees
 -------------------
 
 Destruction order (LIFO):
-1. Task completes, final_suspend returns to trampoline
-2. Trampoline invokes handlers
-3. Trampoline destroys task handle (task frame deallocated via TLS allocator)
-4. Trampoline's final_suspend is suspend_never, so it self-destructs
-5. Trampoline's promise (containing frame_memory_resource) destroyed last
+1. Task completes, final_suspend returns to run_async_op
+2. run_async_op invokes handlers
+3. run_async_op destroys task handle (task frame freed via embedded pointer)
+4. run_async_op destroys and deallocates itself last, releasing work
 
 This guarantees frame_memory_resource<Alloc> outlives all frames it allocated.
 */

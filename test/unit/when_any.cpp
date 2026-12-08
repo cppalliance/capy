@@ -14,6 +14,7 @@
 #include <boost/capy/cond.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/async_event.hpp>
+#include <boost/capy/ex/frame_allocator.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
@@ -26,6 +27,7 @@
 
 #include <atomic>
 #include <latch>
+#include <memory_resource>
 #include <queue>
 #include <ranges>
 #include <span>
@@ -1593,11 +1595,80 @@ struct when_any_results_test
     }
 
     void
+    testUnwindRestoresFrameAllocator()
+    {
+        struct probe_awaitable
+        {
+            parked* slot;
+            std::pmr::memory_resource** seen_on_destroy;
+            bool armed = false;
+
+            probe_awaitable(
+                parked* s,
+                std::pmr::memory_resource** seen) noexcept
+                : slot(s)
+                , seen_on_destroy(seen)
+            {
+            }
+
+            probe_awaitable(probe_awaitable&& o) noexcept
+                : slot(o.slot)
+                , seen_on_destroy(o.seen_on_destroy)
+                , armed(std::exchange(o.armed, false))
+            {
+            }
+
+            ~probe_awaitable()
+            {
+                if(armed)
+                    *seen_on_destroy = get_current_frame_allocator();
+            }
+
+            bool await_ready() const noexcept { return false; }
+
+            std::coroutine_handle<>
+            await_suspend(std::coroutine_handle<> h, await_context const* env) noexcept
+            {
+                armed = true;
+                slot->chain_ = env->park(h);
+                slot->raw_h_ = h;
+                return std::noop_coroutine();
+            }
+
+            results<> await_resume() const noexcept { return {{}}; }
+        };
+
+        std::pmr::monotonic_buffer_resource mr;
+        std::pmr::monotonic_buffer_resource outer_sentinel;
+        std::pmr::memory_resource* seen = nullptr;
+        parked slot;
+        std::queue<work_item> q;
+        queuing_executor ex(q);
+
+        auto parent = [&]() -> task<void>
+        {
+            std::ignore = co_await when_any(probe_awaitable{&slot, &seen});
+        };
+
+        set_current_frame_allocator(&outer_sentinel);
+        run_async(ex, &mr)(parent());
+        pump(q);
+        BOOST_TEST(slot);
+
+        slot.reset();
+        pump(q);
+        BOOST_TEST(seen == &mr);
+        BOOST_TEST(get_current_frame_allocator() == &outer_sentinel);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void
     run()
     {
         testRvalueRangeFactoryAndTuplePayload();
         testThrowingLvalueForwardView();
         testThreadPoolConcurrentWhenAny();
+        testUnwindRestoresFrameAllocator();
         testTeardownOfAllBranchesDestroysParent();
         testLostBranchParentIsDestroyedNotResumed();
         testSuccessAfterLossDestroysParent();

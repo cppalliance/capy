@@ -13,8 +13,12 @@
 #include <boost/capy/buffers/make_buffer.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/test/fuse.hpp>
 #include <boost/capy/test/run_blocking.hpp>
 #include <boost/capy/test/write_stream.hpp>
@@ -25,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <coroutine>
+#include <memory_resource>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -244,6 +249,42 @@ struct throwing_stream
     }
 };
 static_assert(WriteStream<throwing_stream>);
+
+struct tls_recording_stream
+{
+    std::pmr::memory_resource** seen_write_some;
+    std::pmr::memory_resource** seen_suspend;
+
+    struct write_awaitable
+    {
+        std::pmr::memory_resource** seen_suspend;
+        std::size_t n;
+
+        bool await_ready() const noexcept { return false; }
+
+        std::coroutine_handle<>
+        await_suspend(
+            std::coroutine_handle<> h,
+            await_context const*) const noexcept
+        {
+            *seen_suspend = get_current_frame_allocator();
+            return h;
+        }
+
+        results<std::size_t> await_resume() const noexcept
+        {
+            return {std::error_code{}, n};
+        }
+    };
+
+    template<ConstBufferSequence CB>
+    write_awaitable write_some(CB const& buffers)
+    {
+        *seen_write_some = get_current_frame_allocator();
+        return {seen_suspend, buffer_size(buffers)};
+    }
+};
+static_assert(WriteStream<tls_recording_stream>);
 
 class write_now_test
 {
@@ -720,8 +761,60 @@ public:
     }
 
     void
+    testRestoresFrameAllocatorOnEntry()
+    {
+        std::pmr::monotonic_buffer_resource outer_mr;
+        std::pmr::monotonic_buffer_resource inner_mr;
+        std::pmr::memory_resource* seen_ws = nullptr;
+        std::pmr::memory_resource* seen_sus = nullptr;
+        std::pmr::memory_resource* outer_after = nullptr;
+
+        tls_recording_stream ws{&seen_ws, &seen_sus};
+        auto outer = [&]() -> task<>
+        {
+            auto inner = [&]() -> task<>
+            {
+                write_now wn(ws);
+                char const data[] = "hello";
+                auto [ec, n] = co_await wn(const_buffer(data, 5));
+                BOOST_TEST(!ec);
+                BOOST_TEST_EQ(n, 5u);
+            };
+            co_await capy::run(&inner_mr)(inner());
+            outer_after = co_await this_coro::frame_allocator;
+        };
+
+        int n = 0;
+        test_executor ex(n);
+        run_async(ex, &outer_mr)(outer());
+        BOOST_TEST(seen_ws == &inner_mr);
+        BOOST_TEST(seen_sus == &inner_mr);
+        BOOST_TEST(outer_after == &outer_mr);
+
+#if BOOST_CAPY_WRITE_NOW_WORKAROUND
+        seen_ws = nullptr;
+        seen_sus = nullptr;
+        set_current_frame_allocator(&outer_mr);
+        write_now wn(ws);
+        char const data[] = "hello";
+        auto op = wn(const_buffer(data, 5));
+        await_context env{executor_ref(ex), {}, &inner_mr, nullptr};
+        auto next = op.await_suspend(std::noop_coroutine(), &env);
+        safe_resume(next);
+        auto [ec, bytes] = op.await_resume();
+        BOOST_TEST(!ec);
+        BOOST_TEST_EQ(bytes, 5u);
+        BOOST_TEST(seen_ws == &inner_mr);
+        BOOST_TEST(seen_sus == &inner_mr);
+        BOOST_TEST(get_current_frame_allocator() == &outer_mr);
+        set_current_frame_allocator(nullptr);
+#endif
+    }
+
+    void
     run()
     {
+        testRestoresFrameAllocatorOnEntry();
         testSuspendingWriteCalledOnce();
         testImmediatePartialError();
         testAggregateResult();
