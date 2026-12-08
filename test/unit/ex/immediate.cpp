@@ -11,6 +11,8 @@
 #include <boost/capy/ex/immediate.hpp>
 
 #include <boost/capy/concept/context_awaitable.hpp>
+#include <boost/capy/cond.hpp>
+#include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/task.hpp>
@@ -19,6 +21,7 @@
 #include "test/unit/test_helpers.hpp"
 
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 
@@ -279,6 +282,50 @@ struct immediate_test
         }
     }
 
+    template<class T>
+    static constexpr bool can_ready = requires(T t) { ready(t); };
+
+    void
+    testReadyWithErrorEnum()
+    {
+        // An error code enum selects the error overloads
+        {
+            auto im = ready(error::eof);
+            static_assert(std::is_same_v<
+                decltype(im), immediate<results<>>>);
+            auto r = im.await_resume();
+            BOOST_TEST(std::get<0>(r) == error::eof);
+        }
+
+        {
+            auto im = ready(error::eof, std::size_t{0});
+            static_assert(std::is_same_v<
+                decltype(im), immediate<results<std::size_t>>>);
+            auto r = im.await_resume();
+            BOOST_TEST(std::get<0>(r) == error::eof);
+            BOOST_TEST_EQ(std::get<1>(r), 0u);
+        }
+
+        {
+            auto im = ready(error::eof, 1, 2);
+            static_assert(std::is_same_v<
+                decltype(im), immediate<results<int, int>>>);
+            BOOST_TEST(std::get<0>(im.await_resume()) == error::eof);
+        }
+
+        {
+            auto im = ready(error::eof, 1, 2, 3);
+            static_assert(std::is_same_v<
+                decltype(im), immediate<results<int, int, int>>>);
+            BOOST_TEST(std::get<0>(im.await_resume()) == error::eof);
+        }
+
+        // An error condition enum is not a value, and no error_code
+        // conversion exists for it
+        static_assert(!can_ready<std::errc>);
+        static_assert(!can_ready<cond>);
+    }
+
     void
     testWriteSinkPattern()
     {
@@ -449,6 +496,7 @@ struct immediate_test
         testReadyTwoValues();
         testReadyThreeValues();
         testReadyWithError();
+        testReadyWithErrorEnum();
         testWriteSinkPattern();
         testContextAwaitableProtocol();
         testMoveSemantics();
