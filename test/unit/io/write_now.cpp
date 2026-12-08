@@ -556,6 +556,108 @@ public:
         BOOST_TEST(true);
     }
 
+    // Overlap violates the precondition and asserts in debug builds;
+    // these check that release builds still keep each op intact.
+#ifdef NDEBUG
+    // Operations created before either is awaited must not share or
+    // free each other's frame.
+    void
+    testOverlapBeforeAwait()
+    {
+        // Same buffer type: both would land in the same cached frame
+        {
+            test::write_stream ws;
+            write_now wn(ws);
+            results<std::size_t> r1{}, r2{};
+            test::run_blocking()([&]() -> task<> {
+                auto op1 = wn(const_buffer("aaaa", 4));
+                auto op2 = wn(const_buffer("bb", 2));
+                r1 = co_await std::move(op1);
+                r2 = co_await std::move(op2);
+            }());
+            BOOST_TEST(!std::get<0>(r1));
+            BOOST_TEST_EQ(std::get<1>(r1), 4u);
+            BOOST_TEST(!std::get<0>(r2));
+            BOOST_TEST_EQ(std::get<1>(r2), 2u);
+            BOOST_TEST_EQ(ws.data(), "aaaabb");
+        }
+
+        // Larger frame: would free the first op's frame
+        {
+            test::write_stream ws;
+            write_now wn(ws);
+            results<std::size_t> r1{}, r2{};
+            test::run_blocking()([&]() -> task<> {
+                auto op1 = wn(const_buffer("aaaa", 4));
+                std::array<const_buffer, 8> big{};
+                big[0] = const_buffer("bbbb", 4);
+                auto op2 = wn(big);
+                r1 = co_await std::move(op1);
+                r2 = co_await std::move(op2);
+            }());
+            BOOST_TEST_EQ(std::get<1>(r1), 4u);
+            BOOST_TEST_EQ(std::get<1>(r2), 4u);
+            BOOST_TEST_EQ(ws.data(), "aaaabbbb");
+        }
+
+        // Awaited in reverse order, then the cache is usable again
+        {
+            test::write_stream ws;
+            write_now wn(ws);
+            test::run_blocking()([&]() -> task<> {
+                {
+                    auto op1 = wn(const_buffer("aa", 2));
+                    auto op2 = wn(const_buffer("bb", 2));
+                    auto op3 = wn(const_buffer("cc", 2));
+                    std::ignore = co_await std::move(op3);
+                    std::ignore = co_await std::move(op2);
+                    std::ignore = co_await std::move(op1);
+                }
+                std::ignore = co_await wn(const_buffer("dd", 2));
+            }());
+            BOOST_TEST_EQ(ws.data(), "ccbbaadd");
+        }
+    }
+
+    // An operation created while another is suspended mid-write must
+    // not touch the suspended operation's frame.
+    void
+    testOverlapWhileSuspended()
+    {
+        parked slot1;
+        parked slot2;
+        parking_stream s{&slot1};
+        write_now wn(s);
+        std::size_t n1 = 0;
+        std::size_t n2 = 0;
+        auto write_one = [&]() -> task<void>
+        {
+            char c = 'x';
+            auto [ec, n] = co_await wn(const_buffer(&c, 1));
+            n1 = n;
+        };
+        auto write_many = [&]() -> task<void>
+        {
+            char c = 'y';
+            std::array<const_buffer, 64> bufs{};
+            bufs[0] = const_buffer(&c, 1);
+            auto [ec, n] = co_await wn(bufs);
+            n2 = n;
+        };
+        int count = 0;
+        test_executor ex(count);
+        run_async(ex)(write_one());
+        BOOST_TEST(slot1);
+        s.slot = &slot2;
+        run_async(ex)(write_many());
+        BOOST_TEST(slot2);
+        std::exchange(slot1, parked{}).resume();
+        BOOST_TEST_EQ(n1, 1u);
+        std::exchange(slot2, parked{}).resume();
+        BOOST_TEST_EQ(n2, 1u);
+    }
+#endif
+
     // Tearing down a parked write destroys the awaiting chain once,
     // including the write_now that holds the op's frame memory.
     void
@@ -825,6 +927,10 @@ public:
 #endif
         testTeardownOfReusedFrame();
         testFrameRealloc();
+#ifdef NDEBUG
+        testOverlapBeforeAwait();
+        testOverlapWhileSuspended();
+#endif
         testSuspendingWrite();
         testSingleBuffer();
         testEmptyBuffer();
