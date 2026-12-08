@@ -17,41 +17,21 @@
 /*
     Coroutine-agnostic intrusive work execution hierarchy.
 
-    frame_cb lays out two function pointers (resume and destroy) matching
-    the C++20 coroutine frame prefix used by MSVC, GCC, and Clang.
-    work_node adds an intrusive next pointer so coroutine chains, native
-    reactor operations, P2300 schedule operation states, and non-coroutine
-    callbacks share a single work_queue and Executor::post(work_item&&).
+    work_node lays out resume and destroy function pointers alongside an
+    intrusive next pointer so coroutine chains, native reactor operations,
+    P2300 schedule operation states, and non-coroutine callbacks share a
+    single work_queue and Executor::post(work_item&&).
 
-    This header has no <coroutine> dependency so non-coroutine and C++17
-    translation units can include it directly.
+    This header includes only detail/config.hpp and <utility> so C++17 and
+    non-coroutine translation units can include it directly.
 */
 
 namespace boost {
 namespace capy {
 
-struct frame_cb;
 struct work_node;
 class work_item;
 class work_queue;
-
-/** Callback frame prefix for synthetic coroutine handles and work nodes.
-
-    The two function pointers match the C++20 coroutine frame layout
-    used by MSVC, GCC, and Clang. Coroutine-aware code can convert a
-    `frame_cb` into a `std::coroutine_handle<>` via
-    @ref to_coroutine_handle in `<boost/capy/ex/coro_chain.hpp>`.
-
-    @see @ref work_node, @ref work_item, @ref root_work_base
-*/
-struct frame_cb
-{
-    /// Function invoked when the work item or synthetic handle is resumed.
-    void (BOOST_CAPY_CORO_ABI *resume)(frame_cb*) = nullptr;
-
-    /// Function invoked when the work item or synthetic handle is destroyed.
-    void (BOOST_CAPY_CORO_ABI *destroy)(frame_cb*) = nullptr;
-};
 
 /** Intrusive base node for objects submitted to an executor or `work_queue`.
 
@@ -61,14 +41,20 @@ struct frame_cb
 
     When owned by a @ref work_item or @ref work_queue, both `resume`
     and `destroy` must be non-null, `destroy` must not throw, and the
-    node must have no other owner or active queue link when enqueued.
+    node must be uniquely owned with an unlinked `next` slot when enqueued.
     Sentinels needing no cleanup may install no-op `resume` and
     `destroy` hooks.
 
-    @see @ref frame_cb, @ref work_item, @ref work_queue, @ref chain_state
+    @see @ref work_item, @ref work_queue, @ref chain_state
 */
-struct work_node : frame_cb
+struct work_node
 {
+    /// Function invoked when the work item is resumed.
+    void (*resume)(work_node*) = nullptr;
+
+    /// Function invoked when the work item is destroyed without running.
+    void (*destroy)(work_node*) = nullptr;
+
     /// Intrusive next-pointer used by `work_queue`.
     work_node* next = nullptr;
 };

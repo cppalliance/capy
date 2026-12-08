@@ -52,20 +52,20 @@ struct cxx17_node : work_node
     int* resumed = nullptr;
     int* destroyed = nullptr;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<cxx17_node*>(p);
         ++(*self->resumed);
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         auto* self = static_cast<cxx17_node*>(p);
         ++(*self->destroyed);
     }
 
     cxx17_node(int& r, int& d) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , resumed(&r)
         , destroyed(&d)
     {

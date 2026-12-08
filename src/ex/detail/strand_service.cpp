@@ -224,8 +224,8 @@ public:
         strand_queue::abandon_batch(batch);
     }
 
-    static void BOOST_CAPY_CORO_ABI
-    do_invoker_resume(frame_cb* p)
+    static void
+    do_invoker_resume(work_node* p)
     {
         auto* impl = static_cast<strand_impl::invoker_node*>(p)->impl;
         // Declared before active_guard so active_guard restores TLS
@@ -256,8 +256,8 @@ public:
         }
     }
 
-    static void BOOST_CAPY_CORO_ABI
-    do_invoker_destroy(frame_cb* p) noexcept
+    static void
+    do_invoker_destroy(work_node* p) noexcept
     {
         strand_impl_release(
             static_cast<strand_impl::invoker_node*>(p)->impl);

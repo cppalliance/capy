@@ -12,6 +12,7 @@
 
 #include "test_suite.hpp"
 
+#include <type_traits>
 #include <utility>
 
 #if BOOST_CAPY_CXX_VERSION != 201703L
@@ -31,26 +32,29 @@ namespace capy {
 
 namespace {
 
+static_assert(std::is_standard_layout<work_node>::value, "work_node must be standard-layout");
+static_assert(sizeof(work_node) == 3 * sizeof(void*), "work_node must be 3 pointers");
+
 struct test_node : work_node
 {
     int* resumed = nullptr;
     int* destroyed = nullptr;
     int id = 0;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<test_node*>(p);
         ++(*self->resumed);
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         auto* self = static_cast<test_node*>(p);
         ++(*self->destroyed);
     }
 
     test_node(int& r, int& d, int i = 0) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , resumed(&r)
         , destroyed(&d)
         , id(i)

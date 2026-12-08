@@ -16,6 +16,8 @@
 
 #include <bslma_default.h>
 
+#include <type_traits>
+
 #if BOOST_CAPY_CXX_VERSION != 201703L
 # error "bde_legacy_tu.cpp must be compiled as C++17"
 #endif
@@ -29,11 +31,11 @@
 #endif
 
 static_assert(
-    sizeof(boost::capy::frame_cb) == 2 * sizeof(void*),
-    "frame_cb must match the two-pointer coroutine prefix ABI");
+    std::is_standard_layout<boost::capy::work_node>::value,
+    "work_node must be standard-layout");
 static_assert(
     sizeof(boost::capy::work_node) == 3 * sizeof(void*),
-    "work_node must be 3 pointers (frame_cb + next)");
+    "work_node must be 3 pointers (resume, destroy, next)");
 static_assert(
     sizeof(boost::capy::work_item) == sizeof(void*),
     "work_item must be a single pointer RAII handle");
@@ -62,15 +64,15 @@ legacy_io_op::legacy_io_op(
     std::vector<int>& out_log,
     std::mutex& out_mtx,
     int op_id) noexcept
-    : boost::capy::work_node{{&do_resume, &do_destroy}, nullptr}
+    : boost::capy::work_node{&do_resume, &do_destroy, nullptr}
     , log(&out_log)
     , log_mtx(&out_mtx)
     , id(op_id)
 {
 }
 
-void BOOST_CAPY_CORO_ABI
-legacy_io_op::do_resume(boost::capy::frame_cb* p)
+void
+legacy_io_op::do_resume(boost::capy::work_node* p)
 {
     auto* self = static_cast<legacy_io_op*>(p);
     self->completed = true;
@@ -78,8 +80,8 @@ legacy_io_op::do_resume(boost::capy::frame_cb* p)
     self->log->push_back(self->id);
 }
 
-void BOOST_CAPY_CORO_ABI
-legacy_io_op::do_destroy(boost::capy::frame_cb* p) noexcept
+void
+legacy_io_op::do_destroy(boost::capy::work_node* p) noexcept
 {
     auto* self = static_cast<legacy_io_op*>(p);
     self->abandoned = true;

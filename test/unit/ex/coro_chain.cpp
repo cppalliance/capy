@@ -36,7 +36,7 @@ namespace capy {
 
 namespace {
 
-static_assert(sizeof(frame_cb) == 2 * sizeof(void*));
+static_assert(std::is_standard_layout_v<work_node>);
 static_assert(sizeof(work_node) == 3 * sizeof(void*));
 static_assert(sizeof(coro_chain) == sizeof(void*));
 static_assert(sizeof(work_item) == sizeof(void*));
@@ -109,20 +109,20 @@ struct custom_op : work_node
     int id = 0;
 
     custom_op(std::vector<int>& ord, int& d, int i) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , order(&ord)
         , destroyed(&d)
         , id(i)
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<custom_op*>(p);
         self->order->push_back(self->id);
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         auto* self = static_cast<custom_op*>(p);
         ++*self->destroyed;
@@ -139,14 +139,14 @@ struct atomic_work_op : work_node
         std::atomic<int>& r,
         std::atomic<int>& d,
         std::latch* l = nullptr) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , ran(&r)
         , destroyed(&d)
         , done(l)
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<atomic_work_op*>(p);
         self->ran->fetch_add(1, std::memory_order_relaxed);
@@ -154,7 +154,7 @@ struct atomic_work_op : work_node
             self->done->count_down();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         auto* self = static_cast<atomic_work_op*>(p);
         self->destroyed->fetch_add(1, std::memory_order_relaxed);
@@ -167,20 +167,20 @@ struct blocking_work_op : work_node
     std::latch* release = nullptr;
 
     blocking_work_op(std::latch& s, std::latch& r) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , started(&s)
         , release(&r)
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<blocking_work_op*>(p);
         self->started->count_down();
         self->release->wait();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb*) noexcept
+    static void do_destroy(work_node*) noexcept
     {
     }
 };

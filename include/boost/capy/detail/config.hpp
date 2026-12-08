@@ -168,13 +168,6 @@
 # endif
 #endif
 
-// Calling convention for C++20 coroutine frame resume/destroy pointers
-#if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
-# define BOOST_CAPY_CORO_ABI __attribute__((fastcall))
-#else
-# define BOOST_CAPY_CORO_ABI
-#endif
-
 // GCC 13 loses alias tracking for __builtin_coro_done when a coroutine handle
 // is round-tripped through uintptr_t bit-tagging (fixed in GCC 14).
 #if !defined(__clang__) && BOOST_CAPY_WORKAROUND(__GNUC__, < 14)

@@ -19,6 +19,7 @@
 #include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/frame_allocator.hpp>
+#include <boost/capy/ex/frame_cb.hpp>
 #include <boost/capy/ex/await_context.hpp>
 #include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/ex/work_guard.hpp>
@@ -86,7 +87,7 @@ struct run_async_op : frame_cb
     chain_state chain_;
 
     run_async_op(Ex& ex, Handlers& h, unit_alloc&& ua) noexcept
-        : frame_cb{&do_resume, &do_destroy}
+        : frame_cb(frame_cb_target<&do_resume, &do_destroy>{})
         , ex_(std::move(ex))
         , handlers_(std::move(h))
         , resource_(unit_alloc_tag{}, std::move(ua))
@@ -116,7 +117,7 @@ struct run_async_op : frame_cb
         ex.on_work_finished();
     }
 
-    static void BOOST_CAPY_CORO_ABI
+    static void
     do_resume(frame_cb* p)
     {
         auto* op = static_cast<run_async_op*>(p);
@@ -147,7 +148,7 @@ struct run_async_op : frame_cb
         }
     }
 
-    static void BOOST_CAPY_CORO_ABI
+    static void
     do_destroy(frame_cb* p) noexcept
     {
         auto* op = static_cast<run_async_op*>(p);
@@ -196,7 +197,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
 
     run_async_op(
         Ex& ex, Handlers& h, std::pmr::memory_resource* mr) noexcept
-        : frame_cb{&do_resume, &do_destroy}
+        : frame_cb(frame_cb_target<&do_resume, &do_destroy>{})
         , ex_(std::move(ex))
         , handlers_(std::move(h))
         , mr_(mr)
@@ -232,7 +233,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
         ex.on_work_finished();
     }
 
-    static void BOOST_CAPY_CORO_ABI
+    static void
     do_resume(frame_cb* p)
     {
         auto* op = static_cast<run_async_op*>(p);
@@ -258,7 +259,7 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
         }
     }
 
-    static void BOOST_CAPY_CORO_ABI
+    static void
     do_destroy(frame_cb* p) noexcept
     {
         auto* op = static_cast<run_async_op*>(p);
@@ -473,7 +474,7 @@ public:
         t.release();
 
         auto* op = op_;
-        auto op_h = to_coroutine_handle(*op);
+        auto op_h = op->handle();
 
         // Inject Task-specific invoke function
         op->invoke_ = op_type::template invoke_impl<Task>;

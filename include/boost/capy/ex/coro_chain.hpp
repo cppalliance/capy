@@ -42,26 +42,6 @@ namespace capy {
 class chain_state;
 class coro_chain;
 
-/** Return a `std::coroutine_handle<>` addressing a `frame_cb` prefix.
-
-    The returned handle's `.resume()` and `.destroy()` dispatch through
-    `cb.resume(&cb)` and `cb.destroy(&cb)`.
-
-    @param cb The callback frame prefix.
-    @return A synthetic coroutine handle addressing `cb`.
-
-    @see @ref frame_cb, @ref root_work_base
-*/
-inline std::coroutine_handle<>
-to_coroutine_handle(frame_cb& cb) noexcept
-{
-    void* p = &cb;
-#if defined(__clang__)
-    __asm__("" : "+r"(p));
-#endif
-    return std::coroutine_handle<>::from_address(p);
-}
-
 /** Resume a coroutine while preserving the thread-local frame allocator.
 
     Saves the current thread-local frame allocator, calls `h.resume()`,
@@ -245,12 +225,12 @@ class chain_state : public work_node
     std::atomic<bool> unwinding_{false};
     bool parked_ = false;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         static_cast<chain_state*>(p)->resume();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         static_cast<chain_state*>(p)->abandon();
     }
@@ -258,7 +238,7 @@ class chain_state : public work_node
 public:
     /// Construct an unbound chain state with `work_node` dispatch hooks installed.
     chain_state() noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
     {
     }
 

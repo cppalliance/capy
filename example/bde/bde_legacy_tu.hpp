@@ -68,7 +68,7 @@ struct bde_error
 };
 
 // Intrusive zero-allocation operation node living in a C++17 BDE/NTF object.
-// Size is 24 bytes on 64-bit platforms (frame_cb + next pointer) plus user fields.
+// Size is 24 bytes on 64-bit platforms (resume, destroy, and next pointers) plus user fields.
 struct legacy_io_op : boost::capy::work_node
 {
     std::vector<int>* log = nullptr;
@@ -77,8 +77,8 @@ struct legacy_io_op : boost::capy::work_node
     bool completed = false;
     bool abandoned = false;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(boost::capy::frame_cb* p);
-    static void BOOST_CAPY_CORO_ABI do_destroy(boost::capy::frame_cb* p) noexcept;
+    static void do_resume(boost::capy::work_node* p);
+    static void do_destroy(boost::capy::work_node* p) noexcept;
 
     legacy_io_op(
         std::vector<int>& out_log,
@@ -97,13 +97,13 @@ struct callback_work final : boost::capy::work_node
 
     template<class G>
     callback_work(BloombergLP::bslma::Allocator* alloc, G&& fn)
-        : boost::capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : boost::capy::work_node{&do_resume, &do_destroy, nullptr}
         , alloc_(alloc)
         , fn_(std::forward<G>(fn))
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(boost::capy::frame_cb* p)
+    static void do_resume(boost::capy::work_node* p)
     {
         auto* self = static_cast<callback_work*>(p);
         struct guard
@@ -118,7 +118,7 @@ struct callback_work final : boost::capy::work_node
         local();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(boost::capy::frame_cb* p) noexcept
+    static void do_destroy(boost::capy::work_node* p) noexcept
     {
         auto* self = static_cast<callback_work*>(p);
         self->alloc_->deleteObject(self);

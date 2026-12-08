@@ -7,13 +7,17 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
+// Test that header file is self-contained.
+#include <boost/capy/ex/frame_cb.hpp>
+
 #include <boost/capy/concept/context_awaitable.hpp>
-#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/detail/await_suspend_helper.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/root_promise_base.hpp>
 #include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
+#include <boost/capy/ex/work.hpp>
 #include <boost/capy/results.hpp>
 #include <boost/capy/task.hpp>
 #include <boost/capy/test/run_blocking.hpp>
@@ -24,35 +28,184 @@
 #include <latch>
 #include <memory>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace boost {
 namespace capy {
 
 namespace {
 
+static_assert(sizeof(frame_cb) == 2 * sizeof(void*));
+static_assert(std::is_standard_layout_v<frame_cb>);
+static_assert(!std::is_base_of_v<frame_cb, work_node>);
+static_assert(!std::is_default_constructible_v<frame_cb>);
+static_assert(!std::is_copy_constructible_v<frame_cb>);
+static_assert(!std::is_copy_assignable_v<frame_cb>);
+static_assert(!std::is_move_constructible_v<frame_cb>);
+static_assert(!std::is_move_assignable_v<frame_cb>);
+
 struct test_cb_node : frame_cb
 {
     void* data = nullptr;
 
-    static void BOOST_CAPY_CORO_ABI set_true_resume(frame_cb* p)
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    explicit test_cb_node(
+        frame_cb_target<Resume, Destroy> target,
+        void* d = nullptr) noexcept
+        : frame_cb(target)
+        , data(d)
+    {
+    }
+
+    static void set_true_resume(frame_cb* p)
     {
         *static_cast<bool*>(static_cast<test_cb_node*>(p)->data) = true;
     }
 
-    static void BOOST_CAPY_CORO_ABI noop(frame_cb*)
+    static void noop(frame_cb*) noexcept
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI set_true_destroy(frame_cb* p)
+    static void set_true_destroy(frame_cb* p) noexcept
     {
         *static_cast<bool*>(static_cast<test_cb_node*>(p)->data) = true;
     }
 
-    static void BOOST_CAPY_CORO_ABI set_42_resume(frame_cb* p)
+    static void set_42_resume(frame_cb* p)
     {
         *static_cast<int*>(static_cast<test_cb_node*>(p)->data) = 42;
     }
 };
+
+struct self_deleting_op final : frame_cb
+{
+    int* resumed = nullptr;
+    int* destroyed = nullptr;
+    int* dtor_count = nullptr;
+
+    self_deleting_op(int& r, int& d, int& dtors) noexcept
+        : frame_cb(frame_cb_target<&on_resume, &on_destroy>{})
+        , resumed(&r)
+        , destroyed(&d)
+        , dtor_count(&dtors)
+    {
+    }
+
+    ~self_deleting_op()
+    {
+        ++*dtor_count;
+    }
+
+    static void on_resume(frame_cb* p)
+    {
+        auto* self = static_cast<self_deleting_op*>(p);
+        ++*self->resumed;
+        delete self;
+    }
+
+    static void on_destroy(frame_cb* p) noexcept
+    {
+        auto* self = static_cast<self_deleting_op*>(p);
+        ++*self->destroyed;
+        delete self;
+    }
+};
+
+struct transfer_coro
+{
+    struct promise_type;
+
+    struct final_awaiter
+    {
+        bool await_ready() const noexcept { return false; }
+
+        std::coroutine_handle<>
+        await_suspend(std::coroutine_handle<promise_type> h) noexcept
+        {
+            return h.promise().continuation;
+        }
+
+        void await_resume() const noexcept {}
+    };
+
+    struct promise_type
+    {
+        std::coroutine_handle<> continuation = std::noop_coroutine();
+        int value = 0;
+
+        transfer_coro get_return_object() noexcept
+        {
+            return transfer_coro{
+                std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+
+        std::suspend_always initial_suspend() noexcept { return {}; }
+        final_awaiter final_suspend() noexcept { return {}; }
+        void return_value(int v) noexcept { value = v; }
+        void unhandled_exception() noexcept { std::terminate(); }
+    };
+
+    std::coroutine_handle<promise_type> h;
+
+    explicit transfer_coro(std::coroutine_handle<promise_type> coro) noexcept
+        : h(coro)
+    {
+    }
+
+    transfer_coro(transfer_coro&& other) noexcept
+        : h(std::exchange(other.h, {}))
+    {
+    }
+
+    transfer_coro& operator=(transfer_coro&&) = delete;
+
+    ~transfer_coro()
+    {
+        if(h)
+            h.destroy();
+    }
+};
+
+struct private_op final : private frame_cb
+{
+    transfer_coro coro_;
+    int* out_ = nullptr;
+    bool* destroyed_ = nullptr;
+
+    private_op(transfer_coro&& coro, int& out, bool& destroyed) noexcept
+        : frame_cb(frame_cb_target<&on_resume, &on_destroy>{})
+        , coro_(std::move(coro))
+        , out_(&out)
+        , destroyed_(&destroyed)
+    {
+    }
+
+    static void on_resume(frame_cb* p) noexcept
+    {
+        auto* self = static_cast<private_op*>(p);
+        *self->out_ = self->coro_.h.promise().value;
+    }
+
+    static void on_destroy(frame_cb* p) noexcept
+    {
+        auto* self = static_cast<private_op*>(p);
+        *self->destroyed_ = true;
+    }
+
+    void start() noexcept
+    {
+        coro_.h.promise().continuation = this->handle();
+        coro_.h.resume();
+    }
+
+    std::coroutine_handle<> continuation_handle() noexcept
+    {
+        return this->handle();
+    }
+};
+
+static_assert(!std::is_convertible_v<private_op*, frame_cb*>);
 
 struct callback_root_probe : root_work_base<callback_root_probe>
 {
@@ -95,12 +248,11 @@ struct frame_cb_test
     testResumeCallsFunctionPointer()
     {
         bool called = false;
-        test_cb_node cb;
-        cb.resume = &test_cb_node::set_true_resume;
-        cb.destroy = &test_cb_node::noop;
-        cb.data = &called;
+        test_cb_node cb(
+            frame_cb_target<&test_cb_node::set_true_resume, &test_cb_node::noop>{},
+            &called);
 
-        to_coroutine_handle(cb).resume();
+        cb.handle().resume();
         BOOST_TEST(called);
     }
 
@@ -108,12 +260,11 @@ struct frame_cb_test
     testDestroyIsNoOp()
     {
         bool destroy_called = false;
-        test_cb_node cb;
-        cb.resume = &test_cb_node::noop;
-        cb.destroy = &test_cb_node::set_true_destroy;
-        cb.data = &destroy_called;
+        test_cb_node cb(
+            frame_cb_target<&test_cb_node::noop, &test_cb_node::set_true_destroy>{},
+            &destroy_called);
 
-        to_coroutine_handle(cb).destroy();
+        cb.handle().destroy();
         BOOST_TEST(destroy_called);
     }
 
@@ -121,13 +272,77 @@ struct frame_cb_test
     testDataPointerPassedThrough()
     {
         int value = 0;
-        test_cb_node cb;
-        cb.resume = &test_cb_node::set_42_resume;
-        cb.destroy = &test_cb_node::noop;
-        cb.data = &value;
+        test_cb_node cb(
+            frame_cb_target<&test_cb_node::set_42_resume, &test_cb_node::noop>{},
+            &value);
 
-        to_coroutine_handle(cb).resume();
+        cb.handle().resume();
         BOOST_TEST_EQ(value, 42);
+    }
+
+    void
+    testHandleDoneIsFalse()
+    {
+        bool called = false;
+        test_cb_node cb(
+            frame_cb_target<&test_cb_node::set_true_resume, &test_cb_node::noop>{},
+            &called);
+
+        BOOST_TEST(!cb.handle().done());
+        BOOST_TEST_EQ(cb.handle().done(), false);
+    }
+
+    void
+    testSelfDestruction()
+    {
+        {
+            int resumed = 0;
+            int destroyed = 0;
+            int dtors = 0;
+            auto* op = new self_deleting_op(resumed, destroyed, dtors);
+            op->handle().resume();
+            BOOST_TEST_EQ(resumed, 1);
+            BOOST_TEST_EQ(destroyed, 0);
+            BOOST_TEST_EQ(dtors, 1);
+        }
+
+        {
+            int resumed = 0;
+            int destroyed = 0;
+            int dtors = 0;
+            auto* op = new self_deleting_op(resumed, destroyed, dtors);
+            op->handle().destroy();
+            BOOST_TEST_EQ(resumed, 0);
+            BOOST_TEST_EQ(destroyed, 1);
+            BOOST_TEST_EQ(dtors, 1);
+        }
+    }
+
+    void
+    testPrivateInheritanceAndSymmetricTransfer()
+    {
+        auto make_coro = [](int v) -> transfer_coro
+        {
+            co_return v;
+        };
+
+        {
+            int out = 0;
+            bool destroyed = false;
+            private_op op(make_coro(123), out, destroyed);
+            op.start();
+            BOOST_TEST_EQ(out, 123);
+            BOOST_TEST(!destroyed);
+        }
+
+        {
+            int out = 0;
+            bool destroyed = false;
+            private_op op(make_coro(456), out, destroyed);
+            op.continuation_handle().destroy();
+            BOOST_TEST_EQ(out, 0);
+            BOOST_TEST(destroyed);
+        }
     }
 
     void
@@ -273,6 +488,9 @@ struct frame_cb_test
         testResumeCallsFunctionPointer();
         testDestroyIsNoOp();
         testDataPointerPassedThrough();
+        testHandleDoneIsFalse();
+        testSelfDestruction();
+        testPrivateInheritanceAndSymmetricTransfer();
         testRootWorkBaseResumeAndAbandon();
         testWithContextAwaitable();
         testWithAsyncAwaitable();

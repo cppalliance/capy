@@ -51,6 +51,7 @@
 
 // Execution
 #include <boost/capy/ex/work.hpp>
+#include <boost/capy/ex/frame_cb.hpp>
 #include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/async_event.hpp>

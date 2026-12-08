@@ -15,6 +15,7 @@
 #include <boost/capy/ex/context_awaitable_promise_base.hpp>
 #include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/frame_cb.hpp>
 
 #include <coroutine>
 #include <functional>
@@ -239,12 +240,12 @@ public:
 
     @tparam Derived The derived operation state type (CRTP pattern).
 
-    @see @ref frame_cb, @ref chain_state, @ref root_promise_base
+    @see @ref frame_cb, @ref frame_cb_target, @ref chain_state, @ref root_promise_base
 */
 template<typename Derived>
 class root_work_base : private frame_cb
 {
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(frame_cb* p)
     {
         auto* self = static_cast<Derived*>(static_cast<root_work_base*>(p));
         if(self->chain_.abandoned())
@@ -253,7 +254,7 @@ class root_work_base : private frame_cb
             self->on_resume();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(frame_cb* p) noexcept
     {
         static_cast<Derived*>(static_cast<root_work_base*>(p))->on_abandon();
     }
@@ -268,7 +269,7 @@ protected:
 public:
     /// Construct the base with `frame_cb` hooks installed.
     root_work_base() noexcept
-        : frame_cb{&do_resume, &do_destroy}
+        : frame_cb(frame_cb_target<&do_resume, &do_destroy>{})
     {
     }
 
@@ -291,7 +292,7 @@ public:
         std::pmr::memory_resource* alloc = nullptr) noexcept
     {
         env_ = await_context{ex, std::move(st), alloc, &chain_};
-        auto h = to_coroutine_handle(*this);
+        auto h = this->handle();
         chain_.bind(h, env_.executor, alloc);
         return h;
     }

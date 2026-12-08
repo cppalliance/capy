@@ -37,20 +37,20 @@ struct counter_node : work_node
 {
     std::atomic<int>* count;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<counter_node*>(p);
         self->count->fetch_add(1, std::memory_order_release);
         delete self;
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb* p) noexcept
+    static void do_destroy(work_node* p) noexcept
     {
         delete static_cast<counter_node*>(p);
     }
 
     explicit counter_node(std::atomic<int>& c) noexcept
-        : work_node{{&do_resume, &do_destroy}, nullptr}
+        : work_node{&do_resume, &do_destroy, nullptr}
         , count(&c)
     {
     }

@@ -192,7 +192,7 @@ struct schedule_op final : capy::work_node
     Receiver rcvr_;
 
     schedule_op(Ex ex, Receiver rcvr) noexcept
-        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : capy::work_node{&do_resume, &do_destroy, nullptr}
         , ex_(std::move(ex))
         , rcvr_(std::move(rcvr))
     {
@@ -201,13 +201,13 @@ struct schedule_op final : capy::work_node
     schedule_op(schedule_op const&) = delete;
     schedule_op& operator=(schedule_op const&) = delete;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p) noexcept
+    static void do_resume(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         mini_exec::set_value(std::move(self->rcvr_));
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    static void do_destroy(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         mini_exec::set_stopped(std::move(self->rcvr_));

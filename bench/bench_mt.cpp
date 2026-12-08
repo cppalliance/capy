@@ -32,14 +32,14 @@ struct count_node : work_node
     std::atomic<std::size_t>* remaining = nullptr;
     std::binary_semaphore* done = nullptr;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<count_node*>(p);
         if(self->remaining->fetch_sub(1, std::memory_order_acq_rel) == 1)
             self->done->release();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb*) noexcept
+    static void do_destroy(work_node*) noexcept
     {
     }
 
@@ -60,7 +60,7 @@ struct hop_node : work_node
     std::atomic<std::size_t>* chains_remaining = nullptr;
     std::binary_semaphore* done = nullptr;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         auto* self = static_cast<hop_node*>(p);
         if(self->hops_left > 0)
@@ -73,7 +73,7 @@ struct hop_node : work_node
             self->done->release();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb*) noexcept
+    static void do_destroy(work_node*) noexcept
     {
     }
 };

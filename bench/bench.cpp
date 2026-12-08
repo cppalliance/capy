@@ -300,12 +300,12 @@ struct bench_work_node : work_node
 {
     std::size_t count = 0;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(frame_cb* p)
+    static void do_resume(work_node* p)
     {
         ++static_cast<bench_work_node*>(p)->count;
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(frame_cb*) noexcept
+    static void do_destroy(work_node*) noexcept
     {
     }
 
