@@ -237,7 +237,8 @@ public:
 
         @param bytes The number of bytes to allocate.
 
-        @param alignment The requested alignment.
+        @param alignment The requested alignment. It must be a power of
+        two, as `std::pmr::memory_resource::allocate` requires.
 
         @return A pointer to a block of at least `bytes` bytes.
     */
@@ -272,7 +273,9 @@ public:
         is recomputed from it, so passing a different value puts the block
         in the wrong bucket.
 
-        @param alignment The alignment the block was allocated with.
+        @param alignment The alignment the block was allocated with. It
+        decides how the block is freed, so passing a different value
+        frees it the wrong way, which is undefined behavior.
     */
     void
     deallocate_fast(void* p, std::size_t bytes, std::size_t alignment)
