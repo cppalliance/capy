@@ -106,15 +106,20 @@ class thread_pool::impl
     BOOST_CAPY_MSVC_WARNING_POP
 
     work_queue queue_;
+    std::atomic<bool> global_has_work_{false};
 
     void push(work_item&& w) noexcept
     {
         queue_.push(std::move(w));
+        global_has_work_.store(!queue_.empty(), std::memory_order_release);
     }
 
     work_item pop() noexcept
     {
-        return queue_.pop();
+        auto w = queue_.pop();
+        if(queue_.empty())
+            global_has_work_.store(false, std::memory_order_relaxed);
+        return w;
     }
 
     std::mutex mutex_;
@@ -345,6 +350,7 @@ private:
         } guard(&wc);
 
         auto& my_slot = slots_[index];
+        unsigned tick = 0;
 
         for(;;)
         {
@@ -352,7 +358,14 @@ private:
                 return;
 
             work_item w;
-            if(my_slot.has_work.load(std::memory_order_acquire))
+            if((++tick & 7u) == 0 &&
+               global_has_work_.load(std::memory_order_acquire))
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                w = pop();
+            }
+
+            if(!w && my_slot.has_work.load(std::memory_order_acquire))
             {
                 std::lock_guard<pool_slot_mutex> slock(my_slot.mutex);
                 w = my_slot.queue.pop();

@@ -13,6 +13,7 @@
 #include "src/ex/detail/strand_queue.hpp"
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/intrusive.hpp>
+#include <boost/capy/ex/detail/strand_service.hpp>
 #include <boost/capy/ex/work.hpp>
 #include <atomic>
 #include <memory>
@@ -109,6 +110,8 @@ private:
     The embedded invoker_ lets the strand post itself to its inner
     executor with zero allocation.
 */
+BOOST_CAPY_MSVC_WARNING_PUSH
+BOOST_CAPY_MSVC_WARNING_DISABLE(4324)
 struct strand_impl
     : intrusive_list<strand_impl>::node
 {
@@ -116,6 +119,10 @@ struct strand_impl
     {
         strand_impl* impl = nullptr;
     };
+
+    alignas(strand_sbo_align) unsigned char ex_sbo_[strand_sbo_size]{};
+    void* ex_ptr_ = nullptr;
+    strand_executor_ops const* ex_ops_ = nullptr;
 
 #if BOOST_CAPY_STRAND_SRWLOCK
     strand_srw_mutex mutex_;
@@ -136,6 +143,7 @@ struct strand_impl
 
     ~strand_impl();
 };
+BOOST_CAPY_MSVC_WARNING_POP
 
 } // namespace detail
 } // namespace capy

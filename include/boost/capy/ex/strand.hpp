@@ -76,6 +76,8 @@ namespace capy {
 
     @see @ref Executor
 */
+BOOST_CAPY_MSVC_WARNING_PUSH
+BOOST_CAPY_MSVC_WARNING_DISABLE(4324)
 template<typename Ex>
 class strand
 {
@@ -108,10 +110,11 @@ public:
             std::is_convertible_v<Ex1, Ex>>>
     explicit
     strand(Ex1&& ex)
-        : impl_(detail::get_strand_service(ex.context())
-            .create_implementation())
+        : impl_(nullptr)
         , ex_(std::forward<Ex1>(ex))
     {
+        impl_ = detail::get_strand_service(ex_.context())
+            .create_implementation(&ex_, detail::strand_executor_ops_for<Ex>);
     }
 
     /** Destroy this strand handle, releasing its shared implementation reference. */
@@ -302,7 +305,7 @@ public:
     void
     post(work_item&& w) const
     {
-        detail::strand_service::post(*impl_, executor_ref(ex_), std::move(w));
+        detail::strand_service::post(*impl_, std::move(w));
     }
 
 #if BOOST_CAPY_HAS_COROUTINES
@@ -334,10 +337,11 @@ public:
     std::coroutine_handle<>
     dispatch(coro_chain&& c) const
     {
-        return detail::strand_service::dispatch(*impl_, executor_ref(ex_), std::move(c));
+        return detail::strand_service::dispatch(*impl_, std::move(c));
     }
 #endif
 };
+BOOST_CAPY_MSVC_WARNING_POP
 
 /** Deduce the executor type from the constructor argument.
 

@@ -59,12 +59,31 @@ public:
         return std::move(q_);
     }
 
+    taken_batch
+    take(std::size_t max_n) noexcept
+    {
+        taken_batch out;
+        for(std::size_t i = 0; i < max_n; ++i)
+        {
+            auto w = q_.pop();
+            if(!w)
+                break;
+            out.push(std::move(w));
+        }
+        return out;
+    }
+
     static
-    void
+    std::size_t
     dispatch_batch(taken_batch& batch)
     {
+        std::size_t n = 0;
         while(auto w = batch.pop())
+        {
+            ++n;
             w.resume();
+        }
+        return n;
     }
 
     static

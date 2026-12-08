@@ -16,7 +16,9 @@
 
 #include <boost/capy/concept/executor.hpp>
 #include <boost/capy/ex/any_executor.hpp>
+#include <boost/capy/ex/async_event.hpp>
 #include <boost/capy/ex/run.hpp>
+#include <boost/capy/ex/run_async.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/task.hpp>
@@ -28,6 +30,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -1732,6 +1735,231 @@ struct strand_test
         testPostAfterServiceDestroyed();
         testStrandParameterDestroysQueuedParentedCoroutine();
         testCascadeDropsLargeStrandBatch();
+        testNeverEmptyingStrandFairness();
+        testNeverEmptyingStrandPoolStop();
+        testBoundedDrainOutlivesStrandHandles();
+    }
+
+    // Two coroutines handing off on one strand keep its queue non-empty;
+    // unrelated work posted to thread_pool(1) must still run.
+    void
+    testNeverEmptyingStrandFairness()
+    {
+        async_event a;
+        async_event b;
+        std::stop_source stop;
+        std::atomic<long> rounds{0};
+        std::atomic<bool> other_ran{false};
+        std::atomic<bool> bail{false};
+
+        auto ping = [](
+            async_event& ev_a,
+            async_event& ev_b,
+            std::atomic<bool>& stop_bail,
+            std::atomic<long>& count) -> task<> {
+            while(!stop_bail.load(std::memory_order_relaxed))
+            {
+                ev_a.clear();
+                ev_b.set();
+                auto [ec] = co_await ev_a.wait();
+                if(ec)
+                    co_return;
+                count.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+
+        auto pong = [](
+            async_event& ev_a,
+            async_event& ev_b,
+            std::atomic<bool>& stop_bail) -> task<> {
+            while(!stop_bail.load(std::memory_order_relaxed))
+            {
+                ev_b.clear();
+                ev_a.set();
+                auto [ec] = co_await ev_b.wait();
+                if(ec)
+                    co_return;
+            }
+        };
+
+        auto other = [](std::atomic<bool>& ran) -> task<> {
+            ran.store(true, std::memory_order_release);
+            co_return;
+        };
+
+        thread_pool pool(1);
+        strand s(pool.get_executor());
+        run_async(s, stop.get_token())(ping(a, b, bail, rounds));
+        run_async(s, stop.get_token())(pong(a, b, bail));
+
+        auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::seconds(5);
+        while(rounds.load(std::memory_order_relaxed) < 600 &&
+              std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        BOOST_TEST_GE(rounds.load(std::memory_order_relaxed), 600);
+
+        run_async(pool.get_executor())(other(other_ran));
+
+        auto wait_end = std::chrono::steady_clock::now() +
+            std::chrono::seconds(5);
+        while(!other_ran.load(std::memory_order_acquire) &&
+              std::chrono::steady_clock::now() < wait_end)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        BOOST_TEST(other_ran.load(std::memory_order_acquire));
+
+        bail.store(true, std::memory_order_relaxed);
+        stop.request_stop();
+        pool.join();
+    }
+
+    // A strand whose queue stays non-empty must yield back to the pool so
+    // pool.stop() and ~thread_pool() finish and unwind the queued chain.
+    void
+    testNeverEmptyingStrandPoolStop()
+    {
+        struct repost_awaitable
+        {
+            bool await_ready() const noexcept { return false; }
+            void await_suspend(
+                std::coroutine_handle<> h,
+                await_context const* env) const
+            {
+                env->executor.post(env->park(h));
+            }
+            void await_resume() const noexcept {}
+        };
+
+        auto spinner = [](
+            std::atomic<bool>& bail,
+            std::atomic<long>& count) -> task<> {
+            while(!bail.load(std::memory_order_relaxed))
+            {
+                count.fetch_add(1, std::memory_order_relaxed);
+                co_await repost_awaitable{};
+            }
+        };
+
+        alloc_counts st;
+        std::atomic<long> rounds{0};
+        std::atomic<bool> emergency_bail{false};
+        std::mutex timer_mtx;
+        std::condition_variable timer_cv;
+        bool pool_done = false;
+
+        std::thread watchdog([&] {
+            std::unique_lock<std::mutex> lock(timer_mtx);
+            if(!timer_cv.wait_for(
+                lock,
+                std::chrono::seconds(5),
+                [&] { return pool_done; }))
+            {
+                emergency_bail.store(true, std::memory_order_release);
+            }
+        });
+
+        {
+            thread_pool pool(1);
+            strand s(pool.get_executor());
+            run_async(s, counting_allocator<std::byte>(st))(
+                spinner(emergency_bail, rounds));
+
+            auto deadline = std::chrono::steady_clock::now() +
+                std::chrono::seconds(5);
+            while(rounds.load(std::memory_order_relaxed) < 600 &&
+                  std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::yield();
+            }
+            BOOST_TEST_GE(rounds.load(std::memory_order_relaxed), 600);
+            pool.stop();
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(timer_mtx);
+            pool_done = true;
+        }
+        timer_cv.notify_one();
+        watchdog.join();
+
+        BOOST_TEST(!emergency_bail.load(std::memory_order_acquire));
+        BOOST_TEST(st.balanced());
+    }
+
+    // Bounded drain reposts through strand_impl's owned copy of the inner
+    // executor even after all strand handles are destroyed, preserving FIFO
+    // order for both inline-SBO and oversized (> SBO) executors.
+    void
+    testBoundedDrainOutlivesStrandHandles()
+    {
+        struct big_executor
+        {
+            thread_pool::executor_type inner;
+            std::size_t pad[8]{};
+
+            bool operator==(big_executor const& o) const noexcept
+            {
+                return inner == o.inner;
+            }
+            execution_context& context() const noexcept
+            {
+                return inner.context();
+            }
+            void on_work_started() const noexcept { inner.on_work_started(); }
+            void on_work_finished() const noexcept { inner.on_work_finished(); }
+            std::coroutine_handle<> dispatch(coro_chain&& c) const
+            {
+                return inner.dispatch(std::move(c));
+            }
+            void post(work_item&& w) const { inner.post(std::move(w)); }
+        };
+
+        auto record_step = [](std::vector<int>& out, int idx) -> task<> {
+            out.push_back(idx);
+            co_return;
+        };
+
+        // 1. Standard inline-SBO executor
+        {
+            constexpr int total = 700;
+            std::vector<int> order;
+            order.reserve(total);
+            thread_pool pool(2);
+            {
+                strand s(pool.get_executor());
+                for(int i = 0; i < total; ++i)
+                    run_async(s)(record_step(order, i));
+            }
+            pool.join();
+            BOOST_TEST_EQ(static_cast<int>(order.size()), total);
+            bool fifo = (static_cast<int>(order.size()) == total);
+            for(int i = 0; fifo && i < total; ++i)
+                fifo = (order[static_cast<std::size_t>(i)] == i);
+            BOOST_TEST(fifo);
+        }
+
+        // 2. Overaligned (> SBO) executor fallback
+        {
+            constexpr int total = 700;
+            std::vector<int> order;
+            order.reserve(total);
+            thread_pool pool(2);
+            {
+                strand<big_executor> s(big_executor{pool.get_executor(), {}});
+                for(int i = 0; i < total; ++i)
+                    run_async(s)(record_step(order, i));
+            }
+            pool.join();
+            BOOST_TEST_EQ(static_cast<int>(order.size()), total);
+            bool fifo = (static_cast<int>(order.size()) == total);
+            for(int i = 0; fifo && i < total; ++i)
+                fifo = (order[static_cast<std::size_t>(i)] == i);
+            BOOST_TEST(fifo);
+        }
     }
 };
 

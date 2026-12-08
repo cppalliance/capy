@@ -25,6 +25,24 @@
 # include <windows.h>
 #endif
 
+/*
+    Bounded-repost ownership and serialization protocol:
+
+    do_invoker_resume runs at most max_items (256) items per activation
+    so a busy strand yields its worker thread back to the inner executor.
+    When pending_ remains non-empty after max_items:
+    - locked_ stays true across the repost gap so concurrent strand::post
+      and strand::dispatch calls append to pending_ without posting a
+      second invoker_node.
+    - scoped_active_strand exits before post_invoker(*impl) so
+      tl_strand_top is cleared on the exiting worker before another
+      worker can dequeue and resume the reposted invoker_node.
+    - post_invoker increments refs_ before release_guard decrements the
+      prior turn's reference, keeping strand_impl and its stored inner
+      executor alive until the final invoker turn unlocks or ~strand_impl
+      finishes abandoning queued items.
+*/
+
 namespace boost {
 namespace capy {
 namespace detail {
@@ -104,27 +122,31 @@ public:
     }
 
     strand_impl*
-    create_implementation() override
+    create_implementation(
+        void const* ex,
+        strand_executor_ops const& ops) override
     {
-        auto* new_impl = new strand_impl();
+        auto new_impl = std::make_unique<strand_impl>();
+        ops.init(ex, new_impl->ex_sbo_, new_impl->ex_ptr_);
+        new_impl->ex_ops_ = &ops;
         new_impl->invoker_.resume = &do_invoker_resume;
         new_impl->invoker_.destroy = &do_invoker_destroy;
-        new_impl->invoker_.impl = new_impl;
+        new_impl->invoker_.impl = new_impl.get();
 
         std::lock_guard lock(state_->mutex_);
         if(state_->shutdown_)
         {
             // Born closed, like the strands shutdown() closed.
             new_impl->locked_ = true;
-            return new_impl;
+            return new_impl.release();
         }
 
         new_impl->state_ = state_;
 
-        state_->impl_list_.push_back(new_impl);
+        state_->impl_list_.push_back(new_impl.get());
         new_impl->service_.store(this, std::memory_order_release);
 
-        return new_impl;
+        return new_impl.release();
     }
 
 #if BOOST_CAPY_STRAND_SRWLOCK
@@ -223,6 +245,8 @@ public:
     static void
     do_invoker_resume(work_node* p)
     {
+        static constexpr std::size_t max_items = 256;
+
         auto* impl = static_cast<strand_impl::invoker_node*>(p)->impl;
         // Declared before active_guard so active_guard restores TLS
         // before ref_guard drops the last reference to impl.
@@ -231,24 +255,52 @@ public:
             strand_impl* impl;
             ~release_guard() noexcept { strand_impl_release(impl); }
         } ref_guard{impl};
-        scoped_active_strand active_guard(impl);
 
-        if(auto* f = impl->first_.exchange(nullptr, std::memory_order_acq_rel))
-            work_item{f}.resume();
-
-        for(;;)
+        bool repost = false;
         {
-            strand_queue::taken_batch batch;
+            scoped_active_strand active_guard(impl);
+
+            std::size_t ran = 0;
+            if(auto* f = impl->first_.exchange(nullptr, std::memory_order_acq_rel))
             {
-                std::lock_guard lock(impl_mutex(*impl));
-                if(impl->pending_.empty())
-                {
-                    impl->locked_ = false;
-                    return;
-                }
-                batch = impl->pending_.take_all();
+                ++ran;
+                work_item{f}.resume();
             }
-            strand_queue::dispatch_batch(batch);
+
+            for(;;)
+            {
+                strand_queue::taken_batch batch;
+                {
+                    std::lock_guard lock(impl_mutex(*impl));
+                    if(!impl->service_.load(std::memory_order_relaxed))
+                        return;
+                    if(impl->pending_.empty())
+                    {
+                        impl->locked_ = false;
+                        return;
+                    }
+                    if(ran >= max_items)
+                    {
+                        repost = true;
+                        break;
+                    }
+                    batch = impl->pending_.take(max_items - ran);
+                }
+                ran += strand_queue::dispatch_batch(batch);
+            }
+        }
+
+        if(repost)
+        {
+            try
+            {
+                post_invoker(*impl);
+            }
+            catch(...)
+            {
+                abandon_pending(*impl);
+                throw;
+            }
         }
     }
 
@@ -260,9 +312,7 @@ public:
     }
 
     static void
-    post_invoker(
-        strand_impl& impl,
-        executor_ref ex)
+    post_invoker(strand_impl& impl)
     {
         auto& node = impl.invoker_;
         node.next = nullptr;
@@ -270,7 +320,7 @@ public:
         work_item w{&node};
         try
         {
-            ex.post(std::move(w));
+            impl.ex_ops_->post(impl.ex_ptr_, std::move(w));
         }
         catch(...)
         {
@@ -310,12 +360,11 @@ static
 void
 post_or_withdraw(
     strand_impl& impl,
-    executor_ref ex,
     work_item& caller_w)
 {
     try
     {
-        strand_service_impl::post_invoker(impl, ex);
+        strand_service_impl::post_invoker(impl);
     }
     catch(...)
     {
@@ -327,7 +376,7 @@ post_or_withdraw(
         {
             try
             {
-                strand_service_impl::post_invoker(impl, ex);
+                strand_service_impl::post_invoker(impl);
             }
             catch(...)
             {
@@ -374,6 +423,8 @@ strand_impl::~strand_impl()
     // Nothing can run these any more: give them up.
     first.reset();
     strand_queue::abandon_batch(batch);
+    if(ex_ops_)
+        ex_ops_->destroy(ex_ptr_);
     if(on_destroy_)
         on_destroy_->store(true, std::memory_order_release);
 }
@@ -406,11 +457,10 @@ void
 strand_service::
 post(
     strand_impl& impl,
-    executor_ref ex,
     work_item&& w)
 {
     if(strand_service_impl::enqueue(impl, std::move(w)))
-        post_or_withdraw(impl, ex, w);
+        post_or_withdraw(impl, w);
 }
 
 strand_service&
