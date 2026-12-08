@@ -14,8 +14,10 @@
 #include <barrier>
 #include <coroutine>
 #include <cstddef>
+#include <cstdint>
 #include <latch>
 #include <limits>
+#include <memory_resource>
 #include <new>
 #include <thread>
 #include <utility>
@@ -528,6 +530,57 @@ public:
         rmr->deallocate_fast(nullptr, half_plus_one, 8);
     }
 
+    // Read the address through a volatile: allocate() is declared
+    // __alloc_align__, so the check could be folded to true.
+    static std::uintptr_t
+    misalignment(void const* p, std::size_t align) noexcept
+    {
+        volatile std::uintptr_t const address =
+            reinterpret_cast<std::uintptr_t>(p);
+        return address % align;
+    }
+
+    // Over-aligned requests bypass the pools and come back aligned.
+    void
+    testOverAlignedBypass()
+    {
+        std::thread([] {
+            recycling_memory_resource mr;
+
+            // Cache one default-aligned block on top of its bucket.
+            void* cached = mr.allocate_fast(64, 8);
+            mr.deallocate_fast(cached, 64, 8);
+
+            constexpr std::size_t sizes[] = {64, 4096};
+            for(std::size_t align : sizes)
+            {
+                for(std::size_t bytes : sizes)
+                {
+                    void* b = mr.allocate(bytes, align);
+                    BOOST_TEST_EQ(misalignment(b, align), 0u);
+                    BOOST_TEST_NE(b, cached);
+                    mr.deallocate(b, bytes, align);
+                }
+            }
+
+            // No over-aligned block entered the bucket.
+            void* p = mr.allocate_fast(64, 8);
+            BOOST_TEST_EQ(p, cached);
+            mr.deallocate_fast(p, 64, 8);
+
+            struct alignas(64) line
+            {
+                unsigned char b[64];
+            };
+            std::pmr::vector<line> v(&mr);
+            for(int i = 0; i < 64; ++i)
+            {
+                v.emplace_back();
+                BOOST_TEST_EQ(misalignment(v.data(), 64), 0u);
+            }
+        }).join();
+    }
+
     void
     testDeallocateAfterGlobalDrain()
     {
@@ -544,6 +597,7 @@ public:
     run()
     {
         testLargeAndHugeBypass();
+        testOverAlignedBypass();
         testDeallocateAfterGlobalDrain();
         testIsEqual();
         testSlowPaths();

@@ -12,6 +12,8 @@
 #define BOOST_CAPY_RECYCLING_MEMORY_RESOURCE_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/detail/aligned_memory.hpp>
+#include <boost/capy/detail/frame_memory_resource.hpp>
 
 #if BOOST_CAPY_CXX_VERSION >= 202002L
 # include <bit>
@@ -33,9 +35,8 @@ namespace capy {
 
     Size classes: 64, 128, 256, 512, 1024, 2048 bytes.
     Allocations larger than 2048 bytes bypass the pools entirely.
-    Requested alignments are ignored: every block comes from
-    unaligned `::operator new` and carries only the implementation's
-    default `new` alignment (`__STDCPP_DEFAULT_NEW_ALIGNMENT__`).
+    So do requests aligned stricter than both
+    `__STDCPP_DEFAULT_NEW_ALIGNMENT__` and `alignof(std::max_align_t)`.
 
     Each pool caches at most 256 KiB of blocks per size class:
     4096 blocks of the smallest class, 128 of the largest. A freed
@@ -219,12 +220,10 @@ public:
 
     /** Allocate without virtual dispatch.
 
-        A request larger than the largest size class (2048 bytes)
-        bypasses the pools and goes straight to `::operator new`.
-
-        The second parameter is the requested alignment, and it is ignored.
-        Every block comes from `::operator new`, so blocks carry the
-        implementation's default new alignment and no more.
+        A request larger than the largest size class (2048 bytes), or
+        aligned stricter than both `__STDCPP_DEFAULT_NEW_ALIGNMENT__` and
+        `alignof(std::max_align_t)`, bypasses the pools and goes straight
+        to `::operator new`.
 
         @par Complexity
         Amortized constant. Now and then a call also hands this thread's
@@ -238,13 +237,18 @@ public:
 
         @param bytes The number of bytes to allocate.
 
+        @param alignment The requested alignment.
+
         @return A pointer to a block of at least `bytes` bytes.
     */
     void*
-    allocate_fast(std::size_t bytes, std::size_t)
+    allocate_fast(std::size_t bytes, std::size_t alignment)
     {
+        // Pooled blocks have the alignment frames request.
+        if(alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
+            return ::operator new(bytes, std::align_val_t{alignment});
         if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
-            return ::operator new(bytes);
+            return detail::aligned_allocate(bytes, detail::frame_alignment);
         std::size_t idx = class_index_for(bytes);
         if(auto* p = local().buckets[idx].pop())
             return p;
@@ -255,9 +259,6 @@ public:
 
         The block is cached in the pool of the thread that frees it, not
         the thread that allocated it.
-
-        The third parameter is the alignment the block was allocated with,
-        and it is ignored, as it is on allocation.
 
         @par Complexity
         Amortized constant. Now and then a call also hands this thread's
@@ -270,13 +271,20 @@ public:
         @param bytes The size the block was allocated with. The size class
         is recomputed from it, so passing a different value puts the block
         in the wrong bucket.
+
+        @param alignment The alignment the block was allocated with.
     */
     void
-    deallocate_fast(void* p, std::size_t bytes, std::size_t)
+    deallocate_fast(void* p, std::size_t bytes, std::size_t alignment)
     {
+        if(alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
+        {
+            ::operator delete(p, std::align_val_t{alignment});
+            return;
+        }
         if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
         {
-            ::operator delete(p);
+            detail::aligned_deallocate(p, detail::frame_alignment);
             return;
         }
         std::size_t idx = class_index_for(bytes);
@@ -309,7 +317,7 @@ protected:
 
         @param bytes The number of bytes to allocate.
 
-        @param alignment The requested alignment. It is ignored.
+        @param alignment The requested alignment.
 
         @return A pointer to a block of at least `bytes` bytes.
     */
@@ -325,8 +333,7 @@ protected:
 
         @param bytes The size the block was allocated with.
 
-        @param alignment The alignment the block was allocated with. It is
-        ignored.
+        @param alignment The alignment the block was allocated with.
     */
     void
     do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override;

@@ -46,7 +46,7 @@ recycling_memory_resource::arm_thread_cleanup(pool& lp) noexcept
             auto& p = local();
             for(auto& b : p.buckets)
                 while(b.count > 0)
-                    ::operator delete(b.pop());
+                    detail::aligned_deallocate(b.pop(), detail::frame_alignment);
             p.cleanup_state = 2;
         }
     };
@@ -86,7 +86,7 @@ recycling_memory_resource::global() noexcept
             std::lock_guard<std::mutex> lock(global_mutex());
             for(auto& b : p.buckets)
                 while(b.count > 0)
-                    ::operator delete(b.pop());
+                    detail::aligned_deallocate(b.pop(), detail::frame_alignment);
             global_drained = true;
         }
     };
@@ -135,7 +135,7 @@ recycling_memory_resource::allocate_slow(
         }
     }
     if(p == nullptr)
-        return ::operator new(rounded);
+        return detail::aligned_allocate(rounded, detail::frame_alignment);
 
     // A thread that only allocates never frees into its pool, so its
     // refills are what drive its decay passes.
@@ -155,7 +155,7 @@ recycling_memory_resource::deallocate_slow(
             global().buckets[idx].push(p, bucket_capacity(idx)))
             return;
     }
-    ::operator delete(p);
+    detail::aligned_deallocate(p, detail::frame_alignment);
 }
 
 void
@@ -228,7 +228,7 @@ recycling_memory_resource::decay(pool& lp) noexcept
     {
         node* n = spill;
         spill = n->next;
-        ::operator delete(n);
+        detail::aligned_deallocate(n, detail::frame_alignment);
     }
 }
 

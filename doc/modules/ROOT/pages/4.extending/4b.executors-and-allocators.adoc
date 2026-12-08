@@ -187,12 +187,10 @@ The call must not race with launches on the context's executor, since each launc
 
 cpp:recycling_memory_resource[] (`<boost/capy/ex/recycling_memory_resource.hpp>`) maintains lock-free thread-local pools backed by a mutex-guarded global pool across six power-of-two size classes (`64`, `128`, `256`, `512`, `1024`, and `2048` bytes, caching up to 256 KiB per class per pool):
 
-* Requests up to 2048 bytes hit the calling thread's lock-free pool first, then the global pool, then `::operator new`.
-* Requests larger than 2048 bytes bypass pooling and go straight to `::operator new` / `::operator delete`.
+* Requests larger than 2048 bytes, or aligned stricter than both `__STDCPP_DEFAULT_NEW_ALIGNMENT__` and `alignof(std::max_align_t)`, bypass pooling and go straight to `::operator new` / `::operator delete`.
+* Other requests hit the calling thread's lock-free pool first, then the global pool, then `::operator new`.
 * Every 4096 frees or global refills (`decay_period`), idle blocks in a thread-local pool decay back to the global pool or `::operator delete` so burst threads do not hoard memory.
 * Thread-local pools drain on thread exit (any frees happening afterward from earlier `thread_local` destructors bypass the local pool), and the global pool drains at process exit.
-
-WARNING: `recycling_memory_resource` ignores the `alignment` parameter on both `allocate_fast`/`do_allocate` and `deallocate_fast`/`do_deallocate`. Every block comes from unaligned `::operator new` and guarantees only `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, never over-aligned storage. If you need storage aligned stricter than `__STDCPP_DEFAULT_NEW_ALIGNMENT__`, use another `std::pmr::memory_resource` instead.
 
 You can see the effect of frame pooling directly with a counting `std::pmr::memory_resource`:
 
