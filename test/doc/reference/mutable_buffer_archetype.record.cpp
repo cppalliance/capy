@@ -32,16 +32,6 @@ namespace {
 
 namespace ex_1 {
 // tag::example[]
-// 1. Instantiate a generic algorithm to check both its constraints and body:
-template<capy::MutableBufferSequence MB>
-capy::mutable_buffer head_buffer(MB const& buffers)
-{
-    return capy::buffers_front(buffers);
-}
-template capy::mutable_buffer head_buffer(capy::mutable_buffer_archetype const&);
-template capy::mutable_buffer head_buffer(capy::mutable_buffer_sequence_archetype const&);
-
-// 2. Check both single-buffer and range cases in a custom source concept:
 template<typename T>
 concept MyReadable =
     requires(

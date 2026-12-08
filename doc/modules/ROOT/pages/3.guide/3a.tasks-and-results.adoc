@@ -223,7 +223,7 @@ else if (ec == capy::cond::timeout)
 The four portable conditions in cpp:cond[] are:
 
 * cpp:cond::eof[cond::eof] - end of stream (such as TCP FIN or file EOF).
-* cpp:cond::canceled[cond::canceled] - local operation canceled by the program via a `stop_token`, `cancel()`, or local handle closure (matches `capy::error::canceled` and codes equivalent to `std::errc::operation_canceled`; remote peer resets such as `std::errc::connection_reset` remain distinct transport errors).
+* cpp:cond::canceled[cond::canceled] - operation canceled via a stop token or `cancel()`, either in the library (`capy::error::canceled`) or by the OS completing a canceled in-flight operation (`std::errc::operation_canceled`).
 * cpp:cond::timeout[cond::timeout] - operation timed out (matches both `capy::error::timeout` and `std::errc::timed_out`).
 * cpp:cond::stream_truncated[cond::stream_truncated] - TLS peer closed the connection without sending a clean shutdown alert.
 

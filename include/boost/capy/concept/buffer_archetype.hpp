@@ -17,33 +17,18 @@
 namespace boost {
 namespace capy {
 
-/** Archetype for the single-buffer case of `ConstBufferSequence`.
+/** Satisfies `ConstBufferSequence` without being default-constructible.
 
-    Models @ref ConstBuffer and @ref ConstBufferSequence while deleting
-    its default constructor so generic code relies only on copy, move,
-    and conversion to @ref const_buffer.
-
-    Provided for two compile-time uses:
-    @li Instantiating generic algorithms constrained on @ref ConstBuffer
-        or @ref ConstBufferSequence (for example, via explicit template
-        instantiation or taking a function-template address) to verify
-        their bodies rely only on the concept's syntactic requirements.
-    @li Expressing higher-level stream, sink, or framing concepts whose
-        `requires`-clauses check a buffer-accepting member function
-        template (because C++20 `requires`-expressions cannot introduce
-        nested template parameters).
-
-    @note A @ref ConstBufferSequence is either a single @ref ConstBuffer
-    or a bidirectional range of buffers. Because this type converts to
-    @ref const_buffer, a non-template overload taking `const_buffer`
-    accepts it too. Pair `const_buffer_archetype` with
-    @ref const_buffer_sequence_archetype in concept `requires`-clauses
-    so both cases are checked (as @ref WriteStream does).
+    This type satisfies @ref ConstBuffer and @ref ConstBufferSequence,
+    and deletes its default constructor. Pair it with
+    @ref const_buffer_sequence_archetype as unevaluated parameter types
+    in `requires`-clauses to verify that a function template accepts
+    both single buffers and multi-buffer sequences.
 
     @par Example
     @par !example example
 
-    @see @ref const_buffer_sequence_archetype, @ref mutable_buffer_archetype, @ref ConstBuffer, @ref ConstBufferSequence, @ref WriteStream
+    @see @ref const_buffer_sequence_archetype, @ref ConstBuffer, @ref ConstBufferSequence, @ref WriteStream
 */
 struct const_buffer_archetype
 {
@@ -85,34 +70,18 @@ struct const_buffer_archetype
     operator const_buffer() const noexcept { return {}; }
 };
 
-/** Archetype for the single-buffer case of `MutableBufferSequence`.
+/** Satisfies `MutableBufferSequence` without being default-constructible.
 
-    Models @ref MutableBuffer and @ref MutableBufferSequence while
-    deleting its default constructor so generic code relies only on copy,
-    move, and conversion to @ref mutable_buffer and @ref const_buffer.
-
-    Provided for two compile-time uses:
-    @li Instantiating generic algorithms constrained on
-        @ref MutableBuffer or @ref MutableBufferSequence (for example,
-        via explicit template instantiation or taking a function-template
-        address) to verify their bodies rely only on the concept's
-        syntactic requirements.
-    @li Expressing higher-level stream or source concepts whose
-        `requires`-clauses check a buffer-accepting member function
-        template.
-
-    @note A @ref MutableBufferSequence is either a single
-    @ref MutableBuffer or a bidirectional range of mutable buffers.
-    Because this type converts to @ref mutable_buffer, a non-template
-    overload taking `mutable_buffer` accepts it too. Pair
-    `mutable_buffer_archetype` with
-    @ref mutable_buffer_sequence_archetype in concept `requires`-clauses
-    so both cases are checked (as @ref ReadStream does).
+    This type satisfies @ref MutableBuffer and @ref MutableBufferSequence,
+    and deletes its default constructor. Pair it with
+    @ref mutable_buffer_sequence_archetype as unevaluated parameter types
+    in `requires`-clauses to verify that a function template accepts
+    both single buffers and multi-buffer sequences.
 
     @par Example
     @par !example example
 
-    @see @ref mutable_buffer_sequence_archetype, @ref const_buffer_archetype, @ref MutableBuffer, @ref MutableBufferSequence, @ref ReadStream
+    @see @ref mutable_buffer_sequence_archetype, @ref MutableBuffer, @ref MutableBufferSequence, @ref ReadStream
 */
 struct mutable_buffer_archetype
 {
@@ -160,21 +129,18 @@ struct mutable_buffer_archetype
     operator const_buffer() const noexcept { return {}; }
 };
 
-/** Archetype for the multi-buffer range case of `ConstBufferSequence`.
+/** Satisfies `ConstBufferSequence` as a range without being default-constructible.
 
-    Models @ref ConstBufferSequence as a bidirectional range of
-    @ref const_buffer while remaining distinct from @ref ConstBuffer and
-    deleting its default constructor.
-
-    Use it alongside @ref const_buffer_archetype when checking generic
-    @ref ConstBufferSequence algorithms in `static_assert` tests or when
-    writing `requires`-clauses for stream and sink concepts so both the
-    single-buffer case and the multi-buffer range case are verified.
+    This type satisfies @ref ConstBufferSequence as a bidirectional range
+    of @ref const_buffer while remaining distinct from @ref ConstBuffer.
+    Use it alongside @ref const_buffer_archetype as an unevaluated
+    parameter type in `requires`-clauses to verify that a function
+    template accepts multi-buffer sequences as well as single buffers.
 
     @par Example
     @par !example example
 
-    @see @ref const_buffer_archetype, @ref mutable_buffer_sequence_archetype, @ref ConstBufferSequence, @ref WriteStream
+    @see @ref const_buffer_archetype, @ref ConstBufferSequence, @ref WriteStream
 */
 struct const_buffer_sequence_archetype
 {
@@ -216,22 +182,19 @@ struct const_buffer_sequence_archetype
     const_buffer const* end() const noexcept { return nullptr; }
 };
 
-/** Archetype for the multi-buffer range case of `MutableBufferSequence`.
+/** Satisfies `MutableBufferSequence` as a range without being default-constructible.
 
-    Models @ref MutableBufferSequence as a bidirectional range of
-    @ref mutable_buffer while remaining distinct from @ref MutableBuffer
-    and @ref ConstBuffer and deleting its default constructor.
-
-    Use it alongside @ref mutable_buffer_archetype when checking generic
-    @ref MutableBufferSequence algorithms in `static_assert` tests or
-    when writing `requires`-clauses for stream and source concepts so
-    both the single-buffer case and the multi-buffer range case are
-    verified.
+    This type satisfies @ref MutableBufferSequence as a bidirectional range
+    of @ref mutable_buffer while remaining distinct from @ref MutableBuffer
+    and @ref ConstBuffer. Use it alongside @ref mutable_buffer_archetype as
+    an unevaluated parameter type in `requires`-clauses to verify that a
+    function template accepts multi-buffer sequences as well as single
+    buffers.
 
     @par Example
     @par !example example
 
-    @see @ref mutable_buffer_archetype, @ref const_buffer_sequence_archetype, @ref MutableBufferSequence, @ref ReadStream
+    @see @ref mutable_buffer_archetype, @ref MutableBufferSequence, @ref ReadStream
 */
 struct mutable_buffer_sequence_archetype
 {
