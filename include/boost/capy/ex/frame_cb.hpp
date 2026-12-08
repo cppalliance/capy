@@ -36,6 +36,18 @@ namespace capy {
 
 class frame_cb;
 
+namespace detail {
+
+// Template specialization avoids GCC -fsanitize=undefined constant-folding
+// rejections on != nullptr with internal-linkage function template arguments.
+template<void (*Fn)(frame_cb*)>
+inline constexpr bool is_nonnull_frame_cb_v = true;
+
+template<>
+inline constexpr bool is_nonnull_frame_cb_v<nullptr> = false;
+
+} // namespace detail
+
 /** Compile-time callback binding tag for @ref frame_cb.
 
     Binds `Resume` and `Destroy` as template arguments so @ref frame_cb
@@ -104,7 +116,9 @@ public:
         , destroy_(Destroy)
 #endif
     {
-        static_assert(Resume != nullptr && Destroy != nullptr,
+        static_assert(
+            detail::is_nonnull_frame_cb_v<Resume> &&
+                detail::is_nonnull_frame_cb_v<Destroy>,
             "frame_cb callbacks must be non-null");
     }
 
