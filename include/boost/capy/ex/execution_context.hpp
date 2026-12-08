@@ -120,6 +120,17 @@ public:
         @li Accept `execution_context&` as the first constructor parameter.
         @li Optionally define `key_type` to enable base-class lookup.
 
+        @par Shared libraries
+        Service lookup by type, through `use_service`, `find_service`
+        and `make_service`, finds the same service from every shared
+        object only if the service type and its `key_type` have default
+        visibility. When building with `-fvisibility=hidden`, declare
+        them with `BOOST_CAPY_SYMBOL_VISIBLE`; otherwise each shared object
+        may create its own instance. Without RTTI, Windows DLLs always
+        get separate instances. With GCC, a shared object that looks up
+        such a type cannot be unloaded by `dlclose` unless it is built
+        with `-fno-gnu-unique`.
+
         @par Example
         @par !example example
 
@@ -261,6 +272,10 @@ public:
             same `key_type` already exists.
         @throws std::bad_alloc If memory allocation fails.
         @throws Any exception thrown by `T`'s constructor.
+
+        @note Calls from different shared objects find the same
+            service only if `T` and its `key_type` have default
+            visibility; see @ref execution_context::service.
 
         @tparam T The type of service to retrieve or create.
 
