@@ -95,8 +95,8 @@ class frame_cb
     using coro_fn_t = void (*)(frame_cb*);
 #endif
 
-    [[maybe_unused]] coro_fn_t resume_;
-    [[maybe_unused]] coro_fn_t destroy_;
+    coro_fn_t resume_;
+    coro_fn_t destroy_;
 
 public:
     /** Construct a callback frame bound to `Resume` and `Destroy`.
@@ -107,7 +107,7 @@ public:
     */
     template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
     explicit constexpr frame_cb(
-        [[maybe_unused]] frame_cb_target<Resume, Destroy> target) noexcept
+        frame_cb_target<Resume, Destroy> target) noexcept
 #if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
         : resume_(&abi_thunk<Resume>)
         , destroy_(&abi_thunk<Destroy>)
@@ -116,6 +116,9 @@ public:
         , destroy_(Destroy)
 #endif
     {
+        (void)target;
+        (void)resume_;
+        (void)destroy_;
         static_assert(
             detail::is_nonnull_frame_cb_v<Resume> &&
                 detail::is_nonnull_frame_cb_v<Destroy>,
