@@ -132,8 +132,13 @@ public:
     }
 };
 
+// Identity is the address of `tag` (and `value`, for type_index), so
+// both must be one object per process. Default visibility lets the
+// dynamic linker merge the copies made by each shared object built
+// with -fvisibility=hidden. A hidden `T` still makes the instantiation
+// hidden, and Windows DLLs have no equivalent, so neither merges.
 template<typename T>
-struct type_id_impl
+struct BOOST_CAPY_SYMBOL_VISIBLE type_id_impl
 {
     inline static constexpr char tag{};
     inline static constexpr type_info value{&tag, type_name<T>};
