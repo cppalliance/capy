@@ -167,6 +167,42 @@ struct keyed_a : shared_key_base
     }
 };
 
+// use_service() takes no constructor arguments, so racing instances
+// reach the test through statics.
+struct race_probe_base : execution_context::service
+{
+    static inline std::latch* gate = nullptr;
+    static inline std::atomic<int> constructed{0};
+    static inline std::atomic<int> destroyed_unshut{0};
+
+    bool shut_ = false;
+
+    race_probe_base()
+    {
+        constructed.fetch_add(1, std::memory_order_relaxed);
+        // Hold both racers inside the constructor so one must lose
+        gate->arrive_and_wait();
+    }
+
+    ~race_probe_base() override
+    {
+        if(! shut_)
+            destroyed_unshut.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void shutdown() override
+    {
+        shut_ = true;
+    }
+};
+
+template<int Tag>
+struct race_probe : race_probe_base
+{
+    using key_type = race_probe_base;
+    explicit race_probe(execution_context&) {}
+};
+
 } // namespace
 
 struct execution_context_test
@@ -658,9 +694,102 @@ struct execution_context_test
         BOOST_TEST_EQ(threw.load(), 1);
     }
 
+    template<class F0, class F1>
+    void
+    checkLosingRacerShutDown(F0 f0, F1 f1)
+    {
+        for(int i = 0; i < 50; ++i)
+        {
+            race_probe_base::constructed = 0;
+            race_probe_base::destroyed_unshut = 0;
+            std::latch gate(2);
+            race_probe_base::gate = &gate;
+            {
+                test_io_context ctx;
+                std::thread t0([&] { f0(ctx); });
+                std::thread t1([&] { f1(ctx); });
+                t0.join();
+                t1.join();
+                BOOST_TEST(ctx.has_service<race_probe_base>());
+            }
+            BOOST_TEST_EQ(race_probe_base::constructed.load(), 2);
+            BOOST_TEST_EQ(race_probe_base::destroyed_unshut.load(), 0);
+        }
+        race_probe_base::gate = nullptr;
+    }
+
+    template<class T>
+    static void
+    raceUse(execution_context& ctx, std::atomic<int>& threw)
+    {
+        try
+        {
+            std::ignore = ctx.use_service<T>();
+        }
+        catch(std::invalid_argument const&)
+        {
+            threw.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    template<class T>
+    static void
+    raceMake(execution_context& ctx, std::atomic<int>& threw)
+    {
+        try
+        {
+            std::ignore = ctx.make_service<T>();
+        }
+        catch(std::invalid_argument const&)
+        {
+            threw.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    void
+    testLosingRacerShutDown()
+    {
+        using same = race_probe<0>;
+        std::atomic<int> threw{0};
+
+        auto use_same = [&](execution_context& ctx) {
+            raceUse<same>(ctx, threw);
+        };
+        checkLosingRacerShutDown(use_same, use_same);
+        BOOST_TEST_EQ(threw.load(), 0);
+
+        auto make_same = [&](execution_context& ctx) {
+            raceMake<same>(ctx, threw);
+        };
+        checkLosingRacerShutDown(make_same, make_same);
+        BOOST_TEST_EQ(threw.load(), 50);
+
+        // Distinct types sharing a key_type: the loser fails on the key
+        threw = 0;
+        checkLosingRacerShutDown(
+            [&](execution_context& ctx) {
+                raceUse<race_probe<1>>(ctx, threw);
+            },
+            [&](execution_context& ctx) {
+                raceUse<race_probe<2>>(ctx, threw);
+            });
+        BOOST_TEST_EQ(threw.load(), 50);
+
+        threw = 0;
+        checkLosingRacerShutDown(
+            [&](execution_context& ctx) {
+                raceMake<race_probe<1>>(ctx, threw);
+            },
+            [&](execution_context& ctx) {
+                raceMake<race_probe<2>>(ctx, threw);
+            });
+        BOOST_TEST_EQ(threw.load(), 50);
+    }
+
     void
     run()
     {
+        testLosingRacerShutDown();
         testDuplicateRegistrationDestructorQueriesContext();
         testUseServiceKeyTypeConflict();
         testSetFrameAllocatorNullptr();
