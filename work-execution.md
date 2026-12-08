@@ -55,9 +55,11 @@ Every public type follows a clean three-header split: **`work` (`ex/work.hpp`) i
    - Destroying a non-empty `work_queue` pops and resets every remaining `work_item`.
 4. **`capy::frame_cb` and `capy::frame_cb_target<Resume, Destroy>` (`16B` on 64-bit, `ex/frame_cb.hpp`):**
    - C++20 opaque, immovable synthetic coroutine continuation base (`P4126R2`); `ex/frame_cb.hpp` includes solely `detail/config.hpp` and `<coroutine>`.
-   - Binds non-null `void (*Resume)(frame_cb*)` and `void (*Destroy)(frame_cb*)` callbacks at compile time via `frame_cb_target<Resume, Destroy>` (`explicit constexpr frame_cb(frame_cb_target<Resume, Destroy>) noexcept`).
+   - Binds non-null `void (*Resume)(frame_cb*)` and `void (*Destroy)(frame_cb*) noexcept` callbacks at compile time via `frame_cb_target<Resume, Destroy>` (`explicit constexpr frame_cb(frame_cb_target<Resume, Destroy>) noexcept`), enforcing at compile time via `Destroy`'s `noexcept` signature and a `requires` constraint (using `<nullptr>` template specializations inside `detail` for GCC `-fsanitize=undefined` compatibility) that `Destroy` is non-throwing and both `Resume` and `Destroy` are non-null.
+   - `~frame_cb()` is `protected` and trivial (`= default`), preventing accidental `delete` through `frame_cb*` while keeping derived operation states trivially destructible and `constinit`-capable.
    - Stores `{Resume, Destroy}` directly as two private pointers on 64-bit MSVC, GCC, and Clang, while encapsulating a compile-time `fastcall` `abi_thunk` in code space on 32-bit x86 Clang.
-   - Exposes `[[nodiscard]] std::coroutine_handle<> handle() noexcept`, with an inline-assembly provenance barrier on Clang so alias analysis treats the address as a valid coroutine frame. Calling `.resume()` or `.destroy()` on the returned handle invokes `Resume` or `Destroy` with `frame_cb*`, and `.done()` returns `false`. Both callbacks may end the lifetime of the derived object before returning.
+   - Exposes `[[nodiscard]] std::coroutine_handle<> handle() noexcept`, with an inline-assembly provenance barrier on Clang so alias analysis treats the address as a valid coroutine frame. Per `P4126R2` handle identity and lifetime rules, `bool(h)` is `true`, `h.done()` is `false`, `h != std::noop_coroutine()`, `h.address()` stays stable until invalidated, and `std::coroutine_handle<>::from_address(h.address()) == h`. Calling `.resume()` or `.destroy()` invokes `Resume(this)` or `Destroy(this)`, and either callback may end the lifetime of the derived object before returning; sequential `h.resume()` remains valid while `*this` stays alive even after a throwing `Resume`, whereas `h.destroy()` or a self-destroying `Resume` invalidates `h` and `this->handle()`.
+   - Outbound stack-frame limit (`P4126R2`): `Resume` and `Destroy` return `void`, so calling non-tail continuations or `safe_resume` synchronously adds a stack frame per hop unless broken by an executor `post()`.
    - Inherited solely by non-coroutine roots (`detail::run_async_op` and `capy::root_work_base`).
    - **Why `from_handle` is omitted (`P4126R2` Open Design Trade-off 2):** `P4126R2` discusses `std::frame_cb::from_handle(h)` returning `nullptr` for compiler-lowered coroutine frames. Checked discrimination against arbitrary compiler-emitted coroutine frames requires compiler or runtime support, and in library C++20 code every `Resume` and `Destroy` callback already receives `frame_cb*` directly, so `capy::frame_cb` omits `from_handle`.
 5. **`capy::chain_state : work_node` (`72B` on 64-bit, `ex/coro_chain.hpp`):**
@@ -219,7 +221,8 @@ namespace boost::capy {
 
 class frame_cb;
 
-template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
+    requires (/* Resume and Destroy are non-null */)
 struct frame_cb_target {};
 
 class frame_cb
@@ -227,8 +230,11 @@ class frame_cb
     // implementation-defined private two-pointer prefix
     // (with compile-time fastcall abi_thunk on 32-bit x86 Clang)
 
+protected:
+    ~frame_cb() = default;
+
 public:
-    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
     explicit constexpr frame_cb(
         frame_cb_target<Resume, Destroy> target) noexcept;
 
@@ -516,19 +522,33 @@ struct async_callback_op final
             on_abandon();
             return;
         }
-        auto* mr = mr_;
+        struct guard
+        {
+            async_callback_op* ptr;
+            std::pmr::memory_resource* mr;
+            void release() noexcept
+            {
+                if (auto* p = std::exchange(ptr, nullptr))
+                {
+                    p->aw_.reset();
+                    std::pmr::polymorphic_allocator<async_callback_op>(
+                        mr).delete_object(p);
+                }
+            }
+            ~guard() { release(); }
+        } g{this, mr_};
         Callback cb(std::move(cb_));
         using R = decltype(aw_->await_resume());
         if constexpr (std::is_void_v<R>)
         {
             aw_->await_resume();
-            std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
+            g.release();
             cb();
         }
         else
         {
             auto result = aw_->await_resume();
-            std::pmr::polymorphic_allocator<async_callback_op>(mr).delete_object(this);
+            g.release();
             cb(std::move(result));
         }
     }
@@ -659,7 +679,7 @@ When `~task()` (or `task::operator=`) destroys a lent frame, `destroy_frame()` d
 
 ## Part V: Evaluation Against the Five Priorities
 
-- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; `sizeof(frame_cb) == 16B`; `sizeof(work_node) == 24B` with `std::is_standard_layout_v<work_node> == true`; `sizeof(chain_state) == 72B` on 64-bit; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `invoker_node` with intrusive refcount in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio schedulers. Size, layout, and teardown invariants are verified in `test/unit/ex/frame_cb.cpp` (`sizeof(frame_cb)`, `frame_cb_target`, `handle()`, and `root_work_base`), `test/unit/ex/coro_chain.cpp` (`sizeof` checks for `work_node`, `coro_chain`, `work_item`, and `work_queue`, plus `std::is_standard_layout_v<work_node>` and `std::is_base_of_v<work_node, chain_state>`), `test/unit/task.cpp` (`sizeof(task<void>)`, `sizeof(task<int>)`, and `testTeardownDestroysInnermostFirst`), and `test/cxx17/work.cpp` (strict C++17 compilation against `ex/work.hpp`).
+- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; `sizeof(frame_cb) == 16B`; `sizeof(work_node) == 24B` with `std::is_standard_layout_v<work_node> == true`; `sizeof(chain_state) == 72B` on 64-bit; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `invoker_node` with intrusive refcount in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio schedulers. Size, layout, and teardown invariants are verified in `test/unit/ex/frame_cb.cpp` (`sizeof(frame_cb)`, `!std::is_destructible_v<frame_cb>`, `constinit` trivial destruction, `requires` target constraints on `frame_cb_target`, `handle()` identity, sequential/throwing `resume()`, and `root_work_base`), `test/unit/ex/coro_chain.cpp` (`sizeof` checks for `work_node`, `coro_chain`, `work_item`, and `work_queue`, plus `std::is_standard_layout_v<work_node>` and `std::is_base_of_v<work_node, chain_state>`), `test/unit/task.cpp` (`sizeof(task<void>)`, `sizeof(task<int>)`, and `testTeardownDestroysInnermostFirst`), and `test/cxx17/work.cpp` (strict C++17 compilation against `ex/work.hpp`).
 - **Priority 2 (User Ergonomics):** Plain `task<T>` coroutines with `run_async`, `when_all`, `when_any`, and `run`, supporting both structured `stop_token` + `join()` shutdown and abrupt `~thread_pool()` / `~io_context()` teardown. `work_item` implements `operator()()`, enabling direct submission to Boost.Asio and BDE callable queues.
 - **Priority 3 (Resistance to Misuse):** Armed `coro_chain` instances are created through `env->park(h)` (plus `from_address(void*)` for proactor round-trips); `work_item`, `coro_chain`, `work_queue`, and `frame_cb` are `[[nodiscard]]` / move-only or immovable types; zero `detail::` reach-ins.
 - **Priority 4 (Complexity in Reactors/Event Loops):** All concurrency and shutdown mechanics live inside `chain_state`, `work_queue`, `thread_pool`, `strand_service`, and Corosio's scheduler backends.
