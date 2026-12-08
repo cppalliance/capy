@@ -27,9 +27,7 @@ start(op);
 
 ## How It Works
 
-The bridge rests on a single observation: all three major compilers
-(MSVC, GCC, Clang) lay out a coroutine frame with two function
-pointers at the front:
+The bridge rests on a single observation: all three major compilers (MSVC, GCC, Clang) start a C++20 coroutine frame with two function pointers:
 
 ```cpp
 struct coroutine_frame {
@@ -39,70 +37,53 @@ struct coroutine_frame {
 };
 ```
 
-When you call `handle.resume()`, the compiler calls the function
-pointer at offset zero. That is all it does.
+When you call `handle.resume()`, the compiler invokes the `resume` slot at offset zero with the frame address; calling `handle.destroy()` invokes the `destroy` slot.
 
-The bridge defines a lightweight struct that matches this layout:
+Capy encapsulates that prefix behind an opaque, immovable base class `capy::frame_cb` (`include/boost/capy/ex/frame_cb.hpp`, modeled on [P4126R2](https://isocpp.org/files/papers/P4126R2.pdf)) paired with `capy::root_work_base<Derived>` (`include/boost/capy/ex/root_promise_base.hpp`):
 
 ```cpp
-struct frame_cb {
-    void (*resume)(frame_cb*);
-    void (*destroy)(frame_cb*);
-    void* data;
+template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+struct frame_cb_target {};
+
+class frame_cb
+{
+    // private two-pointer prefix (with compile-time fastcall shim on 32-bit x86 Clang)
+public:
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    explicit constexpr frame_cb(frame_cb_target<Resume, Destroy>) noexcept;
+
+    frame_cb(frame_cb const&) = delete;
+    frame_cb& operator=(frame_cb const&) = delete;
+
+    [[nodiscard]] std::coroutine_handle<> handle() noexcept;
 };
 ```
 
-Three pointers. Twenty-four bytes on a 64-bit platform. The `resume`
-pointer holds the sender's completion callback. The `destroy` pointer
-is reached only when the awaitable's segment is given up: it destroys
-the awaitable and completes the receiver stopped. The `data` pointer
-points back to the operation state.
+Two pointers. Sixteen bytes on a 64-bit platform. Through `root_work_base`, the sender's immovable operation state derives privately from `capy::frame_cb` and binds its completion callbacks at compile time via `capy::frame_cb_target<&on_resume, &on_destroy>{}`. Passing `Resume` and `Destroy` as template arguments lets `frame_cb` store `{Resume, Destroy}` directly on 64-bit MSVC, GCC, and Clang while generating a compile-time `fastcall` shim on 32-bit x86 Clang.
 
-`std::coroutine_handle<>::from_address(&cb)` produces a handle that,
-when `.resume()` is called, invokes the function pointer at offset
-zero - which is our callback. The awaitable receives this handle. It
-cannot tell the difference. It does not need to.
+Calling `this->handle()` (via `root_work_base::bind_chain(...)`) returns a `std::coroutine_handle<>` addressing the `frame_cb` base subobject. When `.resume()` or `.destroy()` runs on that handle, the bound callback receives `frame_cb*` and recovers `self` via `static_cast` to the enclosing operation state. The `on_resume` path harvests the awaitable result and signals the receiver; the `on_abandon` path (reached when an uncompleted segment is torn down) destroys the awaitable and completes the receiver with `set_stopped`. The awaitable receives a standard `std::coroutine_handle<>` and treats it identically to any caller coroutine.
 
 ## The Flow
 
 Here is what happens, step by step:
 
-- **`as_sender(awaitable)`** stores the awaitable inside a sender.
-  Nothing runs yet. Senders are lazy.
+- **`as_sender(awaitable)`** stores the awaitable inside a lazy sender.
 
-- **`connect(sender, receiver)`** produces an operation state. The
-  operation state holds the awaitable, the receiver, an `await_context`, and
-  a `frame_cb`. Everything lives on the operation state. No allocation.
+- **`connect(sender, receiver)`** constructs an immovable operation state (`awaitable_op_state`) that derives from `capy::root_work_base` (inheriting the 16-byte `frame_cb` base and embedding `chain_state` and `await_context`) alongside `std::optional<Aw>` and the receiver inline.
 
 - **`start(op_state)`** begins the operation:
 
-  1. The executor and stop token are pulled from the receiver's
-     environment and stored in the `await_context`.
+  1. The executor, stop token, and `pmr` allocator (when available) are queried from the receiver's environment, and `this->bind_chain(io_ex, st, fa)` binds `this->handle()` to `chain_` and `env_`.
 
-  2. `await_ready()` is checked. If the awaitable is immediately
-     ready, the result is harvested and the receiver is signaled
-     inline.
+  2. `await_ready()` is checked. If the awaitable is immediately ready, the result is harvested and the receiver is signaled inline.
 
-  3. Otherwise, the `frame_cb` is filled in: `resume` points to the
-     completion callback, `destroy` gives the operation up, `data` points to the
-     operation state. A `coroutine_handle<>` is manufactured from the
-     `frame_cb`'s address. `await_suspend(handle, &env)` is called on
-     the awaitable.
+  3. Otherwise, `detail::call_await_suspend(&*aw_, h, &this->env_)` passes the `frame_cb` handle `h` (`this->handle()`) and `&env_` into `await_suspend` on the awaitable, driving any returned symmetric-transfer handle through `capy::safe_resume`.
 
-- **The awaitable runs.** It submits work to the reactor - a timer
-  fires, bytes arrive on a socket, a mutex unlocks. When the operation
-  completes, the reactor calls `executor.post(handle)` or
-  `executor.dispatch(handle)`.
+- **The awaitable runs.** It submits work to the reactor - a timer fires, bytes arrive on a socket, a mutex unlocks - parking `h` as a `coro_chain` via `env->park(h)` and posting or dispatching it through the executor on completion.
 
-- **The executor calls `handle.resume()`.** Because the handle points
-  at the `frame_cb`, this calls the `resume` function pointer. The
-  callback recovers the operation state from `data`, calls
-  `await_resume()` to harvest the result, and signals the receiver
-  through `set_value`, `set_error`, or `set_stopped`.
+- **The executor resumes the handle.** Because `h` addresses the `frame_cb` base subobject, `handle.resume()` invokes `root_work_base`'s `Resume` callback with `frame_cb*`. The callback downcasts `frame_cb*` to the operation state via `static_cast`, calls `await_resume()` to harvest the result, and signals the receiver through `set_value`, `set_error`, or `set_stopped`.
 
-The awaitable went through its entire lifecycle - ready check,
-suspension, reactor submission, executor resumption, result harvest -
-without a coroutine ever existing.
+The awaitable runs through its entire lifecycle - ready check, suspension, reactor submission, executor resumption, result harvest - directly inside the sender's immovable operation state.
 
 ## What This Means
 
@@ -120,27 +101,13 @@ produce - at zero allocation cost.
   consume it through `as_sender`. Both go through the same reactor,
   the same executor, the same platform code.
 
-- **Zero allocation.** The `frame_cb` lives on the operation state.
-  No coroutine frame. No heap allocation. No bridge coroutine. The
-  previous implementation allocated a coroutine frame per I/O
-  operation just to obtain a `coroutine_handle<>`. That tax is gone.
+- **Zero allocation.** The 16-byte `frame_cb` base subobject lives inline inside the immovable operation state. Earlier bridges allocated a separate coroutine frame per I/O operation just to obtain a `coroutine_handle<>`; deriving the operation state from `root_work_base` eliminates that allocation completely.
 
-- **Full protocol fidelity.** The bridge respects `await_ready` for
-  synchronous fast-paths. It normalizes `await_suspend` return types
-  (`void`, `bool`, `coroutine_handle<>`). It propagates the executor
-  and stop token through `await_context`. It routes results to `set_value`,
-  errors to `set_error`, and cancellation to `set_stopped`.
+- **Full protocol fidelity.** The bridge respects `await_ready` for synchronous fast-paths. It normalizes `await_suspend` return types (`void`, `bool`, `coroutine_handle<>`). It propagates the executor and stop token through `await_context`. It routes results to `set_value`, errors to `set_error`, and cancellation to `set_stopped`.
 
-- **Transparent to the awaitable.** The awaitable sees a
-  `coroutine_handle<>` and an `await_context const*`. It does not know
-  whether the handle points at a coroutine frame or a `frame_cb`. It
-  does not need to know. The handle is the abstraction boundary, and
-  the abstraction holds.
+- **Transparent to the awaitable.** The awaitable sees a `coroutine_handle<>` and an `await_context const*`. That handle is the uniform abstraction boundary across both compiler-lowered coroutine frames and `frame_cb`-derived operation states.
 
-- **Works today.** This is not a proposal. It is shipping code. It
-  compiles and passes tests on MSVC, GCC, and Clang. The ABI
-  compatibility that makes it work is the same ABI reality documented
-  in P3203R0 and relied upon by Boost.Cobalt in production.
+- **Works today.** This is shipping code that compiles and passes tests on MSVC, GCC, and Clang, building on the coroutine frame prefix ABI documented in [P3203R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2024/p3203r0.html) and packaged behind the opaque `frame_cb` base class in [P4126R2](https://isocpp.org/files/papers/P4126R2.pdf).
 
 ## Example
 
@@ -152,24 +119,20 @@ namespace ex = beman::execution;
 capy::async_waker waker;
 auto sndr = capy::as_sender(waker.wait());
 
-// Connect a receiver whose environment carries a Capy executor
+// Connect a receiver whose environment provides a Capy executor
 auto op = ex::connect(
     std::move(sndr),
     my_receiver{
         {pool.get_executor(), stop_source.get_token()},
         &done});
 
-// Start the operation - no coroutine frame allocated
+// Start the operation inline on op
 ex::start(op);
 
 // A user thread wakes the waiter
 waker.wake();
 ```
 
-The receiver's environment provides the executor and stop token. The
-bridge threads them into the `await_context` that the awaitable expects. When
-`waker.wake()` runs, the executor resumes the handle, the receiver
-gets `set_value()`. Twenty-four bytes of `frame_cb` on the operation
-state. That is the entire cost.
+The receiver's environment provides the executor and stop token. The bridge threads them into the `await_context` that the awaitable expects. When `waker.wake()` runs, the executor resumes the handle and the receiver gets `set_value()`. Sixteen bytes of `frame_cb` base on a 64-bit operation state, stored inline. That is the entire continuation cost.
 
-Welcome to the awaitable universe. The door is open.
+Welcome to the awaitable universe. Both worlds now run as one.

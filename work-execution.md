@@ -1,7 +1,7 @@
 # Unified Work Execution and Coroutine Chain Ownership in Capy and Corosio
 
 - **Author:** Vinnie Falco
-- **Date:** 2026-12-05
+- **Date:** 2026-12-07
 - **Repositories:** [cppalliance/capy](https://github.com/cppalliance/capy), [cppalliance/corosio](https://github.com/cppalliance/corosio)
 - **Target branch:** `develop`
 
@@ -10,14 +10,15 @@
 When an execution context such as `thread_pool` or an I/O reactor (`io_context`) shuts down with work still queued, two things must happen cleanly:
 
 1. **Suspended C++20 coroutine stacks (`root -> a -> b -> c`) must unwind from their root** so local RAII destructors run in reverse construction order (`c`, then `b`, then `a`) and coroutine frames return to their allocators. In C++20 coroutines, frame ownership points downward (`root -> a -> b -> c`) while executor queues and synchronization wait lists hold the suspended leaf at the bottom (`c`). Calling `.destroy()` on a leaf handle frees `c` alone while stranding `a` and `b` or setting up a double-free when a parent frame later unwinds.
-2. **All execution queues must interleave posted coroutine chains, native reactor operations, P2300 sender `schedule` operation states, and non-coroutine callbacks in a single FIFO order** without heap allocation, pointer-tagging hacks, or manual non-RAII cleanup loops.
+2. **All execution queues must interleave posted coroutine chains, native reactor operations, P2300 sender `schedule` operation states, and non-coroutine callbacks in a single FIFO order** using inline RAII queue links and uniform cleanup.
 
-This document specifies a unified architecture split cleanly across two execution headers:
+This document specifies a unified architecture split cleanly across three execution headers:
 
-- **`include/boost/capy/ex/work.hpp`** (`frame_cb`, `work_node`, `work_item`, `work_queue`) - the coroutine-agnostic intrusive execution layer. Depends only on `detail/config.hpp` and `<utility>`, with zero `<coroutine>` dependency so C++17 and non-coroutine translation units (such as Bloomberg BDE code) can include it directly.
-- **`include/boost/capy/ex/coro_chain.hpp`** (`to_coroutine_handle`, `safe_resume`, `coro_chain`, `chain_state`) - the C++20 coroutine-chain specialization built directly on `ex/work.hpp`.
+- **`include/boost/capy/ex/work.hpp`** (`work_node`, `work_item`, `work_queue`) - the C++17 coroutine-agnostic intrusive queue and executor layer, which includes solely `detail/config.hpp` and `<utility>`. `work_node` (`24B` on 64-bit) is a standalone three-pointer standard-layout struct (`resume`, `destroy`, `next`) taking `work_node*` with the ordinary C++ calling convention, keeping precompiled C++17 codebases such as Bloomberg BDE ([P4435R0](https://isocpp.org/files/papers/P4435R0.pdf)) independent of coroutine continuation types ([P4126R2](https://isocpp.org/files/papers/P4126R2.pdf)).
+- **`include/boost/capy/ex/frame_cb.hpp`** (`frame_cb`, `frame_cb_target`) - the C++20 opaque, immovable synthetic coroutine continuation base (`16B` on 64-bit), which includes solely `detail/config.hpp` and `<coroutine>`. It binds `Resume` and `Destroy` at compile time via `frame_cb_target<Resume, Destroy>` so `frame_cb` stores `{Resume, Destroy}` directly on 64-bit MSVC, GCC, and Clang while encapsulating a `fastcall` trampoline on 32-bit x86 Clang, and exposes `handle() noexcept`. Used solely by coroutine roots (`run_async_op` and `root_work_base`).
+- **`include/boost/capy/ex/coro_chain.hpp`** (`safe_resume`, `coro_chain`, `chain_state`) - the C++20 coroutine-chain specialization built directly on `ex/work.hpp`.
 
-At the base of the inheritance hierarchy is **`capy::frame_cb`** (`16B`), whose two function pointers (`resume` and `destroy`) match the C++20 coroutine frame prefix used by MSVC, GCC, and Clang so `to_coroutine_handle(cb)` produces a valid `std::coroutine_handle<>`. Deriving from `frame_cb` is **`capy::work_node`** (`24B`), which adds `work_node* next = nullptr;`. Whoever wants to submit an object to an executor or place it in a `work_queue` derives their object from `work_node`.
+Queue execution and synthetic coroutine continuations sit on separate bases ([P4126R2](https://isocpp.org/files/papers/P4126R2.pdf)). Every object submitted to an executor or placed in a `work_queue` (`chain_state`, reactor operations, `strand`, P2300 `schedule` operation states, and callbacks) derives from **`capy::work_node`** (`24B` on 64-bit). Meanwhile **`capy::frame_cb`** (`16B` on 64-bit) sits solely on non-coroutine roots (`detail::run_async_op` and `capy::root_work_base`) that manufacture a `std::coroutine_handle<>` via `handle()`.
 
 At the handle layer, **`capy::coro_chain`** inherits publicly from **`capy::work_item`** (both `8B`, owning `work_node*` / `chain_state*`). Because `Executor::post` takes `work_item&&`, a `coro_chain&&` binds directly to `post(work_item&&)` with zero wrapper overhead, zero temporary materialization, and automatic preservation of the strong exception guarantee if `post` throws. Meanwhile `Executor::dispatch(coro_chain&&) -> std::coroutine_handle<>` remains coroutine-specific for C++20 symmetric transfer. A single intrusive RAII queue, **`capy::work_queue`**, serves `thread_pool`, `strand`, `capy::test::blocking_context`, `when_all`/`when_any`, and Corosio's I/O reactors alike.
 
@@ -25,55 +26,71 @@ At the handle layer, **`capy::coro_chain`** inherits publicly from **`capy::work
 
 ## Naming, Headers, and Inheritance Taxonomy
 
-Every public type follows a strict two-layer split: **`work` (`ex/work.hpp`) is the coroutine-agnostic intrusive execution layer; `chain` (`ex/coro_chain.hpp`) is the C++20 coroutine-chain specialization derived from `work`.**
+Every public type follows a clean three-header split: **`work` (`ex/work.hpp`) is the C++17 coroutine-agnostic intrusive queue and executor layer; `frame_cb` (`ex/frame_cb.hpp`) is the C++20 opaque synthetic coroutine continuation base (`P4126R2`); and `chain` (`ex/coro_chain.hpp`) is the C++20 coroutine-chain specialization built on `work`.**
 
-| Role | `work` (`ex/work.hpp`, no `<coroutine>`) | `chain` (`ex/coro_chain.hpp`, C++20 coroutines) |
-| - | - | - |
-| **Callback Frame Prefix** (`16B`) | `capy::frame_cb` (`{ resume, destroy }`) | `capy::to_coroutine_handle(frame_cb&)` |
-| **Intrusive Queue Node** (`24B` / `72B`) | `capy::work_node : frame_cb` (adds `work_node* next`) | `capy::chain_state : work_node` (adds `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, `parked_`) |
-| **8-Byte Move-Only RAII Handle** | `capy::work_item` (owns `work_node*`) | `capy::coro_chain : work_item` (owns `chain_state*`) |
-| **16-Byte Intrusive RAII FIFO Queue** | `capy::work_queue` (links `work_node*`, pops `work_item`) | *(Uses `work_queue` directly)* |
-| **Root Segment Mixin** | `capy::root_work_base<Derived>` (`ex/root_promise_base.hpp`, non-coroutine root for Senders and Callbacks) | `capy::root_promise_base<Derived>` (`ex/root_promise_base.hpp`, coroutine `promise_type` root) |
+| Role | `ex/work.hpp` (C++17) | `ex/frame_cb.hpp` (C++20) | `ex/coro_chain.hpp` & `ex/root_promise_base.hpp` (C++20) |
+| - | - | - | - |
+| **Intrusive Queue Node** (`24B` / `72B`) | `capy::work_node` (`{ resume, destroy, next }`, standard-layout) | - | `capy::chain_state : work_node` (adds `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, `parked_`) |
+| **8-Byte Move-Only RAII Handle** | `capy::work_item` (owns `work_node*`) | - | `capy::coro_chain : work_item` (owns `chain_state*`) |
+| **16-Byte Intrusive RAII FIFO Queue** | `capy::work_queue` (links `work_node*`, pops `work_item`) | - | *(Uses `work_queue` directly)* |
+| **Synthetic Coroutine Continuation** (`16B`) | - | `capy::frame_cb`, `capy::frame_cb_target<Resume, Destroy>` (`cb.handle()`) | Inherited by `detail::run_async_op` (`ex/run_async.hpp`) and `capy::root_work_base<Derived>` |
+| **Root Segment Base & Helpers** | - | *(Private base of `root_work_base`)* | `capy::safe_resume`, `capy::root_work_base<Derived>`, `capy::root_promise_base<Derived>` |
 
 ### Detailed Role of Each Type
 
-1. **`capy::frame_cb` (`16B`, `ex/work.hpp`):**
-   - Contains `void (BOOST_CAPY_CORO_ABI *resume)(frame_cb*) = nullptr;` and `void (BOOST_CAPY_CORO_ABI *destroy)(frame_cb*) = nullptr;`.
-   - Matches the two-pointer coroutine frame prefix on MSVC, GCC, and Clang.
-   - Has no `<coroutine>` dependency; coroutine-aware callers obtain a `std::coroutine_handle<>` via `capy::to_coroutine_handle(cb)` in `ex/coro_chain.hpp`.
-2. **`capy::work_node : frame_cb` (`24B`, `ex/work.hpp`):**
-   - Adds `work_node* next = nullptr;` to `frame_cb`.
-   - The universal intrusive base class for `capy::work_item` and `capy::work_queue`. Any type deriving from `work_node` can be posted to any Capy `Executor` via `ex.post(work_item{node})`.
-3. **`capy::work_item` (`8B`, `ex/work.hpp`):**
+1. **`capy::work_node` (`24B` on 64-bit, `ex/work.hpp`):**
+   - Standalone three-pointer standard-layout struct containing `void (*resume)(work_node*) = nullptr;`, `void (*destroy)(work_node*) = nullptr;`, and `work_node* next = nullptr;`.
+   - Uses ordinary C++ function pointers taking `work_node*` with the default C++ calling convention (`ex/work.hpp` includes solely `detail/config.hpp` and `<utility>`).
+   - Serves as the universal intrusive base class for `capy::work_item` and `capy::work_queue`. Any type deriving from `work_node` can be posted to any Capy `Executor` via `ex.post(work_item{node})`, keeping precompiled C++17 codebases such as Bloomberg BDE (`P4435R0`) independent of coroutine continuation types (`P4126R2`).
+2. **`capy::work_item` (`8B`, `ex/work.hpp`):**
    - Move-only RAII handle owning a `work_node*`.
    - Calling `w.resume()` or `w()` consumes ownership and calls `node_->resume(node_)` unconditionally.
    - Destroying a non-empty `work_item` or calling `w.reset()` consumes ownership and calls `node_->destroy(node_)`.
-   - Provides `w.target()` to inspect the underlying `work_node*` (for example, comparing against a static sentinel node such as `task_op_`) and `w.release()` to release ownership without invoking `resume` or `destroy`.
-   - The universal parameter type of `Executor::post(work_item&&)`.
-4. **`capy::work_queue` (`16B`, `ex/work.hpp`):**
+   - Provides `w.target()` to inspect the underlying `work_node*` (for example, comparing against a static sentinel node such as `task_op_`) and `w.release()` to relinquish RAII ownership and return the raw `work_node*`.
+   - Serves as the universal parameter type of `Executor::post(work_item&&)`.
+3. **`capy::work_queue` (`16B`, `ex/work.hpp`):**
    - Intrusive FIFO queue of `work_item`s linked through `work_node::next`.
-   - Accepts `q.push(work_item&&)` (including `coro_chain&&` directly via inheritance) and `q.push(work_node*)` in a single ordered queue with zero pointer-tagging.
+   - Accepts `q.push(work_item&&)` (including `coro_chain&&` directly via inheritance) and `q.push(work_node*)` in a single ordered queue.
    - Used by `thread_pool`, `strand` (via `strand_queue`), `capy::test::blocking_context`, `when_all`/`when_any`, and Corosio's I/O schedulers.
    - Destroying a non-empty `work_queue` pops and resets every remaining `work_item`.
+4. **`capy::frame_cb` and `capy::frame_cb_target<Resume, Destroy>` (`16B` on 64-bit, `ex/frame_cb.hpp`):**
+   - C++20 opaque, immovable synthetic coroutine continuation base (`P4126R2`); `ex/frame_cb.hpp` includes solely `detail/config.hpp` and `<coroutine>`.
+   - Binds non-null `void (*Resume)(frame_cb*)` and `void (*Destroy)(frame_cb*)` callbacks at compile time via `frame_cb_target<Resume, Destroy>` (`explicit constexpr frame_cb(frame_cb_target<Resume, Destroy>) noexcept`).
+   - Stores `{Resume, Destroy}` directly as two private pointers on 64-bit MSVC, GCC, and Clang, while encapsulating a compile-time `fastcall` `abi_thunk` in code space on 32-bit x86 Clang.
+   - Exposes `[[nodiscard]] std::coroutine_handle<> handle() noexcept`, with an inline-assembly provenance barrier on Clang so alias analysis treats the address as a valid coroutine frame. Calling `.resume()` or `.destroy()` on the returned handle invokes `Resume` or `Destroy` with `frame_cb*`, and `.done()` returns `false`. Both callbacks may end the lifetime of the derived object before returning.
+   - Inherited solely by coroutine roots (`detail::run_async_op` and `capy::root_work_base`).
+   - **Why `from_handle` is omitted (`P4126R2` Open Design Trade-off 2):** `P4126R2` discusses `std::frame_cb::from_handle(h)` returning `nullptr` for compiler-lowered coroutine frames. Checked discrimination against arbitrary compiler-emitted coroutine frames requires compiler or runtime support, and in library C++20 code every `Resume` and `Destroy` callback already receives `frame_cb*` directly, so `capy::frame_cb` omits `from_handle`.
 5. **`capy::chain_state : work_node` (`72B` on 64-bit, `ex/coro_chain.hpp`):**
    - Derives from `work_node` and lives once inside the root of a coroutine segment (`run_async_op`, cross-executor `run`, `when_all` / `when_any` branch runners, `root_promise_base`, `root_work_base`, and Corosio's `timeout_coro`).
    - Stores `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, and `parked_`.
-   - Initializes `work_node::resume` to `chain_state::do_resume` (which restores the thread-local frame allocator and tail-resumes `leaf_`) and `work_node::destroy` to `chain_state::do_destroy` (which calls `abandon()` to unwind the chain from `root_`).
+   - Initializes `work_node` with `{&do_resume, &do_destroy, nullptr}` where `do_resume(work_node*)` restores the thread-local frame allocator and tail-resumes `leaf_`, and `do_destroy(work_node*) noexcept` calls `abandon()` to unwind the chain from `root_`.
 6. **`capy::coro_chain : public work_item` (`8B`, `ex/coro_chain.hpp`):**
    - Move-only RAII handle owning a suspended `chain_state*` returned by `await_context::park(h)`.
    - Inherits its storage (`work_node* node_`) and RAII teardown (`~work_item()`) directly from `work_item`, so `coro_chain&&` binds directly to `Executor::post(work_item&&)` and `work_queue::push(work_item&&)` with zero wrapper or temporary cost.
-   - Provides coroutine-specific operations: `dispatch()`, `release_handle()`, `handle()`, `post()`, `release_address()`, and `from_address(void*)`.
+   - Provides coroutine-specific operations: `dispatch()`, `release_handle()`, `handle()`, `post()`, `release_address()`, and `from_address(void*)`, alongside `capy::safe_resume(std::coroutine_handle<>) noexcept`.
 7. **`capy::root_promise_base<Derived>` and `capy::root_work_base<Derived>` (`ex/root_promise_base.hpp`):**
    - `root_promise_base<Derived>` is the CRTP mixin for custom **coroutine** root promises.
-   - `root_work_base<Derived>` is the CRTP base class (deriving privately from `frame_cb` and embedding `chain_state` + `await_context`) for custom **non-coroutine** roots such as P2300 sender `operation_state`s and callback bridges.
+   - `root_work_base<Derived>` is the CRTP base class (deriving privately from `frame_cb`, constructed with `frame_cb_target<&do_resume, &do_destroy>{}`, and embedding `chain_state` + `await_context`) for custom **non-coroutine** roots such as P2300 sender `operation_state`s and callback bridges. Its `bind_chain(...)` obtains the synthetic root handle via `this->handle()`.
 
 ```mermaid
 classDiagram
     class frame_cb {
-        +resume
-        +destroy
+        -resume_
+        -destroy_
+        +handle()
+    }
+    class root_work_base {
+        #chain_
+        #env_
+        +bind_chain()
+    }
+    class run_async_op {
+        +env_
+        +chain_
     }
     class work_node {
+        +resume
+        +destroy
         +next
     }
     class chain_state {
@@ -92,7 +109,7 @@ classDiagram
         +destroy()
     }
     class callback_work {
-        +alloc_
+        +mr_
         +fn_
     }
     class work_item {
@@ -114,7 +131,10 @@ classDiagram
         +pop()
     }
 
-    frame_cb <|-- work_node
+    frame_cb <|-- root_work_base
+    frame_cb <|-- run_async_op
+    root_work_base *-- chain_state
+    run_async_op *-- chain_state
     work_node <|-- chain_state
     work_node <|-- scheduler_op
     work_node <|-- callback_work
@@ -127,19 +147,15 @@ classDiagram
 
 ## Public API in Capy
 
-### `include/boost/capy/ex/work.hpp` (no `<coroutine>`)
+### `include/boost/capy/ex/work.hpp` (C++17)
 
 ```cpp
 namespace boost::capy {
 
-struct frame_cb
+struct work_node
 {
-    void (BOOST_CAPY_CORO_ABI *resume)(frame_cb*) = nullptr;
-    void (BOOST_CAPY_CORO_ABI *destroy)(frame_cb*) = nullptr;
-};
-
-struct work_node : frame_cb
-{
+    void (*resume)(work_node*) = nullptr;
+    void (*destroy)(work_node*) = nullptr;
     work_node* next = nullptr;
 };
 
@@ -196,13 +212,39 @@ public:
 } // namespace boost::capy
 ```
 
-### `include/boost/capy/ex/coro_chain.hpp` (C++20 coroutines)
+### `include/boost/capy/ex/frame_cb.hpp` (C++20)
 
 ```cpp
 namespace boost::capy {
 
-// Convert a frame_cb prefix into a synthetic std::coroutine_handle<>.
-std::coroutine_handle<> to_coroutine_handle(frame_cb& cb) noexcept;
+class frame_cb;
+
+template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+struct frame_cb_target {};
+
+class frame_cb
+{
+    // implementation-defined private two-pointer prefix
+    // (with compile-time fastcall abi_thunk on 32-bit x86 Clang)
+
+public:
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    explicit constexpr frame_cb(
+        frame_cb_target<Resume, Destroy> target) noexcept;
+
+    frame_cb(frame_cb const&) = delete;
+    frame_cb& operator=(frame_cb const&) = delete;
+
+    [[nodiscard]] std::coroutine_handle<> handle() noexcept;
+};
+
+} // namespace boost::capy
+```
+
+### `include/boost/capy/ex/coro_chain.hpp` (C++20 coroutines)
+
+```cpp
+namespace boost::capy {
 
 // Resume a raw coroutine handle while preserving thread-local frame allocator.
 void safe_resume(std::coroutine_handle<> h) noexcept;
@@ -386,11 +428,11 @@ If any `capy::work_queue` goes out of scope with items still in it, `~work_queue
 
 ## Part III: Bridging Non-Coroutine Code - BDE Callbacks, P2300 Senders, and Boost.Asio
 
-Separating `ex/work.hpp` (coroutine-agnostic) from `ex/coro_chain.hpp` (C++20 coroutines) and unifying `Executor::post` on `work_item&&` gives non-coroutine code first-class, zero-trampoline interoperability in every direction without imposing any Sender/Receiver or completion-token overhead on coroutine code.
+Separating `ex/work.hpp` (C++17 coroutine-agnostic queues), `ex/frame_cb.hpp` (C++20 opaque synthetic coroutine continuations), and `ex/coro_chain.hpp` (C++20 coroutine chains), while unifying `Executor::post` on `work_item&&`, gives non-coroutine code first-class, zero-trampoline interoperability in every direction while keeping coroutine execution lean and direct.
 
 ### 4. Bloomberg BDE and Callback-Based Code
 
-Large codebases such as Bloomberg's Basic Development Environment (`BDE`) and `ntf-core` use `std::pmr::memory_resource` / `bslma::Allocator` arenas and callback-driven executors (`bdlmt::ThreadPool`, `bmqex::Executor`, `ntci::Receiver`). In `example/bde/`, `bde_legacy_tu.hpp` and `bde_legacy_tu.cpp` compile strictly as C++17 without `<coroutine>`, and `demo_1_cxx17_work_queue.cpp` through `demo_4_sender_coexistence.cpp` exercise real `BloombergLP::bslma::Allocator*` arenas and `bdlmt::ThreadPool` interoperability (the snippets below show the same pattern with `std::pmr::memory_resource*`).
+Large codebases such as Bloomberg's Basic Development Environment (`BDE`) and `ntf-core` use `std::pmr::memory_resource` / `bslma::Allocator` arenas and callback-driven executors (`bdlmt::ThreadPool`, `bmqex::Executor`, `ntci::Receiver`). In `example/bde/`, `bde_legacy_tu.hpp` and `bde_legacy_tu.cpp` compile strictly as C++17 against `ex/work.hpp` and `ex/executor_ref.hpp`, and `demo_1_cxx17_work_queue.cpp` through `demo_4_sender_coexistence.cpp` exercise real `BloombergLP::bslma::Allocator*` arenas and `bdlmt::ThreadPool` interoperability (the snippets below show the same pattern with `std::pmr::memory_resource*`).
 
 #### Direction A: Posting BDE Ops or Arena-Allocated Callbacks to Any Capy Executor
 
@@ -406,13 +448,13 @@ struct callback_work final : capy::work_node
     F fn_;
 
     callback_work(std::pmr::memory_resource* mr, F&& fn)
-        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : capy::work_node{&do_resume, &do_destroy, nullptr}
         , mr_(mr)
         , fn_(std::forward<F>(fn))
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p)
+    static void do_resume(capy::work_node* p)
     {
         auto* self = static_cast<callback_work*>(p);
         struct guard
@@ -428,7 +470,7 @@ struct callback_work final : capy::work_node
         local();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    static void do_destroy(capy::work_node* p) noexcept
     {
         auto* self = static_cast<callback_work*>(p);
         auto* mr = self->mr_;
@@ -514,19 +556,19 @@ struct schedule_op final : capy::work_node
     Receiver rcvr_;
 
     schedule_op(Ex ex, Receiver rcvr)
-        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : capy::work_node{&do_resume, &do_destroy, nullptr}
         , ex_(std::move(ex))
         , rcvr_(std::move(rcvr))
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p) noexcept
+    static void do_resume(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         std::execution::set_value(std::move(self->rcvr_));
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    static void do_destroy(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         std::execution::set_stopped(std::move(self->rcvr_));
@@ -557,7 +599,7 @@ struct schedule_op final : capy::work_node
 
 `awaitable_op_state<Aw, Receiver>` derives from `capy::root_work_base<awaitable_op_state<Aw, Receiver>>` (`example/awaitable-sender/awaitable_sender_detail.hpp`) and embeds `std::optional<Aw>` and `Receiver` inline with zero heap allocation:
 
-- `start()` extracts the Capy executor (or wraps the receiver's P2300 scheduler), stop token, and `pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` (which converts `frame_cb` via `to_coroutine_handle(*this)`), and invokes `aw_->await_suspend(h, &this->env_)` via `detail::call_await_suspend`.
+- `start()` extracts the Capy executor (or wraps the receiver's P2300 scheduler), stop token, and `pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` (which obtains the synthetic root handle via `this->handle()` on its `frame_cb` base), and invokes `aw_->await_suspend(h, &this->env_)` via `detail::call_await_suspend`.
 - On normal completion, `on_resume()` routes `aw_->await_resume()` to `set_value`, `set_error`, or `set_stopped`.
 - On abandonment (`~work_item()` during executor teardown), `on_abandon()` calls `aw_.reset()` (unwinding `c -> b -> a`) and then `set_stopped(std::move(rcvr_))`.
 
@@ -575,11 +617,11 @@ struct schedule_op final : capy::work_node
 
 Every coroutine segment has a root operation or frame (or `root_work_base` state) that outlives every child task in that segment. Five categories of roots own a `chain_state`:
 
-1. **`run_async` (`include/boost/capy/ex/run_async.hpp`):** Stored in `detail::run_async_op`, a non-coroutine `frame_cb` root operation state allocated before the task using the caller's allocator or `memory_resource*`. Its `do_resume` checks `op->chain_.abandoned()` (skipping `invoke_` on unwind), destroys `task_h_`, frees `op`, and calls `on_work_finished()`; `do_destroy` destroys `task_h_` and frees `op` directly.
+1. **`run_async` (`include/boost/capy/ex/run_async.hpp`):** Stored in `detail::run_async_op`, a non-coroutine `frame_cb` root operation state (constructed with `frame_cb_target<&do_resume, &do_destroy>{}` and obtaining its root handle via `op->handle()`) allocated before the task using the caller's allocator or `memory_resource*`. Its `do_resume(frame_cb*)` checks `op->chain_.abandoned()` (skipping `invoke_` on unwind), destroys `task_h_`, frees `op`, and calls `on_work_finished()`; `do_destroy(frame_cb*)` destroys `task_h_` and frees `op` directly.
 2. **Cross-executor `run(ex)` (`include/boost/capy/ex/run.hpp`):** Stored in `boundary_trampoline::promise_type`. When unwound on `ex` (either via `final_suspend()` observing `chain_.abandoned()` or via `~promise_type()`), it calls `unwind()` to destroy the inner chain on `ex` and then resets its held parent `coro_chain` to unwind the caller chain on `caller_ex`.
 3. **`when_all` and `when_any` branch runners (`include/boost/capy/when_all.hpp`, `when_any.hpp`):** Stored in `when_all_runner::promise_type` and `when_any_results_runner::promise_type`. Phase 1 links newly created branch runners into a stack-local `work_queue` via `work_node::next`, and Phase 2 pops each `work_item` and posts it to the executor with zero extra heap allocation.
 4. **Custom root coroutines (`root_promise_base` and `bind_root`):** User-defined root promises (such as `corosio::tcp_server::launch_wrapper::promise_type`) inherit `root_promise_base` and call `bind_chain(...)`; standalone single-frame roots (such as `corosio::detail::timeout_coro::promise_type`) embed `chain_state` and call `bind_root(...)`.
-5. **Non-coroutine roots (`root_work_base`, e.g. `awaitable_op_state`, `async_callback_op`, and `sender_bridge_op`):** Non-coroutine operation states inherit `root_work_base<Derived>` and call `bind_chain(...)`.
+5. **Non-coroutine roots (`root_work_base`, e.g. `awaitable_op_state`, `async_callback_op`, and `sender_bridge_op`):** Non-coroutine operation states inherit `root_work_base<Derived>` (deriving privately from `frame_cb`) and call `bind_chain(...)` to bind `this->handle()` to `chain_` and `env_`.
 
 ### 8. Why `await_context const*` Stays Separate
 
@@ -617,8 +659,8 @@ When `~task()` (or `task::operator=`) destroys a lent frame, `destroy_frame()` d
 
 ## Part V: Evaluation Against the Five Priorities
 
-- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; `sizeof(frame_cb) == 16B`; `sizeof(work_node) == 24B`; `sizeof(chain_state) == 72B` on 64-bit; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `invoker_node` with intrusive refcount in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio schedulers. Size and teardown invariants are verified in `test/unit/ex/coro_chain.cpp` (`sizeof` checks for `frame_cb`, `work_node`, `coro_chain`, `work_item`, `work_queue`), `test/unit/task.cpp` (`sizeof(task<void>)`, `sizeof(task<int>)`, and `testTeardownDestroysInnermostFirst`), and `test/cxx17/work.cpp` (C++17 compilation without `<coroutine>`).
+- **Priority 1 (Performance):** Symmetric transfer stays untouched; `sizeof(task<T>) == 8B`; `sizeof(work_item) == sizeof(coro_chain) == 8B`; `sizeof(work_queue) == 16B`; `sizeof(frame_cb) == 16B`; `sizeof(work_node) == 24B` with `std::is_standard_layout_v<work_node> == true`; `sizeof(chain_state) == 72B` on 64-bit; zero steady-state heap allocations across `thread_pool`, `strand` (embedded `invoker_node` with intrusive refcount in `strand_impl`), `when_all`/`when_any`, P2300 `schedule`, and Corosio schedulers. Size, layout, and teardown invariants are verified in `test/unit/ex/frame_cb.cpp` (`sizeof(frame_cb)`, `frame_cb_target`, `handle()`, and `root_work_base`), `test/unit/ex/coro_chain.cpp` (`sizeof` and `std::is_standard_layout_v<work_node>` checks for `work_node`, `coro_chain`, `work_item`, `work_queue`, and `chain_state`), `test/unit/task.cpp` (`sizeof(task<void>)`, `sizeof(task<int>)`, and `testTeardownDestroysInnermostFirst`), and `test/cxx17/work.cpp` (strict C++17 compilation against `ex/work.hpp`).
 - **Priority 2 (User Ergonomics):** Plain `task<T>` coroutines with `run_async`, `when_all`, `when_any`, and `run`, supporting both structured `stop_token` + `join()` shutdown and abrupt `~thread_pool()` / `~io_context()` teardown. `work_item` implements `operator()()`, enabling direct submission to Boost.Asio and BDE callable queues.
-- **Priority 3 (Resistance to Misuse):** Armed `coro_chain` instances are created through `env->park(h)` (plus `from_address(void*)` for proactor round-trips); `work_item`, `coro_chain`, and `work_queue` are `[[nodiscard]]` / move-only RAII types; zero `detail::` reach-ins.
+- **Priority 3 (Resistance to Misuse):** Armed `coro_chain` instances are created through `env->park(h)` (plus `from_address(void*)` for proactor round-trips); `work_item`, `coro_chain`, `work_queue`, and `frame_cb` are `[[nodiscard]]` / move-only or immovable types; zero `detail::` reach-ins.
 - **Priority 4 (Complexity in Reactors/Event Loops):** All concurrency and shutdown mechanics live inside `chain_state`, `work_queue`, `thread_pool`, `strand_service`, and Corosio's scheduler backends.
-- **Priority 5 (Low Burden on Framework Authors):** Custom tasks inherit `context_awaitable_promise_base`; custom awaitables call `env->park(h)` and `ex.post(...)`; custom operations and P2300 `schedule` ops derive from `capy::work_node` (`ex/work.hpp`, no `<coroutine>` required); non-coroutine roots derive from `capy::root_work_base<Derived>`.
+- **Priority 5 (Low Burden on Framework Authors):** Custom tasks inherit `context_awaitable_promise_base`; custom awaitables call `env->park(h)` and `ex.post(...)`; custom operations and P2300 `schedule` ops derive from `capy::work_node` (`ex/work.hpp`, C++17 standard-layout); non-coroutine roots derive from `capy::root_work_base<Derived>` (`ex/root_promise_base.hpp`, backed by `ex/frame_cb.hpp`).

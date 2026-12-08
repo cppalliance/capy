@@ -41,10 +41,11 @@ In callback libraries, `defer` hints that a submitted handler is the caller's co
 
 == Intrusive Queuing: `coro_chain : public work_item`
 
-Capy splits work scheduling across two headers:
+Capy splits work scheduling and root continuations across three headers:
 
-* *`<boost/capy/ex/work.hpp>`* (no `<coroutine>` dependency): defines `frame_cb` (`{ resume, destroy }` matching the ABI frame prefix), `work_node` (adds `work_node* next`), `work_item` (8-byte move-only RAII owner of a `work_node*`), and `work_queue` (16-byte intrusive FIFO queue). Non-coroutine callbacks and P2300 `schedule` ops derive directly from `work_node`.
-* *`<boost/capy/ex/coro_chain.hpp>`*: defines `chain_state : public work_node` (stored once at the root of a coroutine segment) and `coro_chain : public work_item`.
+* *`<boost/capy/ex/work.hpp>`* (includes solely `detail/config.hpp` and `<utility>` for {cpp}17 and non-coroutine code): defines standalone `work_node` (`{ resume, destroy, next }` with `void (*)(work_node*)` hooks), `work_item` (8-byte move-only RAII owner of a `work_node*`), and `work_queue` (16-byte intrusive FIFO queue). Non-coroutine callbacks and P2300 `schedule` ops derive directly from `work_node`.
+* *`<boost/capy/ex/coro_chain.hpp>`*: defines `chain_state : public work_node` (stored once at the root of a coroutine segment), `coro_chain : public work_item`, and `safe_resume`.
+* *`<boost/capy/ex/frame_cb.hpp>`*: defines `frame_cb` and `frame_cb_target`, the opaque 2-pointer continuation base that gives non-coroutine roots (`run_async`, `root_work_base`) an in-place `std::coroutine_handle<>` while encapsulating target-specific calling-convention shims privately.
 
 Because `coro_chain` inherits publicly from `work_item`, `ex.post(std::move(c))` binds `coro_chain&&` directly to `post(work_item&&)` with zero wrapper temporary, zero extra instructions, and automatic strong exception safety if `post` throws. Every queue in Capy and Corosio (`thread_pool`, `strand`, `when_all`/`when_any`, and all I/O reactors) uses a single `work_queue` to interleave coroutine chains, reactor ops, senders, and callbacks in FIFO order with zero heap allocation or pointer-tagging.
 

@@ -241,7 +241,7 @@ Non-coroutine code - C callbacks, Bloomberg BDE arenas, or `std::execution` oper
 
 === Posting Non-Coroutine Work with `work_node`
 
-`<boost/capy/ex/work.hpp>` defines cpp:frame_cb[], cpp:work_node[], cpp:work_item[], and cpp:work_queue[] with zero `<coroutine>` dependency, so {cpp}17 and non-coroutine translation units can include it directly.
+`<boost/capy/ex/work.hpp>` defines cpp:work_node[], cpp:work_item[], and cpp:work_queue[], and includes solely `detail/config.hpp` and `<utility>` so {cpp}17 and non-coroutine translation units can include it directly.
 Any operation state or arena-allocated callback that derives from `capy::work_node` and installs `resume` and `destroy` function pointers can be submitted to any Capy executor via `ex.post(capy::work_item{node})`:
 
 [source,cpp,role=pseudocode]
@@ -253,13 +253,13 @@ struct callback_work final : capy::work_node
     F fn_;
 
     callback_work(std::pmr::memory_resource* mr, F&& fn)
-        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : capy::work_node{&do_resume, &do_destroy, nullptr}
         , mr_(mr)
         , fn_(std::forward<F>(fn))
     {
     }
 
-    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p)
+    static void do_resume(capy::work_node* p)
     {
         auto* self = static_cast<callback_work*>(p);
         struct guard
@@ -275,7 +275,7 @@ struct callback_work final : capy::work_node
         local();
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    static void do_destroy(capy::work_node* p) noexcept
     {
         auto* self = static_cast<callback_work*>(p);
         auto* mr = self->mr_;
@@ -290,7 +290,7 @@ struct callback_work final : capy::work_node
 
 When non-coroutine code wants to *start and await* any cpp:ContextAwaitable[] (such as a cpp:task[] or a socket operation) and receive completion in a callback or receiver, derive the operation state from cpp:root_work_base[] (`<boost/capy/ex/root_promise_base.hpp>`).
 
-`root_work_base<Derived>` derives privately from `frame_cb`, embeds `chain_` and `env_`, and uses cpp:to_coroutine_handle[] to present `*this` as a synthetic `std::coroutine_handle<>` without allocating a coroutine frame.
+`root_work_base<Derived>` derives privately from cpp:frame_cb[] (`<boost/capy/ex/frame_cb.hpp>`), binds its `do_resume` and `do_destroy` hooks via cpp:frame_cb_target[], embeds `chain_` and `env_`, and calls `this->handle()` in `bind_chain()` to present `*this` in place as a synthetic `std::coroutine_handle<>`.
 Follow these five contract rules when implementing `Derived`:
 
 1. *Keep `*this` pinned at a stable address* (disable copies and moves - `root_work_base` deletes copy operations, suppressing implicit moves) and keep the awaited child alive (for instance in `std::optional<Awaitable> aw_`) until `on_resume()` or `on_abandon()` runs.

@@ -99,7 +99,7 @@ include::example$awaitable-sender/awaitable_sender.cpp[]
 == Deriving `schedule` Operation States from `work_node`
 
 When exposing a Capy executor (`thread_pool`, `strand`, `executor_ref`, or a Corosio `io_context`) as a `std::execution` scheduler, each `schedule()` operation state is already pinned at a fixed address by the caller.
-Deriving `schedule_op` directly from cpp:work_node[] (`<boost/capy/ex/work.hpp>`) avoids both heap allocation and any `<coroutine>` dependency:
+Deriving `schedule_op` directly from cpp:work_node[] (`<boost/capy/ex/work.hpp>`, which includes solely `detail/config.hpp` and `<utility>`) links the caller-owned state straight into the executor queue:
 
 [source,cpp,role=pseudocode]
 ----
@@ -110,7 +110,7 @@ struct schedule_op final : capy::work_node
     Receiver rcvr_;
 
     schedule_op(Ex ex, Receiver rcvr)
-        : capy::work_node{{&do_resume, &do_destroy}, nullptr}
+        : capy::work_node{&do_resume, &do_destroy, nullptr}
         , ex_(std::move(ex))
         , rcvr_(std::move(rcvr))
     {
@@ -119,13 +119,13 @@ struct schedule_op final : capy::work_node
     schedule_op(schedule_op const&) = delete;
     schedule_op& operator=(schedule_op const&) = delete;
 
-    static void BOOST_CAPY_CORO_ABI do_resume(capy::frame_cb* p) noexcept
+    static void do_resume(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         std::execution::set_value(std::move(self->rcvr_));
     }
 
-    static void BOOST_CAPY_CORO_ABI do_destroy(capy::frame_cb* p) noexcept
+    static void do_destroy(capy::work_node* p) noexcept
     {
         auto* self = static_cast<schedule_op*>(p);
         std::execution::set_stopped(std::move(self->rcvr_));

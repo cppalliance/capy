@@ -13,30 +13,27 @@
 An execution context in Capy does two distinct jobs: it schedules work items onto threads or event loops, and it cleanly tears down any suspended coroutine chains that remain queued when the context shuts down.
 Understanding how those two layers fit together - and how thread-local frame allocators travel across resumes - gives you everything you need to write a custom executor, reactor loop, or coroutine promise type.
 
-== The Two-Layer Execution Model
+== The Execution Layering
 
-Capy splits work scheduling across two headers with a deliberate dependency boundary:
+Capy splits work scheduling and continuation handles across three headers with a deliberate dependency boundary:
 
-* *`<boost/capy/ex/work.hpp>`* - the coroutine-agnostic intrusive execution layer (`frame_cb`, `work_node`, `work_item`, `work_queue`). It depends only on `<utility>` and Capy's config header, with zero `<coroutine>` dependency, so {cpp}17 translation units, callback code, and P2300 sender code can include it directly.
-* *`<boost/capy/ex/coro_chain.hpp>`* - the {cpp}20 coroutine specialization (`coro_chain`, `chain_state`, `to_coroutine_handle`, `safe_resume`) built directly on `ex/work.hpp`.
+* *`<boost/capy/ex/work.hpp>`* - the coroutine-agnostic intrusive execution layer (`work_node`, `work_item`, `work_queue`). It includes solely `detail/config.hpp` and `<utility>`, so {cpp}17 translation units, callback code, and P2300 `schedule` code can include it directly.
+* *`<boost/capy/ex/frame_cb.hpp>`* - the opaque, immovable {cpp}20 continuation base (`frame_cb`, `frame_cb_target`) for non-coroutine roots.
+* *`<boost/capy/ex/coro_chain.hpp>`* - the {cpp}20 coroutine-chain specialization (`coro_chain`, `chain_state`, `safe_resume`) built directly on `ex/work.hpp`.
 
-Because coroutine chains derive from the same intrusive node as reactor ops, callbacks, and P2300 `schedule` operation states, every queue in Capy (`thread_pool`, `strand`, `when_all`, `when_any`, and I/O reactors) interleaves all of them in a single FIFO order with zero heap allocation and zero pointer-tagging.
+Because coroutine chains derive from the same intrusive `work_node` as reactor ops, callbacks, and P2300 `schedule` operation states, every queue in Capy (`thread_pool`, `strand`, `when_all`, `when_any`, and I/O reactors) interleaves all of them in a single FIFO order through direct pointer links.
 
 === The Coroutine-Agnostic Layer (`ex/work.hpp`)
 
-Four small types form the base layer:
+Three small types form the base layer:
 
 [cols="1,1,3"]
 |===
 | Type | Size | Role
 
-| cpp:frame_cb[]
-| 2 pointers
-| `{ resume, destroy }` function pointers matching the {cpp}20 coroutine frame prefix across MSVC, GCC, and Clang (`BOOST_CAPY_CORO_ABI` handles 32-bit x86 Clang calling convention).
-
 | cpp:work_node[]
 | 3 pointers
-| Derives from `frame_cb` and adds `work_node* next = nullptr`. Intrusive base for `chain_state`, reactor ops, P2300 `schedule` operation states, and arena-allocated callbacks.
+| Standalone standard-layout struct `{ resume, destroy, next }` (`void (*)(work_node*)` hooks and `work_node* next = nullptr`). Intrusive base for `chain_state`, reactor ops, P2300 `schedule` operation states, and arena-allocated callbacks.
 
 | cpp:work_item[]
 | 1 pointer
@@ -70,14 +67,14 @@ while (auto item = queue_.pop())
     item.reset();    // destroys or unwinds remaining items on teardown
 ----
 
-=== The Coroutine Specialization (`ex/coro_chain.hpp`)
+=== The Coroutine Specialization (`ex/coro_chain.hpp` and `ex/frame_cb.hpp`)
 
-On top of `ex/work.hpp`, `<boost/capy/ex/coro_chain.hpp>` adds the {cpp}20 coroutine machinery:
+On top of `ex/work.hpp`, `<boost/capy/ex/coro_chain.hpp>` and `<boost/capy/ex/frame_cb.hpp>` add the {cpp}20 coroutine machinery:
 
-* *cpp:chain_state[]* derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`). It stores `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, and `parked_`, and installs `do_resume` / `do_destroy` hooks in its `work_node` base.
-* *cpp:coro_chain[]* inherits publicly from `work_item`. Because of public inheritance, `coro_chain&&` binds directly to `Executor::post(work_item&&)` and `work_queue::push(work_item&&)` with zero wrapper temporary, zero extra instructions, and automatic preservation of the strong exception guarantee if `post` throws. It adds `dispatch()`, `release_handle()`, `handle()`, `post()`, plus `release_address()` and `from_address(void*)` for C APIs and kernel proactor queues.
-* *cpp:to_coroutine_handle[]* converts a `frame_cb&` prefix into a synthetic `std::coroutine_handle<>` whose `.resume()` and `.destroy()` call `cb.resume(&cb)` and `cb.destroy(&cb)`. Non-coroutine roots (`root_work_base`) use this to await any `ContextAwaitable` without allocating a trampoline frame.
-* *cpp:safe_resume[]* saves and restores the thread-local frame allocator around a raw `h.resume()` call.
+* *cpp:chain_state[]* (`<boost/capy/ex/coro_chain.hpp>`) derives from `work_node` and lives once inside the root of a coroutine segment (`run_async`, cross-executor `run`, a `when_all`/`when_any` branch, `root_promise_base`, or `root_work_base`). It stores `leaf_`, `root_`, `ex_`, `alloc_`, `unwinding_`, and `parked_`, and installs `do_resume` / `do_destroy` hooks in its `work_node` base.
+* *cpp:coro_chain[]* (`<boost/capy/ex/coro_chain.hpp>`) inherits publicly from `work_item`. Because of public inheritance, `coro_chain&&` binds directly to `Executor::post(work_item&&)` and `work_queue::push(work_item&&)` as a base-class reference, preserving the strong exception guarantee if `post` throws. It adds `dispatch()`, `release_handle()`, `handle()`, `post()`, plus `release_address()` and `from_address(void*)` for C APIs and kernel proactor queues.
+* *cpp:frame_cb[]* and *cpp:frame_cb_target[]* (`<boost/capy/ex/frame_cb.hpp>`) give non-coroutine roots such as `run_async` and `root_work_base` an in-place `std::coroutine_handle<>`. A derived operation state initializes `frame_cb(frame_cb_target<&on_resume, &on_destroy>{})` (2 pointers / 16 bytes on 64-bit targets) and calls `cb.handle()` to obtain a `std::coroutine_handle<>` whose `.resume()` and `.destroy()` invoke `on_resume(frame_cb*)` and `on_destroy(frame_cb*)`, while `frame_cb` encapsulates target-specific calling-convention shims (such as 32-bit x86 Clang `fastcall` thunks) privately inside the class.
+* *cpp:safe_resume[]* (`<boost/capy/ex/coro_chain.hpp>`) saves and restores the thread-local frame allocator around a raw `h.resume()` call.
 
 == Implementing a Custom `Executor` and `execution_context`
 

@@ -200,7 +200,7 @@ See xref:3.guide/3c.lifetimes-and-cancellation.adoc[Lifetimes and Cancellation] 
 | Kind | Names
 
 | Types
-| cpp:coro_chain[], cpp:chain_state[], cpp:frame_cb[], cpp:work_node[], cpp:work_item[], cpp:work_queue[], cpp:root_promise_base[], cpp:root_work_base[]
+| cpp:coro_chain[], cpp:chain_state[], cpp:frame_cb[], cpp:frame_cb_target[], cpp:work_node[], cpp:work_item[], cpp:work_queue[], cpp:root_promise_base[], cpp:root_work_base[]
 |===
 
 [#buffers]
