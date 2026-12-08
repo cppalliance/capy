@@ -80,6 +80,62 @@ public:
 */
 bool hook_is_live(sys which) noexcept;
 
+/** Fail one `operator new` call on the current thread.
+
+    While the scope is alive, the `nth` call to any form of global
+    `operator new` made on this thread throws `std::bad_alloc`, or
+    returns null for the `nothrow` forms. Other threads never observe
+    the fault. The scope also counts allocations and deallocations on
+    this thread, so a test can tell whether a failed operation released
+    everything it allocated.
+
+    @par Preconditions
+    No other `alloc_fault_scope` is alive on this thread; a second one
+    aborts. The scope is destroyed on the thread that created it.
+
+    @par Example
+    @code
+    alloc_fault_scope f(2);
+    try { make_widget(); } catch(std::bad_alloc const&) {}
+    assert(f.fired() && f.live() == 0);
+    @endcode
+*/
+class alloc_fault_scope
+{
+public:
+    /// Arm the `nth` allocation on this thread to fail.
+    explicit alloc_fault_scope(unsigned nth = 1);
+
+    /// Disarm, even if the fault never fired.
+    ~alloc_fault_scope();
+
+    /** Check whether allocation faults can be injected in this build.
+
+        Sanitizer builds, and programs run under Valgrind, keep their
+        runtime's operator new, so a scope there never fails an
+        allocation or counts live ones.
+
+        @par Preconditions
+        No `alloc_fault_scope` is alive on this thread.
+
+        @return `true` if global operator new is replaced.
+    */
+    static bool available() noexcept;
+
+    /// Return true once the armed allocation has been failed.
+    bool fired() const noexcept;
+
+    /** Return the allocations not yet released on this thread.
+
+        @return Successful allocations minus deallocations of non-null
+            pointers since the scope was constructed.
+    */
+    long live() const noexcept;
+
+    alloc_fault_scope(alloc_fault_scope const&) = delete;
+    alloc_fault_scope& operator=(alloc_fault_scope const&) = delete;
+};
+
 } // fault
 } // test
 } // capy

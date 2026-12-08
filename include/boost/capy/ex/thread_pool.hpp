@@ -107,6 +107,12 @@ public:
         replacing the @ref execution_context default. Call
         @ref execution_context::set_frame_allocator to change it.
 
+        @par Exception Safety
+        Strong guarantee. If an exception is thrown, everything the
+        constructor allocated has been released.
+
+        @throws std::bad_alloc If memory allocation fails.
+
         @param num_threads The number of worker threads, or zero
             for automatic selection.
 

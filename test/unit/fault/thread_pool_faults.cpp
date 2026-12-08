@@ -17,6 +17,7 @@
 #include <cerrno>
 #include <coroutine>
 #include <limits>
+#include <new>
 #include <system_error>
 
 namespace boost {
@@ -24,6 +25,7 @@ namespace capy {
 
 namespace {
 
+using test::fault::alloc_fault_scope;
 using test::fault::fault_scope;
 using test::fault::hook_is_live;
 using test::fault::sys;
@@ -97,9 +99,55 @@ struct thread_pool_faults_test
         std::ignore = c2.release_handle();
     }
 
+    // Each allocation the constructor makes fails in turn; every
+    // failed construction must release what it allocated before it.
+    void
+    testConstructorReleasesOnBadAlloc()
+    {
+        if(!alloc_fault_scope::available())
+        {
+            test_suite::log << "allocation faults unavailable; skipping\n";
+            return;
+        }
+
+        // The frame-allocator default is a lazily created static,
+        // which would otherwise count as a leak of the first pass.
+        {
+            thread_pool warm(1);
+        }
+
+        unsigned failures = 0;
+        for(unsigned nth = 1; nth <= 64; ++nth)
+        {
+            bool threw = false;
+            bool fired = false;
+            long live = 0;
+            {
+                alloc_fault_scope fault(nth);
+                try
+                {
+                    thread_pool pool(1);
+                }
+                catch(std::bad_alloc const&)
+                {
+                    threw = true;
+                }
+                fired = fault.fired();
+                live = fault.live();
+            }
+            BOOST_TEST_EQ(threw, fired);
+            BOOST_TEST_EQ(live, 0);
+            if(!threw)
+                break;
+            ++failures;
+        }
+        BOOST_TEST_GT(failures, 0u);
+    }
+
     void
     run()
     {
+        testConstructorReleasesOnBadAlloc();
         if(!hook_is_live(sys::pthread_create))
         {
             test_suite::log << "pthread_create hook not live; skipping\n";
