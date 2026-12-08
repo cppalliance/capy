@@ -194,10 +194,41 @@ public:
         cont.h.destroy();
     }
 
+    // A forwarded await_suspend that hands back the awaiting coroutine
+    // itself, as the stop-requested fast paths of async_mutex,
+    // async_event and async_waker do, must not resume that coroutine
+    // inside its own await_suspend. Where the workaround is on that
+    // grew the stack with every such co_await in a loop.
+    void
+    testTransferFromSelf()
+    {
+        probe_continuation_ran = false;
+        auto self = probe_continuation();
+        auto other = probe_continuation();
+
+    #if BOOST_CAPY_SYMMETRIC_TRANSFER_WORKAROUND
+        BOOST_TEST(! symmetric_transfer_from(self.h, self.h));
+        BOOST_TEST(! probe_continuation_ran);
+
+        BOOST_TEST(symmetric_transfer_from(self.h, other.h));
+        BOOST_TEST(probe_continuation_ran);
+        BOOST_TEST(other.h.done());
+    #else
+        BOOST_TEST(symmetric_transfer_from(self.h, self.h) == self.h);
+        BOOST_TEST(symmetric_transfer_from(self.h, other.h) == other.h);
+        BOOST_TEST(! probe_continuation_ran);
+    #endif
+        BOOST_TEST(! self.h.done());
+
+        self.h.destroy();
+        other.h.destroy();
+    }
+
     void
     run()
     {
         testDestroyThenTransfer();
+        testTransferFromSelf();
 
         auto const h = std::noop_coroutine();
 
