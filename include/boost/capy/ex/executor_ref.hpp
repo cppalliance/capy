@@ -147,7 +147,7 @@ public:
     */
     executor_ref& operator=(executor_ref const& other) = default;
 
-#if !BOOST_CAPY_HAS_CONCEPTS || (defined(__GNUC__) && !defined(__clang__))
+#if !BOOST_CAPY_HAS_COROUTINES || !BOOST_CAPY_HAS_CONCEPTS || (defined(__GNUC__) && !defined(__clang__))
     /** Construct from any executor type.
 
         Captures a reference to the given executor and stores a pointer
@@ -162,8 +162,10 @@ public:
                   concept. A pointer to this object is stored
                   internally; the executor must outlive this wrapper.
     */
-    // GCC constraint satisfaction caching bug workaround and C++17 fallback
+    // GCC constraint satisfaction caching bug workaround and C++17 fallback.
+    // HasCoro disambiguates C++17 and C++20 constructor symbols across TUs.
     template<class Ex,
+        bool HasCoro = static_cast<bool>(BOOST_CAPY_HAS_COROUTINES),
         std::enable_if_t<!std::is_same_v<
             std::decay_t<Ex>, executor_ref>, int> = 0>
 #else

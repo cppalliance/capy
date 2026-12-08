@@ -72,7 +72,13 @@ if(NOT BOOST_CAPY_CXX17_COVERAGE_FLAGS MATCHES
     add_dependencies(tests boost_capy_tests_cxx17_to_cxx20)
 endif()
 
-# C++17 translation unit linked against C++20-compiled Boost::capy
+# C++17 translation unit linked against C++20-compiled Boost::capy.
+# Disable inlining and test both object link orders so COMDAT symbol collisions
+# between C++17 and C++20 inline templates are caught even in Release builds.
+set(BOOST_CAPY_NO_INLINE_OPTS
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-inline>
+    $<$<CXX_COMPILER_ID:MSVC>:/Ob0>)
+
 add_library(boost_capy_cxx17_obj OBJECT cross_cxx17_tu.cpp)
 target_include_directories(
     boost_capy_cxx17_obj PRIVATE
@@ -81,25 +87,63 @@ target_compile_definitions(
     boost_capy_cxx17_obj PRIVATE
     BOOST_CAPY_NO_LIB
     $<IF:$<BOOL:${BUILD_SHARED_LIBS}>,BOOST_CAPY_DYN_LINK,BOOST_CAPY_STATIC_LINK>)
+target_compile_options(
+    boost_capy_cxx17_obj PRIVATE
+    ${BOOST_CAPY_NO_INLINE_OPTS})
 set_target_properties(
     boost_capy_cxx17_obj PROPERTIES
     CXX_STANDARD 17
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF)
 
+add_library(boost_capy_cxx20_driver_obj OBJECT cross_cxx20_driver.cpp)
+target_link_libraries(
+    boost_capy_cxx20_driver_obj PRIVATE
+    Boost::capy
+    Boost::capy_test_suite_main)
+target_compile_options(
+    boost_capy_cxx20_driver_obj PRIVATE
+    ${BOOST_CAPY_NO_INLINE_OPTS})
+set_target_properties(
+    boost_capy_cxx20_driver_obj PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+
 add_executable(
     boost_capy_tests_cxx20_to_cxx17
-    cross_cxx20_driver.cpp
-    $<TARGET_OBJECTS:boost_capy_cxx17_obj>)
+    $<TARGET_OBJECTS:boost_capy_cxx17_obj>
+    $<TARGET_OBJECTS:boost_capy_cxx20_driver_obj>)
 target_link_libraries(
     boost_capy_tests_cxx20_to_cxx17 PRIVATE
     Boost::capy
     Boost::capy_test_suite_main)
 set_target_properties(
     boost_capy_tests_cxx20_to_cxx17 PROPERTIES
+    LINKER_LANGUAGE CXX
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF)
 
 boost_capy_test_suite_discover_tests(boost_capy_tests_cxx20_to_cxx17)
 add_dependencies(tests boost_capy_tests_cxx20_to_cxx17)
+
+add_executable(
+    boost_capy_tests_cxx20_to_cxx17_rev
+    $<TARGET_OBJECTS:boost_capy_cxx20_driver_obj>
+    $<TARGET_OBJECTS:boost_capy_cxx17_obj>)
+target_link_libraries(
+    boost_capy_tests_cxx20_to_cxx17_rev PRIVATE
+    Boost::capy
+    Boost::capy_test_suite_main)
+set_target_properties(
+    boost_capy_tests_cxx20_to_cxx17_rev PROPERTIES
+    LINKER_LANGUAGE CXX
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+
+boost_capy_test_suite_discover_tests(
+    boost_capy_tests_cxx20_to_cxx17_rev
+    TEST_SUFFIX ".rev")
+add_dependencies(tests boost_capy_tests_cxx20_to_cxx17_rev)
