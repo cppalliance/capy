@@ -190,6 +190,27 @@ make_read_write_hop(
     set_current_frame_allocator(after);
 }
 
+// Performs repeated TLS reads and writes across multiple thread-hopping
+// suspensions so an optimizer cannot cache the TLS slot address.
+hop_coro
+make_multi_hop(
+    std::pmr::memory_resource* w1,
+    std::pmr::memory_resource* w2,
+    std::pmr::memory_resource* w3,
+    std::pmr::memory_resource*& obs1,
+    std::pmr::memory_resource*& obs2,
+    std::pmr::memory_resource*& obs3)
+{
+    obs1 = get_current_frame_allocator();
+    set_current_frame_allocator(w1);
+    co_await std::suspend_always{};
+    obs2 = get_current_frame_allocator();
+    set_current_frame_allocator(w2);
+    co_await std::suspend_always{};
+    obs3 = get_current_frame_allocator();
+    set_current_frame_allocator(w3);
+}
+
 } // anonymous namespace
 
 struct frame_allocator_test
@@ -243,6 +264,47 @@ struct frame_allocator_test
     }
 
     void
+    testGetAndSetAcrossMultipleThreadHops()
+    {
+        std::pmr::monotonic_buffer_resource r1, r2, r3, w1, w2, w3;
+        std::pmr::memory_resource* obs1 = nullptr;
+        std::pmr::memory_resource* obs2 = nullptr;
+        std::pmr::memory_resource* obs3 = nullptr;
+
+        auto coro = make_multi_hop(&w1, &w2, &w3, obs1, obs2, obs3);
+
+        set_current_frame_allocator(&r1);
+        coro.h_.resume();
+        BOOST_TEST(obs1 == &r1);
+        BOOST_TEST(get_current_frame_allocator() == &w1);
+
+        std::pmr::memory_resource* t2_final = nullptr;
+        std::thread([&] {
+            set_current_frame_allocator(&r2);
+            coro.h_.resume();
+            t2_final = get_current_frame_allocator();
+            set_current_frame_allocator(nullptr);
+        }).join();
+
+        BOOST_TEST(obs2 == &r2);
+        BOOST_TEST(t2_final == &w2);
+        BOOST_TEST(get_current_frame_allocator() == &w1);
+
+        std::pmr::memory_resource* t3_final = nullptr;
+        std::thread([&] {
+            set_current_frame_allocator(&r3);
+            coro.h_.resume();
+            t3_final = get_current_frame_allocator();
+            set_current_frame_allocator(nullptr);
+        }).join();
+
+        BOOST_TEST(obs3 == &r3);
+        BOOST_TEST(t3_final == &w3);
+        BOOST_TEST(get_current_frame_allocator() == &w1);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void
     testFrameAllocMixinNullDeleteAndOverflow()
     {
         struct S : frame_alloc_mixin {};
@@ -266,6 +328,7 @@ struct frame_allocator_test
     {
         testSetAfterResumeOnAnotherThread();
         testGetAndSetAcrossThreadHop();
+        testGetAndSetAcrossMultipleThreadHops();
         testFrameAllocMixinNullDeleteAndOverflow();
     }
 };

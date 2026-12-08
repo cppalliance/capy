@@ -273,6 +273,26 @@
 # define BOOST_CAPY_COLD
 #endif
 
+// MSVC, GCC, and Clang < 16 may cache a thread_local address in a
+// coroutine frame across a suspension point. On GCC, noipa disables
+// IPA pure/const inference and LTO hoisting in addition to inlining.
+#if BOOST_CAPY_WORKAROUND(BOOST_CAPY_MSVC, >= 1)
+# define BOOST_CAPY_TLS_NOINLINE BOOST_CAPY_NOINLINE
+#elif !defined(__clang__) && defined(__GNUC__)
+# if defined(__has_attribute)
+#  if __has_attribute(noipa)
+#   define BOOST_CAPY_TLS_NOINLINE __attribute__((noipa))
+#  endif
+# endif
+# ifndef BOOST_CAPY_TLS_NOINLINE
+#  define BOOST_CAPY_TLS_NOINLINE BOOST_CAPY_NOINLINE
+# endif
+#elif defined(__clang__) && __clang_major__ < 16
+# define BOOST_CAPY_TLS_NOINLINE BOOST_CAPY_NOINLINE
+#else
+# define BOOST_CAPY_TLS_NOINLINE
+#endif
+
 namespace boost::capy::detail {
 inline constexpr unsigned max_iovec_ = 16;
 }
