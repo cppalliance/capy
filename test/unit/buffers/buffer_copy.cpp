@@ -11,7 +11,10 @@
 #include <boost/capy/buffers/buffer_copy.hpp>
 
 #include <array>
+#include <random>
 #include <span>
+#include <string>
+#include <vector>
 #include "test_buffers.hpp"
 
 namespace boost {
@@ -131,12 +134,71 @@ struct buffer_copy_test
         }
     }
 
+    // Random sequences of separately allocated buffers, empty ones
+    // included, checked against a copy of the flattened bytes. Separate
+    // allocations let the sanitizer catch reads or writes that cross a
+    // buffer boundary.
+    void
+    testRandomSequences()
+    {
+        // Raw engine output is portable; distributions are not.
+        std::mt19937 rng(42);
+        auto pick = [&](std::size_t bound) -> std::size_t
+        {
+            return rng() % bound;
+        };
+
+        for(int iter = 0; iter < 500; ++iter)
+        {
+            std::vector<std::string> src_store(pick(6));
+            std::vector<const_buffer> src;
+            std::string flat_src;
+            for(auto& s : src_store)
+            {
+                s.resize(pick(4) == 0 ? 0 : pick(12));
+                for(auto& c : s)
+                    c = static_cast<char>('a' + pick(26));
+                src.emplace_back(s.data(), s.size());
+                flat_src += s;
+            }
+
+            std::vector<std::string> dst_store(pick(6));
+            std::vector<mutable_buffer> dst;
+            std::size_t dst_size = 0;
+            for(auto& s : dst_store)
+            {
+                s.assign(pick(4) == 0 ? 0 : pick(12), '#');
+                dst.emplace_back(s.data(), s.size());
+                dst_size += s.size();
+            }
+
+            std::size_t at_most = std::size_t(-1);
+            if(pick(2) == 0)
+                at_most = pick(flat_src.size() + 3);
+
+            std::size_t const expected = (std::min)(
+                (std::min)(flat_src.size(), dst_size), at_most);
+            std::string flat_expected(dst_size, '#');
+            flat_expected.replace(0, expected, flat_src, 0, expected);
+
+            std::size_t const n = buffer_copy(dst, src, at_most);
+            if(! BOOST_TEST_EQ(n, expected))
+                return;
+
+            std::string flat_dst;
+            for(auto const& s : dst_store)
+                flat_dst += s;
+            BOOST_TEST_EQ(flat_dst, flat_expected);
+        }
+    }
+
     void
     run()
     {
         testBufferCopy1();
         testBufferCopy2();
         testEmptyBufferCopy();
+        testRandomSequences();
     }
 };
 
