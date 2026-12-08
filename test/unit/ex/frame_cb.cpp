@@ -28,6 +28,7 @@
 #include <latch>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -44,12 +45,13 @@ static_assert(!std::is_copy_constructible_v<frame_cb>);
 static_assert(!std::is_copy_assignable_v<frame_cb>);
 static_assert(!std::is_move_constructible_v<frame_cb>);
 static_assert(!std::is_move_assignable_v<frame_cb>);
+static_assert(!std::is_destructible_v<frame_cb>);
 
 struct test_cb_node : frame_cb
 {
     void* data = nullptr;
 
-    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
     explicit test_cb_node(
         frame_cb_target<Resume, Destroy> target,
         void* d = nullptr) noexcept
@@ -75,6 +77,82 @@ struct test_cb_node : frame_cb
     static void set_42_resume(frame_cb* p)
     {
         *static_cast<int*>(static_cast<test_cb_node*>(p)->data) = 42;
+    }
+};
+
+template<auto Resume, auto Destroy>
+concept has_frame_cb_target = requires {
+    typename frame_cb_target<Resume, Destroy>;
+};
+
+static_assert(has_frame_cb_target<
+    &test_cb_node::set_true_resume, &test_cb_node::noop>);
+static_assert(has_frame_cb_target<
+    &test_cb_node::noop, &test_cb_node::set_true_destroy>);
+static_assert(!has_frame_cb_target<
+    static_cast<void (*)(frame_cb*)>(nullptr), &test_cb_node::noop>);
+static_assert(!has_frame_cb_target<
+    &test_cb_node::set_true_resume,
+    static_cast<void (*)(frame_cb*) noexcept>(nullptr)>);
+static_assert(!has_frame_cb_target<
+    &test_cb_node::set_true_resume, &test_cb_node::set_true_resume>);
+
+struct constinit_op final : private frame_cb
+{
+public:
+    int resumed = 0;
+    int destroyed = 0;
+
+    static void on_resume(frame_cb* p) noexcept
+    {
+        ++static_cast<constinit_op*>(p)->resumed;
+    }
+
+    static void on_destroy(frame_cb* p) noexcept
+    {
+        ++static_cast<constinit_op*>(p)->destroyed;
+    }
+
+    constexpr constinit_op() noexcept
+        : frame_cb(frame_cb_target<&on_resume, &on_destroy>{})
+    {
+    }
+
+    ~constinit_op() = default;
+
+    std::coroutine_handle<> get_handle() noexcept
+    {
+        return this->handle();
+    }
+};
+
+static_assert(std::is_trivially_destructible_v<constinit_op>);
+
+constinit constinit_op g_constinit_op;
+
+struct throwing_op final : frame_cb
+{
+    int resumed = 0;
+    int destroyed = 0;
+    bool should_throw = false;
+
+    throwing_op() noexcept
+        : frame_cb(frame_cb_target<&on_resume, &on_destroy>{})
+    {
+    }
+
+    static void on_resume(frame_cb* p)
+    {
+        auto* self = static_cast<throwing_op*>(p);
+        ++self->resumed;
+        if(self->should_throw)
+            throw std::runtime_error("resume failed");
+    }
+
+    static void on_destroy(frame_cb* p) noexcept
+    {
+        auto* self = static_cast<throwing_op*>(p);
+        ++self->destroyed;
     }
 };
 
@@ -293,6 +371,81 @@ struct frame_cb_test
     }
 
     void
+    testHandleInvariants()
+    {
+        bool called = false;
+        test_cb_node cb(
+            frame_cb_target<&test_cb_node::set_true_resume, &test_cb_node::noop>{},
+            &called);
+
+        auto h1 = cb.handle();
+        auto h2 = cb.handle();
+        BOOST_TEST(static_cast<bool>(h1));
+        BOOST_TEST(h1.address() != nullptr);
+        BOOST_TEST(h1 == h2);
+        BOOST_TEST(h1.address() == h2.address());
+        BOOST_TEST(std::coroutine_handle<>::from_address(h1.address()) == h1);
+        BOOST_TEST(h1 != std::noop_coroutine());
+        BOOST_TEST(!h1.done());
+
+        bool called2 = false;
+        test_cb_node cb2(
+            frame_cb_target<&test_cb_node::set_true_resume, &test_cb_node::noop>{},
+            &called2);
+        BOOST_TEST(cb.handle() != cb2.handle());
+        BOOST_TEST(cb.handle().address() != cb2.handle().address());
+    }
+
+    void
+    testSequentialAndThrowingResume()
+    {
+        throwing_op op;
+        auto h = op.handle();
+
+        op.should_throw = true;
+        bool threw = false;
+        try
+        {
+            h.resume();
+        }
+        catch(std::runtime_error const&)
+        {
+            threw = true;
+        }
+        BOOST_TEST(threw);
+        BOOST_TEST_EQ(op.resumed, 1);
+        BOOST_TEST_EQ(op.destroyed, 0);
+
+        op.should_throw = false;
+        h.resume();
+        BOOST_TEST_EQ(op.resumed, 2);
+        BOOST_TEST_EQ(op.destroyed, 0);
+
+        h.destroy();
+        BOOST_TEST_EQ(op.resumed, 2);
+        BOOST_TEST_EQ(op.destroyed, 1);
+    }
+
+    void
+    testConstinitOp()
+    {
+        g_constinit_op.resumed = 0;
+        g_constinit_op.destroyed = 0;
+
+        auto h = g_constinit_op.get_handle();
+        BOOST_TEST(static_cast<bool>(h));
+        BOOST_TEST(!h.done());
+
+        h.resume();
+        BOOST_TEST_EQ(g_constinit_op.resumed, 1);
+        BOOST_TEST_EQ(g_constinit_op.destroyed, 0);
+
+        h.destroy();
+        BOOST_TEST_EQ(g_constinit_op.resumed, 1);
+        BOOST_TEST_EQ(g_constinit_op.destroyed, 1);
+    }
+
+    void
     testSelfDestruction()
     {
         {
@@ -489,6 +642,9 @@ struct frame_cb_test
         testDestroyIsNoOp();
         testDataPointerPassedThrough();
         testHandleDoneIsFalse();
+        testHandleInvariants();
+        testSequentialAndThrowingResume();
+        testConstinitOp();
         testSelfDestruction();
         testPrivateInheritanceAndSymmetricTransfer();
         testRootWorkBaseResumeAndAbandon();

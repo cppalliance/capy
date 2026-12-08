@@ -41,10 +41,16 @@ namespace detail {
 // Template specialization avoids GCC -fsanitize=undefined constant-folding
 // rejections on != nullptr with internal-linkage function template arguments.
 template<void (*Fn)(frame_cb*)>
-inline constexpr bool is_nonnull_frame_cb_v = true;
+inline constexpr bool is_nonnull_resume_v = true;
 
 template<>
-inline constexpr bool is_nonnull_frame_cb_v<nullptr> = false;
+inline constexpr bool is_nonnull_resume_v<nullptr> = false;
+
+template<void (*Fn)(frame_cb*) noexcept>
+inline constexpr bool is_nonnull_destroy_v = true;
+
+template<>
+inline constexpr bool is_nonnull_destroy_v<nullptr> = false;
 
 } // namespace detail
 
@@ -56,11 +62,13 @@ inline constexpr bool is_nonnull_frame_cb_v<nullptr> = false;
     compile-time calling-convention trampoline where required.
 
     @tparam Resume Non-null function invoked when `handle().resume()` runs.
-    @tparam Destroy Non-null function invoked when `handle().destroy()` runs; must not throw.
+    @tparam Destroy Non-null `noexcept` function invoked when `handle().destroy()` runs.
 
     @see @ref frame_cb, @ref root_work_base
 */
-template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
+    requires (detail::is_nonnull_resume_v<Resume> &&
+              detail::is_nonnull_destroy_v<Destroy>)
 struct frame_cb_target {};
 
 /** Immovable base class providing a zero-allocation `std::coroutine_handle<>`.
@@ -91,6 +99,12 @@ class frame_cb
     {
         Fn(p);
     }
+
+    template<void (*Fn)(frame_cb*) noexcept>
+    static void __attribute__((fastcall)) abi_thunk_noexcept(frame_cb* p) noexcept
+    {
+        Fn(p);
+    }
 #else
     using coro_fn_t = void (*)(frame_cb*);
 #endif
@@ -98,19 +112,23 @@ class frame_cb
     coro_fn_t resume_;
     coro_fn_t destroy_;
 
+protected:
+    /// Trivial protected destructor; prevents deletion through `frame_cb*`.
+    ~frame_cb() = default;
+
 public:
     /** Construct a callback frame bound to `Resume` and `Destroy`.
 
         @tparam Resume Non-null function invoked when `handle().resume()` runs.
-        @tparam Destroy Non-null function invoked when `handle().destroy()` runs; must not throw.
+        @tparam Destroy Non-null `noexcept` function invoked when `handle().destroy()` runs.
         @param target Compile-time tag binding `Resume` and `Destroy`.
     */
-    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*)>
+    template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
     explicit constexpr frame_cb(
         frame_cb_target<Resume, Destroy> target) noexcept
 #if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
         : resume_(&abi_thunk<Resume>)
-        , destroy_(&abi_thunk<Destroy>)
+        , destroy_(&abi_thunk_noexcept<Destroy>)
 #else
         : resume_(Resume)
         , destroy_(Destroy)
@@ -120,8 +138,8 @@ public:
         (void)resume_;
         (void)destroy_;
         static_assert(
-            detail::is_nonnull_frame_cb_v<Resume> &&
-                detail::is_nonnull_frame_cb_v<Destroy>,
+            detail::is_nonnull_resume_v<Resume> &&
+                detail::is_nonnull_destroy_v<Destroy>,
             "frame_cb callbacks must be non-null");
     }
 
