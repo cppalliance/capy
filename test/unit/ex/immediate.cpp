@@ -19,6 +19,8 @@
 #include "test/unit/test_helpers.hpp"
 
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace boost {
 namespace capy {
@@ -396,6 +398,47 @@ struct immediate_test
     }
 
     void
+    testThrowingCopy()
+    {
+        // The user-declared copy constructor suppresses the implicit
+        // move, so await_resume copies.
+        struct copy_only
+        {
+            int value;
+            copy_only(int v) : value(v) {}
+            copy_only(copy_only const&)
+                : value(0)
+            {
+                throw_test_exception_opaque("copy");
+            }
+            copy_only& operator=(copy_only const&) = default;
+        };
+
+        static_assert(!std::is_nothrow_move_constructible_v<copy_only>);
+        static_assert(!noexcept(
+            std::declval<immediate<copy_only>&>().await_resume()));
+        static_assert(noexcept(
+            std::declval<immediate<int>&>().await_resume()));
+        static_assert(noexcept(
+            std::declval<immediate<std::string>&>().await_resume()));
+
+        auto coro = []() -> task<int> {
+            auto c = co_await immediate<copy_only>{copy_only{42}};
+            co_return c.value;
+        };
+        bool caught = false;
+        try
+        {
+            test::run_blocking()(coro());
+        }
+        catch(test_exception const&)
+        {
+            caught = true;
+        }
+        BOOST_TEST(caught);
+    }
+
+    void
     run()
     {
         testAwaitReady();
@@ -409,6 +452,7 @@ struct immediate_test
         testWriteSinkPattern();
         testContextAwaitableProtocol();
         testMoveSemantics();
+        testThrowingCopy();
     }
 };
 
