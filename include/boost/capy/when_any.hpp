@@ -345,9 +345,9 @@ struct when_any_results_runner
                 BOOST_CAPY_ASSERT(!p_->env_.is_parked());
 #endif
                 using R = std::remove_cvref_t<decltype(a_.await_resume())>;
+                set_current_frame_allocator(p_->env_.frame_allocator);
                 if(p_->chain_.abandoned())
                     return std::optional<R>();
-                set_current_frame_allocator(p_->env_.frame_allocator);
                 return std::optional<R>(a_.await_resume());
             }
 

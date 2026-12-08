@@ -847,7 +847,10 @@ run(Ex ex, std::stop_token st)
     A task created in the awaited expression, as in
     `co_await run(ex, mr)(task())`, is allocated from `mr`. Tasks it
     creates use `mr` too, unless they select another allocator. A task
-    created before the call keeps its existing frame.
+    created before the call keeps its existing frame. Do not evaluate a
+    `co_await` inside the task argument expression: resuming from that
+    `co_await` overwrites thread-local storage with the enclosing
+    coroutine's allocator before the inner task is constructed.
 
     @ref run(Ex) describes teardown and further preconditions.
 
@@ -969,7 +972,10 @@ run(std::stop_token st)
     awaited expression, as in `co_await run(mr)(task())`, is allocated
     from `mr`. Tasks it creates use `mr` too, unless they select
     another allocator. A task created before the call keeps its existing
-    frame.
+    frame. Do not evaluate a `co_await` inside the task argument
+    expression: resuming from that `co_await` overwrites thread-local
+    storage with the enclosing coroutine's allocator before the inner
+    task is constructed.
 
     @pre `mr` is not null and outlives the inner task.
 

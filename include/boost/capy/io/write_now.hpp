@@ -138,7 +138,27 @@ class write_now
             auto initial_suspend() noexcept
             {
 #if BOOST_CAPY_WRITE_NOW_WORKAROUND
-                return std::suspend_always{};
+                struct awaiter
+                {
+                    promise_type* p_;
+
+                    bool await_ready() const noexcept
+                    {
+                        return false;
+                    }
+
+                    void await_suspend(std::coroutine_handle<>) const noexcept
+                    {
+                    }
+
+                    void await_resume() const noexcept
+                    {
+                        if(p_->env_)
+                            set_current_frame_allocator(
+                                p_->env_->frame_allocator);
+                    }
+                };
+                return awaiter{this};
 #else
                 return std::suspend_never{};
 #endif

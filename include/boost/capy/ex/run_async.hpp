@@ -321,6 +321,11 @@ struct run_async_op<Ex, Handlers, std::pmr::memory_resource*> : frame_cb
         helper's body runs, and so before `run_async` runs. An example is
         `submit(ex, my_task())`, where `submit` calls
         `run_async(ex)(std::forward<Task>(t))` internally.
+    @li *Suspended argument.* Evaluating a `co_await` inside the task
+        argument expression, as in `run_async(ex)(make_task(co_await op()))`,
+        suspends while the wrapper holds thread-local storage. Resuming
+        from that `co_await` restores the enclosing coroutine's allocator
+        in TLS before `make_task()` runs.
 
     Storing the wrapper itself (`auto w = run_async(ex);`) compiles,
     because guaranteed copy elision constructs `w` in place. Calling it
