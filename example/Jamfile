@@ -12,6 +12,7 @@ build-project producer-consumer ;
 build-project buffer-composition ;
 build-project mock-stream-testing ;
 build-project type-erased-echo ;
+build-project sync-and-async ;
 build-project timeout-cancellation ;
 build-project parallel-fetch ;
 build-project when-any-cancellation ;
