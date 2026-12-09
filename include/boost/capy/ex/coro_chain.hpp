@@ -17,6 +17,7 @@
 #include <atomic>
 #include <coroutine>
 #include <memory_resource>
+#include <tuple>
 #include <utility>
 
 /*
@@ -434,7 +435,9 @@ public:
         unwind chain is discarded again, destroys `root_` in place.
 
         @note Destroying `root_` unwinds nested frames recursively, using
-        call-stack space proportional to the segment's nesting depth.
+        call-stack space proportional to the segment's nesting depth. If
+        posting the unwind chain throws, `std::terminate` is called without
+        destroying `root_` on the calling thread.
     */
     BOOST_CAPY_NOINLINE void abandon() noexcept
     {
@@ -445,7 +448,18 @@ public:
             leaf_ = root_;
             alloc_ = nullptr;
             auto ex = ex_;
-            ex.post(coro_chain{this});
+            coro_chain c{this};
+            struct guard
+            {
+                coro_chain* p;
+                ~guard()
+                {
+                    if(p)
+                        std::ignore = p->release();
+                }
+            } g{&c};
+            ex.post(std::move(c));
+            g.p = nullptr;
         }
         else if(root_)
         {

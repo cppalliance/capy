@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "death_test.hpp"
 #include "test_helpers.hpp"
 
 namespace boost {
@@ -612,6 +613,24 @@ struct coro_chain_test
         BOOST_TEST(h == sc.h);
         h.destroy();
         BOOST_TEST_EQ(d, 1);
+
+#if !defined(_WIN32)
+        // A throwing post inside abandon() terminates without
+        // re-entering abandon() to destroy root_ on the calling thread.
+        BOOST_TEST(terminates([] {
+            static int root_destroyed = 0;
+            std::set_terminate([] {
+                ::_exit(root_destroyed == 0 ? terminated_status : 1);
+            });
+            throwing_ex tex;
+            int r2 = 0;
+            auto sc2 = make_step(r2, root_destroyed);
+            chain_state st2;
+            st2.bind(sc2.h, tex);
+            st2.arm_root();
+            coro_chain::from_address(&st2).reset();
+        }));
+#endif
     }
 
     void testShutdownCleanupForCustomWorkItems()
