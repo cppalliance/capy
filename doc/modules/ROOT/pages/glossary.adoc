@@ -231,8 +231,14 @@ token, or frame allocator. When the executor differs, the parent resumes on
 its own executor after the task finishes. See cpp:run[].
 
 [[run-async]]`run_async`::
-Starting a task from outside a coroutine, such as from `main`. See
+Starting a task on an executor from outside a coroutine, such as from `main`. See
 cpp:run_async[] and xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors].
+
+[[run-sync]]`run_sync`::
+Running a synchronous task inline on the calling stack from outside a
+coroutine and returning its result directly. Every awaited operation must
+complete without suspending. See cpp:run_sync[], cpp:sync_context[], and
+xref:3.guide/3b.launching-and-executors.adoc#_running_synchronously_with_run_sync[Running Synchronously with run_sync].
 
 == S
 
@@ -291,6 +297,12 @@ Pausing execution of a coroutine, yielding control to the caller or resumer.
 Resuming another coroutine directly from `await_suspend` by returning its
 handle, so that the call stack stays constant when the compiler emits a tail
 call. A finished task returns to its parent this way.
+
+[[sync-context]]Sync Context::
+The process-wide synchronous execution context (cpp:sync_context[], obtained via
+cpp:get_sync_context[]) bound by cpp:run_sync[]. Its executor (cpp:sync_executor[])
+transfers inline on `dispatch` and rejects `post` with
+cpp:error::async_not_supported[error::async_not_supported].
 
 [[system-context]]System Context::
 A process-wide thread pool, available through cpp:get_system_context[], for

@@ -22,7 +22,7 @@ Operators are listed on the page of their type.
 
 cpp:task[] is Capy's only task type, the return type for coroutines that perform I/O.
 A task's body does not run until the task is awaited or started.
-cpp:run_async[] and cpp:run[] start any type that satisfies cpp:ContextRunnable[].
+cpp:run_async[], cpp:run_sync[], and cpp:run[] start any type that satisfies cpp:ContextRunnable[].
 Authors of other task types build their promise type from the mixins in this section.
 See xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results], xref:4.extending/4a.context-awaitable.adoc[The ContextAwaitable Protocol], and xref:4.extending/4c.custom-tasks.adoc[Custom Tasks, Generators, and Non-Coroutine Roots].
 
@@ -62,7 +62,7 @@ See xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results].
 [#starting-and-composing-tasks]
 == Starting and Composing Tasks
 
-cpp:run_async[] starts a task from code that is not a coroutine.
+cpp:run_async[] starts a task on an executor from code that is not a coroutine, while cpp:run_sync[] runs a synchronous task inline on the calling stack and returns its result directly.
 Inside a coroutine, `co_await` cpp:run[] to execute a task on a chosen executor, or with its own stop token or frame allocator.
 cpp:when_all[] and cpp:when_any[] concurrently run several awaitables that return cpp:results[].
 cpp:when_all[] waits for all of them, and cpp:when_any[] picks the first one that succeeds.
@@ -76,14 +76,14 @@ See xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors] 
 | cpp:run_async_wrapper[]
 
 | Functions
-| cpp:run_async[], cpp:run[], cpp:when_all[], cpp:when_any[]
+| cpp:run_async[], cpp:run_sync[], cpp:run[], cpp:when_all[], cpp:when_any[]
 |===
 
 [#executors-and-execution-contexts]
 == Executors and Execution Contexts
 
 An executor dispatches or posts continuations to its execution context.
-An execution context, such as cpp:thread_pool[], provides executors bound to its own resources.
+An execution context, such as cpp:thread_pool[], provides executors bound to its own resources, while cpp:sync_context[] and cpp:sync_executor[] represent inline-only execution under cpp:run_sync[].
 cpp:strand[] serializes the coroutines dispatched through it.
 Authors of custom executors queue cpp:work_item[] objects (including cpp:coro_chain[], for example in cpp:work_queue[]) and resume them with `w.resume()`.
 An execution context that owns worker threads can label them for debuggers with cpp:set_current_thread_name[].
@@ -97,10 +97,10 @@ See xref:3.guide/3b.launching-and-executors.adoc[Launching Tasks and Executors] 
 | cpp:Executor[], cpp:ExecutionContext[]
 
 | Types
-| cpp:execution_context[], cpp:thread_pool[], cpp:strand[], cpp:executor_ref[], cpp:any_executor[], cpp:work_guard[], cpp:coro_chain[], cpp:work_item[], cpp:work_queue[]
+| cpp:execution_context[], cpp:thread_pool[], cpp:sync_context[], cpp:sync_executor[], cpp:strand[], cpp:executor_ref[], cpp:any_executor[], cpp:work_guard[], cpp:coro_chain[], cpp:work_item[], cpp:work_queue[]
 
 | Functions
-| cpp:get_system_context[], cpp:make_work_guard[], cpp:set_current_thread_name[]
+| cpp:get_system_context[], cpp:get_sync_context[], cpp:make_work_guard[], cpp:set_current_thread_name[]
 |===
 
 [#coroutine-environment]

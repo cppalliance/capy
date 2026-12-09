@@ -12,7 +12,7 @@
 
 In xref:3.guide/3a.tasks-and-results.adoc[Tasks and Results], we saw that `task<T>` is lazy - it stays suspended until awaited or started.
 Inside a coroutine, `co_await` drives child tasks.
-At the boundary where ordinary, non-coroutine code (`main()`, a callback, or a GUI event) starts a root coroutine, you hand the task to cpp:run_async[] along with an *executor* that decides where and when it runs.
+At the boundary where ordinary, non-coroutine code (`main()`, a callback, or a library entry point) starts a root coroutine, you hand the task to cpp:run_async[] to schedule it on an *executor*, or to cpp:run_sync[] when every leaf operation completes synchronously on the calling stack.
 
 Here is a complete program that creates a thread pool, launches a task onto it, and waits for completion:
 
@@ -80,6 +80,36 @@ capy::run_async(ex)(std::move(t));
 
 Splitting the calls - either by preconstructing `t` in a variable or forwarding `my_task()` through a helper function `submit(ex, my_task())` - compiles without warning, but allocates `my_task()`'s frame using whatever TLS allocator happened to be active beforehand.
 For readers curious about the full design tradeoffs and comparison with `std::execution`, see xref:9.design/9l.RunApi.adoc[Run API Design].
+
+== Running Synchronously with `run_sync`
+
+A coroutine written in terms of `ContextAwaitable` streams or sinks is neither inherently synchronous nor inherently asynchronous - its execution mode comes from the leaf objects at the end of the chain and how you launch it.
+When every leaf completes inline without suspending, cpp:run_sync[] (`<boost/capy/ex/run_sync.hpp>`) runs the coroutine straight through on the calling stack, returns `T` directly (or `void` for `task<void>`), and rethrows any unhandled exception:
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=run_sync_basic,indent=0]
+----
+
+This lets a protocol, parser, or serializer library write its algorithm once as a `task` and expose both an asynchronous coroutine interface and a plain synchronous function without duplicating the implementation.
+Wrap a synchronous sink or stream with cpp:immediate[] (or cpp:ready[]) so `await_ready()` returns `true` and skips suspension altogether:
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=run_sync_sink,indent=0]
+----
+
+[source,cpp]
+----
+include::example$snippets/4c_launching.cpp[tag=run_sync_call,indent=0]
+----
+
+The same works through type-erased cpp:any_read_stream[], cpp:any_write_stream[], and cpp:any_stream[], because their vtables forward `await_ready()` directly.
+See `example/sync-and-async/` for a complete program running one compiled coroutine over `any_stream&` via both `run_sync` and `run_async`.
+
+cpp:run_sync[] also accepts an optional `std::stop_token`, `std::pmr::memory_resource*`, or standard `Allocator` (using the same two-call `run_sync(...)(my_task())` order so the frame allocator is active before `my_task()` allocates its frame).
+
+WARNING: `run_sync` is strictly for synchronous leaf operations ("sync over sync"), never for waiting on asynchronous sockets or thread pools ("sync over async"). It binds the chain to cpp:sync_executor[] on cpp:get_sync_context[]: calling `post()` throws `std::system_error` with cpp:error::async_not_supported[error::async_not_supported] (calling `std::terminate()` inside `noexcept` suspension points such as `when_all` or `run(ex)`), and any awaitable that returns to `run_sync` while still suspended also calls `std::terminate()`. To block a unit test while driving real asynchronous tasks on a queue, use xref:3.guide/3f.testing.adoc#_driving_coroutines_synchronously_with_run_blocking[`test::run_blocking`] instead.
 
 == Thread Pools and Work Counting
 

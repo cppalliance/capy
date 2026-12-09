@@ -14,8 +14,10 @@
 #include "../doc_warnings.hpp"
 
 #include <boost/capy/task.hpp>
+#include <boost/capy/ex/immediate.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/ex/this_coro.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 
@@ -23,6 +25,8 @@
 #include <exception>
 #include <iostream>
 #include <stop_token>
+#include <string>
+#include <string_view>
 #include <thread>
 
 #include "test_suite.hpp"
@@ -40,6 +44,41 @@ capy::task<int> expensive_computation()
 {
     co_return 6 * 7;
 }
+
+// tag::run_sync_sink[]
+struct sync_sink
+{
+    std::string out;
+
+    void write(std::string_view sv) { out.append(sv); }
+    void flush() {}
+};
+
+struct sync_sink_adapter
+{
+    sync_sink* sink_;
+
+    capy::immediate<void> write(std::string_view sv)
+    {
+        sink_->write(sv);
+        return {};
+    }
+
+    capy::immediate<void> flush()
+    {
+        sink_->flush();
+        return {};
+    }
+};
+
+template<class Sink>
+capy::task<void> render_greeting(Sink& sink, std::string_view name)
+{
+    co_await sink.write("Hello, ");
+    co_await sink.write(name);
+    co_await sink.flush();
+}
+// end::run_sync_sink[]
 
 // tag::run_hop[]
 capy::task<int> compute_on_pool(capy::thread_pool& pool)
@@ -225,6 +264,22 @@ struct launching_test
     }
 
     void
+    testRunSync()
+    {
+        // tag::run_sync_basic[]
+        int value = capy::run_sync()(compute());
+        // end::run_sync_basic[]
+        BOOST_TEST_EQ(value, 42);
+
+        // tag::run_sync_call[]
+        sync_sink raw;
+        sync_sink_adapter wrapped{&raw};
+        capy::run_sync()(render_greeting(wrapped, "Capy"));
+        // end::run_sync_call[]
+        BOOST_TEST_EQ(raw.out, "Hello, Capy");
+    }
+
+    void
     run()
     {
         testHandlerOverloads();
@@ -233,6 +288,7 @@ struct launching_test
         testInheritToken();
         testOverrideToken();
         testHandlerThreading();
+        testRunSync();
     }
 };
 

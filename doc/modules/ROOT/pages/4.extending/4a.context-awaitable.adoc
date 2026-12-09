@@ -123,7 +123,7 @@ include::example$snippets/4e_context_awaitable.cpp[tag=my_awaitable]
 Follow these three rules for every suspending awaitable:
 
 1. *Store `await_context const*`, never a value copy.* The segment starter keeps `*env` valid until the coroutine resumes or unwinds.
-2. *Park via `env->park(h)` and hold the `coro_chain`.* Keeping the `coro_chain` inside the awaitable (or moving it into the pending I/O operation) guarantees RAII cleanup: if the operation or execution context is destroyed before completion, `~coro_chain()` unwinds the entire coroutine chain from its root.
+2. *Park via `env->park(h)` and hold the `coro_chain`.* Keeping the `coro_chain` inside the awaitable (or moving it into the pending I/O operation) guarantees RAII cleanup: if the operation or execution context is destroyed before completion, `~coro_chain()` unwinds the entire coroutine chain from its root. (If your awaitable submits directly to an OS reactor without calling `env->executor.post` during `await_suspend`, check `env->executor.context().target<capy::sync_context>() != nullptr` first and complete immediately with cpp:error::async_not_supported[error::async_not_supported] so a caller using cpp:run_sync[] receives `std::errc::operation_not_supported` instead of suspending without a reactor.)
 3. *Post completions through `env->executor`.* When `on_completion()` fires from a backend thread or reactor callback, move `chain_` into `env_->executor.post(std::move(chain_))` so the caller always resumes on its bound executor.
 
 Here is a self-contained runnable example showing the awaitable in action inside `run_async`:

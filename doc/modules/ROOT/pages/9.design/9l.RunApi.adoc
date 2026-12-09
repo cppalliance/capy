@@ -1,6 +1,6 @@
 = Run API Design
 
-Capy provides two task launchers: cpp:run_async[] (fire-and-forget from non-coroutine code, calling `std::terminate` on unhandled exceptions) and cpp:run[] (awaitable inside a coroutine to switch executors, stop tokens, or allocators). Both use a deliberate two-phase call syntax, `f(ex)(task)`, dictated by when {cpp}20 allocates coroutine frames.
+Capy provides three task launchers: cpp:run_async[] (fire-and-forget from non-coroutine code onto an executor), cpp:run_sync[] (direct inline execution from non-coroutine code when all leaf operations are synchronous), and cpp:run[] (awaitable inside a coroutine to switch executors, stop tokens, or allocators). All three use a deliberate two-phase call syntax, `f(...)(task)`, dictated by when {cpp}20 allocates coroutine frames.
 
 [source,cpp]
 ----
@@ -39,6 +39,12 @@ include::example$snippets/9l_run_api.cpp[tag=operator_new,indent=0]
 `co_await run(ex)(task)` uses the same two-phase order inside coroutines, with one extra lifetime requirement: the temporary wrapper is destroyed before `co_await` suspends the caller, taking its `frame_memory_resource` with it. To keep the allocator alive for the child's execution, `operator()` stores a copy of the allocator inside the returned awaitable; standard allocator copies are equivalent for deallocation.
 
 In `std::execution` (P2300), an operation queries its receiver after `connect()`, after a coroutine frame already exists; see xref:9.design/9q.WhyNotStdExecution.adoc#frame-allocation[Why Not std::execution?] for how the two models compare.
+
+== The `run_sync` Variant
+
+Middleware and protocol libraries often want one coroutine implementation to serve both asynchronous callers and ordinary synchronous callers without spinning up an event loop, mutex, or condition variable. `run_sync(...)(task)` uses the same two-phase evaluation order to install the thread-local frame allocator (defaulting to cpp:get_recycling_memory_resource[]) before `task` allocates its frame, while keeping its synthetic `frame_cb` root state directly on the calling stack with zero root heap allocation.
+
+Because `run_sync` completes before `operator()` returns, it needs no completion handler overloads: `operator()` returns `awaitable_result_t<Task>` directly and rethrows any unhandled exception captured by the promise. To prevent accidental "sync-over-async" misuse, `run_sync` binds the chain to cpp:sync_executor[] on cpp:get_sync_context[]. Deferred `post()` calls throw `std::system_error` with cpp:error::async_not_supported[error::async_not_supported] (terminating inside `noexcept` coroutine suspension points), downstream reactor awaitables can check `env->executor.context().target<capy::sync_context>() != nullptr` to fail before touching the kernel, and any awaitable that returns to `run_sync` still suspended triggers `std::terminate`.
 
 == Why Builder Syntax Was Rejected
 
