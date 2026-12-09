@@ -21,6 +21,7 @@
 #include "test/unit/test_helpers.hpp"
 
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
@@ -28,6 +29,8 @@
 namespace boost {
 namespace capy {
 
+static_assert(ContextAwaitable<immediate<>>);
+static_assert(ContextAwaitable<immediate<void>>);
 static_assert(ContextAwaitable<immediate<int>>);
 static_assert(ContextAwaitable<immediate<results<>>>);
 static_assert(ContextAwaitable<immediate<results<std::size_t>>>);
@@ -37,6 +40,17 @@ struct immediate_test
     void
     testAwaitReady()
     {
+        // immediate<void> and immediate<> are always ready
+        {
+            constexpr immediate<void> im{};
+            static_assert(im.await_ready());
+            BOOST_TEST(im.await_ready());
+
+            constexpr immediate<> im_default{};
+            static_assert(im_default.await_ready());
+            BOOST_TEST(im_default.await_ready());
+        }
+
         // immediate<int> is always ready
         {
             immediate<int> im{42};
@@ -59,6 +73,19 @@ struct immediate_test
     void
     testAwaitResume()
     {
+        // immediate<void> completes with void
+        {
+            immediate<void> im{};
+            static_assert(std::is_void_v<decltype(im.await_resume())>);
+            static_assert(noexcept(im.await_resume()));
+            im.await_resume();
+
+            immediate<void> const cim{};
+            static_assert(std::is_void_v<decltype(cim.await_resume())>);
+            static_assert(noexcept(cim.await_resume()));
+            cim.await_resume();
+        }
+
         // immediate<int> returns value
         {
             immediate<int> im{42};
@@ -90,6 +117,18 @@ struct immediate_test
     void
     testCoAwait()
     {
+        // co_await immediate<void>
+        {
+            bool reached = false;
+            auto coro = [&]() -> task<void> {
+                co_await immediate<void>{};
+                co_await immediate<>{};
+                reached = true;
+            };
+            test::run_blocking()(coro());
+            BOOST_TEST(reached);
+        }
+
         // co_await immediate<int>
         {
             auto coro = []() -> task<int> {
@@ -400,12 +439,61 @@ struct immediate_test
     }
 
     void
+    testVoidSyncSinkPattern()
+    {
+        struct sync_sink
+        {
+            std::string out_;
+            int flushes_ = 0;
+
+            void write(std::string_view sv) { out_.append(sv); }
+            void flush() { ++flushes_; }
+        };
+
+        struct async_over_sync
+        {
+            sync_sink* sink_;
+
+            immediate<void> write(std::string_view sv)
+            {
+                sink_->write(sv);
+                return {};
+            }
+
+            immediate<void> flush()
+            {
+                sink_->flush();
+                return {};
+            }
+        };
+
+        sync_sink raw;
+        async_over_sync wrapped{&raw};
+
+        auto render = [&](async_over_sync& sk) -> task<void> {
+            co_await sk.write("hello, ");
+            co_await sk.write("world");
+            co_await sk.flush();
+        };
+
+        test::run_blocking()(render(wrapped));
+        BOOST_TEST_EQ(raw.out_, "hello, world");
+        BOOST_TEST_EQ(raw.flushes_, 1);
+    }
+
+    void
     testContextAwaitableProtocol()
     {
         // Test await_suspend with executor (ContextAwaitable protocol)
         {
             int dispatch_count = 0;
             test_executor ex(dispatch_count);
+
+            immediate<void> vim{};
+            await_context venv{ex, {}};
+            BOOST_TEST(vim.await_suspend(std::noop_coroutine(), &venv) ==
+                std::noop_coroutine());
+            BOOST_TEST_EQ(dispatch_count, 0);
 
             immediate<int> im{42};
             BOOST_TEST(im.await_ready());
@@ -498,6 +586,7 @@ struct immediate_test
         testReadyWithError();
         testReadyWithErrorEnum();
         testWriteSinkPattern();
+        testVoidSyncSinkPattern();
         testContextAwaitableProtocol();
         testMoveSemantics();
         testThrowingCopy();

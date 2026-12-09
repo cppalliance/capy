@@ -41,11 +41,11 @@ namespace capy {
     @par !example example_2
 
 
-    @tparam T The result type to wrap.
+    @tparam T The result type to wrap, or `void` for no value.
 
     @see @ref ready, @ref results
 */
-template<class T>
+template<class T = void>
 struct immediate
 {
     /** The wrapped value. */
@@ -112,6 +112,55 @@ struct immediate
     await_resume() const noexcept
     {
         return value_;
+    }
+};
+
+/** Complete a `co_await` at once with no value.
+
+    Specializes @ref immediate for `void` so synchronous operations with
+    no return value satisfy @ref ContextAwaitable without allocating a
+    coroutine frame. `await_ready()` always returns `true`, so the
+    awaiting coroutine never suspends.
+
+    @see @ref ready, @ref results
+*/
+template<>
+struct immediate<void>
+{
+    /** Check readiness; always `true`.
+
+        The awaiting coroutine does not suspend, and `await_suspend` is
+        never called.
+
+        @return Always `true`.
+    */
+    constexpr bool
+    await_ready() const noexcept
+    {
+        return true;
+    }
+
+    /** Satisfy @ref ContextAwaitable; never called, since `await_ready` is `true`.
+
+        @param h The coroutine handle (unused).
+        @param env The execution environment (unused).
+
+        @return `std::noop_coroutine()`.
+    */
+    std::coroutine_handle<>
+    await_suspend(
+        std::coroutine_handle<> h,
+        await_context const* env) const noexcept
+    {
+        (void)h;
+        (void)env;
+        return std::noop_coroutine();
+    }
+
+    /** Complete the `co_await` expression with no value. */
+    constexpr void
+    await_resume() const noexcept
+    {
     }
 };
 

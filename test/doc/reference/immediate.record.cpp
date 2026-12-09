@@ -62,6 +62,12 @@ struct my_sync_sink
     {
         return {{}};
     }
+
+    capy::immediate<void>
+    flush()
+    {
+        return {};
+    }
 };
 // end::example_2[]
 } // namespace ex_2

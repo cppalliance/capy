@@ -74,7 +74,7 @@ cpp:AwaitSuspendResult[] matches the exact return types {cpp}20 allows from `awa
 
 TIP: Prefer returning `std::coroutine_handle<>` whenever your `await_suspend` may delegate to `env->executor.dispatch(...)`. Because `dispatch` returns a `std::coroutine_handle<>` (either `c.release_handle()` for inline symmetric transfer or `std::noop_coroutine()` when queued), a `void`-returning `await_suspend` cannot forward that handle directly.
 
-When a synchronous helper needs to satisfy `ContextAwaitable` without allocating a frame, `<boost/capy/ex/immediate.hpp>` provides cpp:immediate[immediate<T>] and the cpp:ready[] factory functions.
+When a synchronous helper needs to satisfy `ContextAwaitable` without allocating a frame, `<boost/capy/ex/immediate.hpp>` provides cpp:immediate[immediate<T>] (including `immediate<void>` / `immediate<>` for void operations) and the cpp:ready[] factory functions.
 Their `await_ready()` always returns `true`, so `await_suspend` is never called and the caller never suspends.
 
 == Inside `await_context` and `this_coro`
