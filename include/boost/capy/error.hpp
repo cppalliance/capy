@@ -25,10 +25,10 @@ namespace capy {
 
     @warning Callers must never compare received `error_code` values
     directly against this enum. Always compare against the portable
-    @ref cond error conditions instead. These enum values are
-    implementation details subject to change. The exception is
-    `test_failure`, which has no @ref cond equivalent and is compared
-    directly.
+    @ref cond error conditions or standard `std::errc` conditions
+    instead. These enum values are implementation details subject to
+    change. The exception is `test_failure`, which has no condition
+    equivalent and is compared directly.
 
     @see @ref cond, @ref make_error_code
 */
@@ -48,7 +48,12 @@ enum class error
     stream_truncated,
 
     /// Operation timed out. Compare with `cond::timeout`.
-    timeout
+    timeout,
+
+    /// Asynchronous operation attempted on a synchronous context.
+    /// Compare with `std::errc::operation_not_supported` or
+    /// `std::errc::not_supported`.
+    async_not_supported
 };
 
 } // capy

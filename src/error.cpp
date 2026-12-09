@@ -39,27 +39,44 @@ struct error_cat_type final
         case error::test_failure: return "test failure";
         case error::stream_truncated: return "stream truncated";
         case error::timeout: return "timeout";
+        case error::async_not_supported: return "async operation not supported";
         default:
             return "unknown";
         }
     }
 
     // Map each capy error code to its canonical portable condition.
-    // canceled and timeout have standard equivalents, so they map to the
-    // generic conditions rather than capy's own cond enumerators; this is
-    // what lets, e.g., error::canceled compare equal to
-    // std::errc::operation_canceled.
+    // canceled, timeout, and async_not_supported have standard equivalents,
+    // so they map to the generic conditions rather than capy's own cond
+    // enumerators; this is what lets, e.g., error::canceled compare equal
+    // to std::errc::operation_canceled and error::async_not_supported
+    // default to std::errc::operation_not_supported.
     std::error_condition default_error_condition(int code) const noexcept override
     {
         switch(static_cast<error>(code))
         {
-        case error::eof:              return make_error_condition(cond::eof);
-        case error::canceled:         return std::make_error_condition(std::errc::operation_canceled);
-        case error::stream_truncated: return make_error_condition(cond::stream_truncated);
-        case error::timeout:          return std::make_error_condition(std::errc::timed_out);
+        case error::eof:                 return make_error_condition(cond::eof);
+        case error::canceled:            return std::make_error_condition(std::errc::operation_canceled);
+        case error::stream_truncated:    return make_error_condition(cond::stream_truncated);
+        case error::timeout:             return std::make_error_condition(std::errc::timed_out);
+        case error::async_not_supported: return std::make_error_condition(std::errc::operation_not_supported);
         case error::test_failure:
-        default:                      return std::error_condition(code, *this);
+        default:                         return std::error_condition(code, *this);
         }
+    }
+
+    using std::error_category::equivalent;
+
+    // On platforms where EOPNOTSUPP and ENOTSUP have distinct values
+    // (such as Windows and macOS), also match std::errc::not_supported.
+    bool equivalent(
+        int code,
+        std::error_condition const& condition) const noexcept override
+    {
+        if(static_cast<error>(code) == error::async_not_supported &&
+            condition == std::make_error_condition(std::errc::not_supported))
+            return true;
+        return default_error_condition(code) == condition;
     }
 };
 
