@@ -12,6 +12,7 @@
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/system_context.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
@@ -88,6 +89,9 @@ struct cxx17_lib_to_cxx20_test
         int out = 0;
         test::run_blocking([&](int v) { out = v; })(add_one(99));
         BOOST_TEST_EQ(out, 100);
+
+        BOOST_TEST_EQ(run_sync()(add_one(20)), 21);
+        BOOST_TEST(get_sync_context().target<sync_context>() != nullptr);
 
         auto* mr = get_recycling_memory_resource();
         BOOST_TEST(mr != nullptr);

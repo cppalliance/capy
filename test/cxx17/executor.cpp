@@ -11,6 +11,7 @@
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/system_context.hpp>
 #include <boost/capy/ex/thread_pool.hpp>

@@ -12,6 +12,7 @@
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/task.hpp>
@@ -40,6 +41,12 @@ cxx17_make_executor_ref(thread_pool::executor_type const& ex) noexcept;
 
 any_executor
 cxx17_make_any_executor(thread_pool::executor_type const& ex);
+
+executor_ref
+cxx17_make_sync_executor_ref(sync_executor const& ex) noexcept;
+
+any_executor
+cxx17_make_sync_any_executor();
 
 } // namespace cross_test
 
@@ -121,6 +128,15 @@ struct cxx20_lib_to_cxx17_test
         pool.join();
         BOOST_TEST_EQ(count.load(), 6);
         BOOST_TEST_EQ(coro_sum.load(), 15 + 17 + 19);
+
+        sync_executor sex = get_sync_context().get_executor();
+        executor_ref ser_from_17 = cross_test::cxx17_make_sync_executor_ref(sex);
+        any_executor sae_from_17 = cross_test::cxx17_make_sync_any_executor();
+        BOOST_TEST(ser_from_17 == executor_ref(sex));
+        BOOST_TEST(sae_from_17 == any_executor(sex));
+        BOOST_TEST(ser_from_17.context().target<sync_context>() != nullptr);
+        BOOST_TEST(sae_from_17.context().target<sync_context>() != nullptr);
+        BOOST_TEST_EQ(run_sync()(bump_task(32)), 42);
     }
 
     void

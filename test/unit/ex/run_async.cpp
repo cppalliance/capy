@@ -62,26 +62,27 @@
 
 namespace boost {
 namespace capy {
+namespace {
 
 //----------------------------------------------------------
 // Test Executors
 //----------------------------------------------------------
 
 /// Synchronous executor - executes inline.
-struct sync_executor
+struct inline_test_executor
 {
     int* dispatch_count_ = nullptr;
     test_io_context* ctx_ = nullptr;
     static test_io_context default_ctx_;
 
-    sync_executor() = default;
+    inline_test_executor() = default;
 
-    explicit sync_executor(int& count)
+    explicit inline_test_executor(int& count)
         : dispatch_count_(&count)
     {
     }
 
-    bool operator==(sync_executor const& other) const noexcept
+    bool operator==(inline_test_executor const& other) const noexcept
     {
         return dispatch_count_ == other.dispatch_count_;
     }
@@ -107,9 +108,9 @@ struct sync_executor
     }
 };
 
-test_io_context sync_executor::default_ctx_;
+test_io_context inline_test_executor::default_ctx_;
 
-static_assert(Executor<sync_executor>);
+static_assert(Executor<inline_test_executor>);
 
 /// Queuing executor - queues for manual execution.
 struct queue_executor
@@ -152,6 +153,7 @@ test_io_context queue_executor::default_ctx_;
 
 static_assert(Executor<queue_executor>);
 
+} // namespace
 } // namespace capy
 } // namespace boost
 
@@ -482,7 +484,7 @@ struct run_async_test
     {
         // Fire and forget - result discarded
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         
         run_async(d)(returns_int());
         BOOST_TEST_EQ(dispatch_count, 1);
@@ -492,7 +494,7 @@ struct run_async_test
     testResultHandler()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&](int v) { result = v; })(returns_int());
@@ -507,7 +509,7 @@ struct run_async_test
         // The value-type allocator overload wraps the allocator in a
         // frame_memory_resource and uses the allocating trampoline.
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, std::allocator<std::byte>{},
@@ -526,7 +528,7 @@ struct run_async_test
         skew_resource skewed;
         address_log log(&skewed);
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, std::pmr::polymorphic_allocator<std::byte>(&log),
@@ -546,7 +548,7 @@ struct run_async_test
         skew_resource skewed;
         address_log log(&skewed);
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, &log, [&](int v) { result = v; })(returns_int());
@@ -567,7 +569,7 @@ struct run_async_test
         allocator_copies.clear();
         allocator_blocks.clear();
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, overaligned_allocator<std::byte>{},
@@ -591,7 +593,7 @@ struct run_async_test
         // Value-allocator trampoline routing a task exception to the
         // error handler.
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool error_called = false;
 
         run_async(d, std::allocator<std::byte>{},
@@ -608,7 +610,7 @@ struct run_async_test
     testVoidTaskResultHandler()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool called = false;
 
         run_async(d, [&]() { called = true; })(returns_void());
@@ -621,7 +623,7 @@ struct run_async_test
     testDualHandlers()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
         bool error_called = false;
 
@@ -638,7 +640,7 @@ struct run_async_test
     testOverloadedHandler()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
         bool exception_handled = false;
 
@@ -705,14 +707,14 @@ struct run_async_test
         // No handler + throwing task: default handler rethrows -> terminate.
         BOOST_TEST(terminates([] {
             int dc = 0;
-            sync_executor d(dc);
+            inline_test_executor d(dc);
             run_async(d)(throws_exception());
         }));
 
         // Error handler rethrows -> escapes the handler -> terminate.
         BOOST_TEST(terminates([] {
             int dc = 0;
-            sync_executor d(dc);
+            inline_test_executor d(dc);
             run_async(d,
                 [](int) {},
                 [](std::exception_ptr ep) { std::rethrow_exception(ep); }
@@ -725,7 +727,7 @@ struct run_async_test
     testErrorHandlerReceivesException()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool success_called = false;
         bool error_called = false;
 
@@ -745,7 +747,7 @@ struct run_async_test
     testOverloadedHandlerException()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool got_value = false;
         bool got_exception = false;
 
@@ -778,7 +780,7 @@ struct run_async_test
     testStopTokenPropagation()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool result = true;
 
         std::stop_source source;
@@ -794,7 +796,7 @@ struct run_async_test
     testCancellationVisible()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool result = false;
 
         std::stop_source source;
@@ -861,7 +863,7 @@ struct run_async_test
     testAllocatorPropagation()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool result = false;
 
         run_async(d, [&](bool v) { result = v; })(
@@ -881,7 +883,7 @@ struct run_async_test
     testDerivedResourcePointer()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         std::pmr::monotonic_buffer_resource arena;
         bool ran = false;
 
@@ -905,7 +907,7 @@ struct run_async_test
     testSyncDispatcherBasic()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&](int v) { result = v; })(returns_int());
@@ -925,7 +927,7 @@ struct run_async_test
     testSyncDispatcherNested()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&](int v) { result = v; })(nested_task());
@@ -937,7 +939,7 @@ struct run_async_test
     testSyncDispatcherException()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool error_called = false;
 
         run_async(d,
@@ -1015,7 +1017,7 @@ struct run_async_test
     testLambdaHandlers()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         auto lambda = [&result](int v) { result = v; };
@@ -1028,7 +1030,7 @@ struct run_async_test
     testGenericLambda()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&result](auto v) {
@@ -1043,7 +1045,7 @@ struct run_async_test
     testStatefulHandlers()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         
         struct counter
         {
@@ -1071,7 +1073,7 @@ struct run_async_test
     testImmediateCompletion()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&](int v) { result = v; })(immediate_return());
@@ -1083,7 +1085,7 @@ struct run_async_test
     testEmptyStopToken()
     {
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         // Default-constructed stop_token
@@ -1114,7 +1116,7 @@ struct run_async_test
     {
         // Proves run_async works with any ContextRunnable, not just capy::task
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         int result = 0;
 
         run_async(d, [&](int v) { result = v; })(custom_returns_int());
@@ -1128,7 +1130,7 @@ struct run_async_test
     {
         // Proves run_async works with void custom tasks
         int dispatch_count = 0;
-        sync_executor d(dispatch_count);
+        inline_test_executor d(dispatch_count);
         bool called = false;
 
         run_async(d, [&]() { called = true; })(custom_returns_void());
@@ -1245,7 +1247,7 @@ struct run_async_test
             alloc_counts counts;
             {
                 int dc = 0;
-                sync_executor ex(dc);
+                inline_test_executor ex(dc);
                 run_async(ex, poisoning_allocator<std::byte>(counts),
                     [&](int v) {
                         seen = get_current_frame_allocator();

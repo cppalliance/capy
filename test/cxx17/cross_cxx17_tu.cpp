@@ -11,6 +11,7 @@
 #include <boost/capy/ex/any_executor.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/executor_ref.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/ex/strand.hpp>
 #include <boost/capy/ex/thread_pool.hpp>
 #include <boost/capy/ex/work.hpp>
@@ -98,6 +99,18 @@ any_executor
 cxx17_make_any_executor(thread_pool::executor_type const& ex)
 {
     return any_executor(ex);
+}
+
+executor_ref
+cxx17_make_sync_executor_ref(sync_executor const& ex) noexcept
+{
+    return executor_ref(ex);
+}
+
+any_executor
+cxx17_make_sync_any_executor()
+{
+    return any_executor(get_sync_context().get_executor());
 }
 
 } // namespace cross_test
