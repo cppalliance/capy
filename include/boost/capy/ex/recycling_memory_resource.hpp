@@ -204,7 +204,7 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     allocate_pooled(std::size_t bytes)
     {
         if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
-            return detail::aligned_allocate(bytes, detail::frame_alignment);
+            return allocate_oversized(bytes, detail::frame_alignment);
         std::size_t idx = class_index_for(bytes);
         if(auto* p = local().buckets[idx].pop())
             return p;
@@ -214,9 +214,12 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     BOOST_CAPY_FORCEINLINE void
     deallocate_pooled(void* p, std::size_t bytes) noexcept
     {
+        // Out of line: GCC 15 flags a global delete inlined into a
+        // coroutine frame's destroy as mismatched with the frame's
+        // class-specific operator new (-Wmismatched-new-delete).
         if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
         {
-            detail::aligned_deallocate(p, detail::frame_alignment);
+            deallocate_oversized(p, bytes, detail::frame_alignment);
             return;
         }
         std::size_t idx = class_index_for(bytes);
