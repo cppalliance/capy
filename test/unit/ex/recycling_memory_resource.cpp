@@ -556,10 +556,19 @@ public:
             {
                 for(std::size_t bytes : sizes)
                 {
-                    void* b = mr.allocate(bytes, align);
-                    BOOST_TEST_EQ(misalignment(b, align), 0u);
-                    BOOST_TEST_NE(b, cached);
-                    mr.deallocate(b, bytes, align);
+                    // Every pairing of the virtual and fast entry points.
+                    for(int mix = 0; mix < 4; ++mix)
+                    {
+                        void* b = (mix & 1)
+                            ? mr.allocate_fast(bytes, align)
+                            : mr.allocate(bytes, align);
+                        BOOST_TEST_EQ(misalignment(b, align), 0u);
+                        BOOST_TEST_NE(b, cached);
+                        if(mix & 2)
+                            mr.deallocate_fast(b, bytes, align);
+                        else
+                            mr.deallocate(b, bytes, align);
+                    }
                 }
             }
 
