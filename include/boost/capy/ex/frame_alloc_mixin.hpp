@@ -125,7 +125,8 @@ struct frame_alloc_mixin
     */
     static void operator delete(void* ptr, std::size_t size) noexcept
     {
-        if(!ptr) [[unlikely]]
+        // No [[unlikely]]: Apple clang would outline the pooled free.
+        if(!ptr)
             return;
 
         static auto* const rmr = get_recycling_memory_resource();
@@ -157,7 +158,8 @@ struct process_frame_mixin
 
     static void operator delete(void* ptr, std::size_t size) noexcept
     {
-        if(!ptr) [[unlikely]]
+        // No [[unlikely]]: Apple clang would outline the pooled free.
+        if(!ptr)
             return;
 
         static_cast<recycling_memory_resource*>(

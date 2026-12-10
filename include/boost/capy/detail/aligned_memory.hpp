@@ -31,6 +31,16 @@ max_align(std::size_t a, std::size_t b) noexcept
     return a > b ? a : b;
 }
 
+/** The alignment capy requests for every coroutine frame.
+
+    The compiler assumes a frame's `operator new` returns memory
+    aligned to `__STDCPP_DEFAULT_NEW_ALIGNMENT__`. On some targets,
+    such as MSVC and Apple arm64, that is 16 while
+    `alignof(std::max_align_t)` is only 8.
+*/
+inline constexpr std::size_t frame_alignment = max_align(
+    __STDCPP_DEFAULT_NEW_ALIGNMENT__, alignof(std::max_align_t));
+
 inline void*
 aligned_allocate(std::size_t size, std::size_t align)
 {
