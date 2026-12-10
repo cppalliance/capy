@@ -14,6 +14,7 @@ target_link_libraries(
 target_include_directories(
     boost_capy_tests_cxx17 PRIVATE
     ../../include)
+boost_capy_warnings_as_errors(boost_capy_tests_cxx17)
 set_target_properties(
     boost_capy_tests_cxx17 PROPERTIES
     CXX_STANDARD 17
