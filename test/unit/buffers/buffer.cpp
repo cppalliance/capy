@@ -141,6 +141,31 @@ struct user_buffer
     user_buffer& operator=(user_buffer const&) = delete;
 };
 
+// Not a sequence itself, but adapts any of them, the way a type-erasing
+// parameter does. Copying it deduces the converting constructor with
+// BS = adapts_seq, whose constraint must then fail on the shape of the
+// type, before it gets to copy_constructible<adapts_seq>, which is the
+// question being decided.
+struct adapts_seq
+{
+    void const* p = nullptr;
+
+    adapts_seq() = default;
+
+    template<ConstBufferSequence BS>
+    adapts_seq(BS const& bs) noexcept : p(&bs) {}
+};
+
+struct adapts_mut_seq
+{
+    void const* p = nullptr;
+
+    adapts_mut_seq() = default;
+
+    template<MutableBufferSequence BS>
+    adapts_mut_seq(BS const& bs) noexcept : p(&bs) {}
+};
+
 } // namespace
 
 static_assert(  ConstBuffer<const_buffer>);
@@ -168,6 +193,10 @@ static_assert(! ConstBufferSequence<non_const_mut_seq>);
 static_assert(! MutableBufferSequence<non_const_mut_seq>);
 static_assert(! std::invocable<decltype(buffer_sequence_begin), non_const_seq const&>);
 static_assert(! std::invocable<decltype(buffer_sequence_end), non_const_seq const&>);
+static_assert(  std::copy_constructible<adapts_seq>);
+static_assert(! ConstBufferSequence<adapts_seq>);
+static_assert(  std::copy_constructible<adapts_mut_seq>);
+static_assert(! MutableBufferSequence<adapts_mut_seq>);
 static_assert(  ConstBufferSequence<converts_to_both>);
 static_assert(  MutableBufferSequence<converts_to_both>);
 static_assert(  MutableBufferSequence<std::array<converts_to_both, 2>>);

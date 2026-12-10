@@ -516,7 +516,6 @@ constexpr struct
 // tag::const_buffer_sequence_concept[]
 template<typename T>
 concept ConstBufferSequence =
-    std::copy_constructible<T> &&
     requires(T const& t)
     {
         { buffer_sequence_begin(t) } -> std::bidirectional_iterator;
@@ -527,7 +526,8 @@ concept ConstBufferSequence =
         requires std::convertible_to<
             std::iter_reference_t<decltype(buffer_sequence_begin(t))>,
             const_buffer>;
-    };
+    } &&
+    std::copy_constructible<T>;
 // end::const_buffer_sequence_concept[]
 
 /** Type recognized by the library as a _sequence_ of buffers with mutable access to data: either a type modelling @ref MutableBuffer or a range thereof.
