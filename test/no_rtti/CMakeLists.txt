@@ -10,6 +10,7 @@
 # Built with RTTI disabled. The capy library it links is not, which is
 # why any_executor.cpp may only type-erase executor types it defines.
 add_executable(boost_capy_tests_no_rtti any_executor.cpp)
+boost_capy_warnings_as_errors(boost_capy_tests_no_rtti)
 target_link_libraries(
     boost_capy_tests_no_rtti PRIVATE
     Boost::capy_test_suite_main

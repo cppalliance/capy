@@ -24,6 +24,15 @@ target_link_libraries(
     Boost::capy)
 
 target_include_directories(boost_capy_tests PRIVATE . ../../)
+boost_capy_warnings_as_errors(boost_capy_tests)
+
+# GCC's coroutine lowering hides the initialization of the temporary
+# behind `auto [a, b] = make_stream_pair(f)`, so -Wmaybe-uninitialized
+# misfires there; the Jamfile carries the same exemption.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(test/stream.cpp
+        PROPERTIES COMPILE_OPTIONS -Wno-maybe-uninitialized)
+endif()
 
 if(TARGET Boost::asio)
     target_link_libraries(boost_capy_tests PRIVATE Boost::asio)

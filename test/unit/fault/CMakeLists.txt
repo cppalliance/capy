@@ -23,6 +23,7 @@ target_link_libraries(boost_capy_fault_tests PRIVATE
     Boost::capy_test_suite_main
     Boost::capy
     ${CMAKE_DL_LIBS})
+boost_capy_warnings_as_errors(boost_capy_fault_tests)
 
 # Interposition only works if the shadows land in the executable's
 # dynamic symbol table. A superproject that builds everything with
