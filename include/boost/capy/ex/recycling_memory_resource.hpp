@@ -13,7 +13,6 @@
 
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/aligned_memory.hpp>
-#include <boost/capy/detail/frame_memory_resource.hpp>
 
 #if BOOST_CAPY_CXX_VERSION >= 202002L
 # include <bit>
@@ -195,7 +194,51 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     static std::mutex& global_mutex() noexcept;
 
     void* allocate_slow(std::size_t rounded, std::size_t idx);
-    void deallocate_slow(void* p, std::size_t idx);
+
+    // Cold part of deallocate_pooled: arming, decay, full bucket, global.
+    BOOST_CAPY_NOINLINE static void deallocate_slow(
+        pool& lp, void* p, std::size_t idx) noexcept;
+
+    // The caller has checked the alignment.
+    BOOST_CAPY_FORCEINLINE void*
+    allocate_pooled(std::size_t bytes)
+    {
+        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
+            return detail::aligned_allocate(bytes, detail::frame_alignment);
+        std::size_t idx = class_index_for(bytes);
+        if(auto* p = local().buckets[idx].pop())
+            return p;
+        return allocate_slow(min_class_size << idx, idx);
+    }
+
+    BOOST_CAPY_FORCEINLINE void
+    deallocate_pooled(void* p, std::size_t bytes) noexcept
+    {
+        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
+        {
+            detail::aligned_deallocate(p, detail::frame_alignment);
+            return;
+        }
+        std::size_t idx = class_index_for(bytes);
+        auto& lp = local();
+        std::size_t const arrivals = lp.arrivals + 1;
+        if(lp.cleanup_state == 1 &&
+            arrivals < decay_period &&
+            lp.buckets[idx].push(p, bucket_capacity(idx)))
+        {
+            lp.arrivals = arrivals;
+            return;
+        }
+        deallocate_slow(lp, p, idx);
+    }
+
+    // Requests too large or too aligned for the pools.
+    BOOST_CAPY_NOINLINE void*
+    allocate_oversized(std::size_t bytes, std::size_t alignment);
+
+    BOOST_CAPY_NOINLINE void
+    deallocate_oversized(
+        void* p, std::size_t bytes, std::size_t alignment) noexcept;
 
     // Move half of each bucket's idle blocks to the global pool, or
     // release them when it has no room. Halving, rather than emptying,
@@ -203,8 +246,8 @@ class BOOST_CAPY_DECL recycling_memory_resource : public std::pmr::memory_resour
     static void decay(pool& lp) noexcept;
 
     // Register a thread-exit callback that drains this thread's local
-    // pool back to the OS. Called only off the hot path: unconditionally
-    // from the slow paths, and from deallocate_fast while cleanup_state != 1.
+    // pool back to the OS. Called only off the hot path: from
+    // allocate_slow, and from deallocate_slow while cleanup_state != 1.
     // Returns false once that callback has run: nothing drains the local
     // pool after it, so frees must bypass it.
     static bool arm_thread_cleanup(pool& lp) noexcept;
@@ -242,18 +285,13 @@ public:
 
         @return A pointer to a block of at least `bytes` bytes.
     */
-    void*
+    BOOST_CAPY_FORCEINLINE void*
     allocate_fast(std::size_t bytes, std::size_t alignment)
     {
         // Pooled blocks have the alignment frames request.
         if(alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
-            return ::operator new(bytes, std::align_val_t{alignment});
-        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
-            return detail::aligned_allocate(bytes, detail::frame_alignment);
-        std::size_t idx = class_index_for(bytes);
-        if(auto* p = local().buckets[idx].pop())
-            return p;
-        return allocate_slow(min_class_size << idx, idx);
+            return allocate_oversized(bytes, alignment);
+        return allocate_pooled(bytes);
     }
 
     /** Deallocate without virtual dispatch.
@@ -277,43 +315,21 @@ public:
         decides how the block is freed, so passing a different value
         frees it the wrong way, which is undefined behavior.
     */
-    void
+    BOOST_CAPY_FORCEINLINE void
     deallocate_fast(void* p, std::size_t bytes, std::size_t alignment)
     {
         if(alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
         {
-            ::operator delete(p, std::align_val_t{alignment});
+            deallocate_oversized(p, bytes, alignment);
             return;
         }
-        if(bytes > max_class_size) BOOST_CAPY_UNLIKELY
-        {
-            detail::aligned_deallocate(p, detail::frame_alignment);
-            return;
-        }
-        std::size_t idx = class_index_for(bytes);
-        // Arms thread-exit cleanup for any thread that caches via
-        // deallocate, including consumer threads that never hit a slow
-        // path; after that cleanup, the block bypasses the local pool.
-        auto& lp = local();
-        if(lp.cleanup_state != 1) BOOST_CAPY_UNLIKELY
-        {
-            if(!arm_thread_cleanup(lp))
-            {
-                deallocate_slow(p, idx);
-                return;
-            }
-        }
-        if(++lp.arrivals == decay_period)
-            decay(lp);
-        if(lp.buckets[idx].push(p, bucket_capacity(idx)))
-            return;
-        deallocate_slow(p, idx);
+        deallocate_pooled(p, bytes);
     }
 
 protected:
     /** Allocate through the `std::pmr::memory_resource` interface.
 
-        Forwards to @ref allocate_fast, so it has that function's contract.
+        Behaves as @ref allocate_fast, so it has that function's contract.
         Call `allocate_fast` directly to skip the virtual dispatch.
 
         @throws std::bad_alloc If the underlying `::operator new` fails.
@@ -329,7 +345,7 @@ protected:
 
     /** Deallocate through the `std::pmr::memory_resource` interface.
 
-        Forwards to @ref deallocate_fast, so it has that function's
+        Behaves as @ref deallocate_fast, so it has that function's
         contract.
 
         @param p The block to return, as obtained from this resource.

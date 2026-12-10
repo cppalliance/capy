@@ -12,6 +12,7 @@
 #define BOOST_CAPY_DETAIL_FRAME_MEMORY_RESOURCE_HPP
 
 #include <boost/capy/detail/config.hpp>
+#include <boost/capy/detail/aligned_memory.hpp>
 
 #include <cstddef>
 #include <memory>
@@ -31,19 +32,6 @@ struct has_allocator_value_type<
     T,
     std::void_t<typename T::value_type>>
     : std::true_type {};
-
-/** The alignment capy requests for every coroutine frame.
-
-    The compiler assumes a frame's `operator new` returns memory
-    aligned to `__STDCPP_DEFAULT_NEW_ALIGNMENT__`. On some targets,
-    such as MSVC and Apple arm64, that is 16 while
-    `alignof(std::max_align_t)` is only 8.
-*/
-inline constexpr std::size_t frame_alignment =
-    static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__) >
-        alignof(std::max_align_t)
-    ? static_cast<std::size_t>(__STDCPP_DEFAULT_NEW_ALIGNMENT__)
-    : alignof(std::max_align_t);
 
 /** One unit of frame storage.
 

@@ -147,8 +147,18 @@ recycling_memory_resource::allocate_slow(
 
 void
 recycling_memory_resource::deallocate_slow(
-    void* p, std::size_t idx)
+    pool& lp, void* p, std::size_t idx) noexcept
 {
+    // Arms thread-exit cleanup for any thread that caches via deallocate,
+    // including consumer threads that never allocate; after that cleanup,
+    // the block bypasses the local pool.
+    if(lp.cleanup_state == 1 || arm_thread_cleanup(lp))
+    {
+        if(++lp.arrivals >= decay_period)
+            decay(lp);
+        if(lp.buckets[idx].push(p, bucket_capacity(idx)))
+            return;
+    }
     {
         std::lock_guard<std::mutex> lock(global_mutex());
         if(!global_drained &&
@@ -233,15 +243,40 @@ recycling_memory_resource::decay(pool& lp) noexcept
 }
 
 void*
+recycling_memory_resource::allocate_oversized(
+    std::size_t bytes, std::size_t alignment)
+{
+    return detail::aligned_allocate(
+        bytes, detail::max_align(alignment, detail::frame_alignment));
+}
+
+void
+recycling_memory_resource::deallocate_oversized(
+    void* p, std::size_t, std::size_t alignment) noexcept
+{
+    detail::aligned_deallocate(
+        p, detail::max_align(alignment, detail::frame_alignment));
+}
+
+void*
 recycling_memory_resource::do_allocate(std::size_t bytes, std::size_t alignment)
 {
-    return allocate_fast(bytes, alignment);
+    if(bytes > max_class_size ||
+        alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
+        return allocate_oversized(bytes, alignment);
+    return allocate_pooled(bytes);
 }
 
 void
 recycling_memory_resource::do_deallocate(void* p, std::size_t bytes, std::size_t alignment)
 {
-    deallocate_fast(p, bytes, alignment);
+    if(bytes > max_class_size ||
+        alignment > detail::frame_alignment) BOOST_CAPY_UNLIKELY
+    {
+        deallocate_oversized(p, bytes, alignment);
+        return;
+    }
+    deallocate_pooled(p, bytes);
 }
 
 std::pmr::memory_resource*
