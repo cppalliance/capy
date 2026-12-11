@@ -685,6 +685,7 @@ struct abandon_test
         t.release();
         auto c = coro_chain::from_address(&st);
         c.reset();
+        BOOST_TEST(st.abandoned());
         BOOST_TEST_EQ(down, 1);
     }
 

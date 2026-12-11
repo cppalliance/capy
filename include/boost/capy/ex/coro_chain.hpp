@@ -434,6 +434,11 @@ public:
         has entered shutdown, no executor is bound, or an already-posted
         unwind chain is discarded again, destroys `root_` in place.
 
+        @par Postconditions
+        `abandoned()` returns `true` on every path, and already does
+        while frames are destroyed in place, so lent frames destroyed
+        by the unwind observe it through `await_context::is_unwinding()`.
+
         @note Destroying `root_` unwinds nested frames recursively, using
         call-stack space proportional to the segment's nesting depth. If
         posting the unwind chain throws, `std::terminate` is called without
