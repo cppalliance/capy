@@ -429,6 +429,10 @@ public:
 
     /** Unwind the segment on its bound executor, or destroy the root in place.
 
+        Marks the segment as unwinding first, on every path, so frames
+        destroyed during the unwind observe `is_unwinding()` instead of
+        terminating as lent frames destroyed outside an unwind.
+
         If a bound executor's context is still running, redirects `leaf_` to
         `root_` and posts `coro_chain{this}` back to `ex_`. If the context
         has entered shutdown, no executor is bound, or an already-posted
