@@ -25,10 +25,11 @@
     Passing Resume and Destroy as non-type template arguments in
     frame_cb_target lets frame_cb store the two function pointers directly
     on 64-bit MSVC, GCC, and Clang, while generating a zero-allocation
-    fastcall shim in code space on 32-bit x86 Clang. Handle-to-pointer
-    recovery (from_handle) is omitted because checked discrimination
-    against compiler-emitted coroutine frames requires compiler support
-    and every Resume and Destroy callback receives frame_cb* directly.
+    fastcall shim in code space on 32-bit x86 Clang before Clang 23.
+    Handle-to-pointer recovery (from_handle) is omitted because checked
+    discrimination against compiler-emitted coroutine frames requires
+    compiler support and every Resume and Destroy callback receives
+    frame_cb* directly.
 */
 
 namespace boost {
@@ -90,10 +91,9 @@ struct frame_cb_target {};
 */
 class frame_cb
 {
-#if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
+#if BOOST_CAPY_CORO_FASTCALL_ABI
     using coro_fn_t = void (__attribute__((fastcall)) *)(frame_cb*);
 
-    // Clang on 32-bit x86 lowers coroutine frame slots with fastcall.
     template<void (*Fn)(frame_cb*)>
     static void __attribute__((fastcall)) abi_thunk(frame_cb* p)
     {
@@ -126,7 +126,7 @@ public:
     template<void (*Resume)(frame_cb*), void (*Destroy)(frame_cb*) noexcept>
     explicit constexpr frame_cb(
         frame_cb_target<Resume, Destroy> target) noexcept
-#if defined(__clang__) && (defined(__i386__) || defined(_M_IX86))
+#if BOOST_CAPY_CORO_FASTCALL_ABI
         : resume_(&abi_thunk<Resume>)
         , destroy_(&abi_thunk_noexcept<Destroy>)
 #else

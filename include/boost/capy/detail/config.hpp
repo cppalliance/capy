@@ -167,6 +167,19 @@
 # define BOOST_CAPY_TASK_TAGGED_LENT 1
 #endif
 
+// Before Clang 23, 32-bit x86 calls coroutine resume and destroy functions
+// with fastcall, passing the frame in ECX; Clang 23 switched to the C
+// convention (llvm/llvm-project#198943). A user whose Clang has that change
+// backported may predefine BOOST_CAPY_NO_CORO_FASTCALL_ABI. The override
+// can only turn fastcall off, never select it where it does not exist.
+#if !defined(BOOST_CAPY_NO_CORO_FASTCALL_ABI) && defined(__clang__) && \
+    BOOST_CAPY_WORKAROUND(__clang_major__, < 23) && \
+    (defined(__i386__) || defined(_M_IX86))
+# define BOOST_CAPY_CORO_FASTCALL_ABI 1
+#else
+# define BOOST_CAPY_CORO_FASTCALL_ABI 0
+#endif
+
 // Symbol export/import for shared libraries
 #if defined(_WIN32) || defined(__CYGWIN__)
 # define BOOST_CAPY_SYMBOL_EXPORT __declspec(dllexport)
