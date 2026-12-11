@@ -213,6 +213,20 @@ template<class T>
 struct is_polymorphic_allocator<
     std::pmr::polymorphic_allocator<T>> : std::true_type {};
 
+// Only a pmr allocator has a memory_resource to lend for frames
+template<class Env>
+struct env_has_pmr_allocator : std::false_type
+{
+};
+
+template<class Env>
+    requires requires(Env const& e) { ex::get_allocator(e); }
+struct env_has_pmr_allocator<Env>
+    : is_polymorphic_allocator<std::remove_cvref_t<
+        decltype(ex::get_allocator(std::declval<Env const&>()))>>
+{
+};
+
 // Bridges a std::execution scheduler to capy's Executor concept so
 // ops can run under receivers that provide only get_scheduler
 // (e.g. sync_wait's run_loop). Each post allocates a small holder
@@ -371,6 +385,9 @@ struct awaitable_op_state
     static constexpr bool has_scheduler =
         requires(env_type const& e) { ex::get_scheduler(e); };
 
+    static constexpr bool has_pmr_allocator =
+        env_has_pmr_allocator<env_type>::value;
+
     // Lazy type selection, as with stop_cb_storage: the scheduler
     // bridge type only exists for envs that need it.
     struct no_scheduler_bridge {};
@@ -426,11 +443,39 @@ struct awaitable_op_state
         complete();
     }
 
+    // Sets the current frame allocator, and restores the old one on
+    // exit. With no pmr allocator in the receiver's environment, the
+    // operation leaves the frame allocator alone.
+    struct frame_allocator_scope
+    {
+        std::pmr::memory_resource* saved = nullptr;
+
+        explicit frame_allocator_scope(
+            std::pmr::memory_resource* mr) noexcept
+        {
+            if constexpr (has_pmr_allocator)
+            {
+                saved = get_current_frame_allocator();
+                set_current_frame_allocator(mr);
+            }
+        }
+
+        ~frame_allocator_scope()
+        {
+            if constexpr (has_pmr_allocator)
+                set_current_frame_allocator(saved);
+        }
+    };
+
     // The segment was given up: destroy its frames, and complete
     // stopped, since it has no result to deliver.
     void on_abandon() noexcept
     {
         aw_.reset();
+        // As in complete(), but restored: when the segment is destroyed
+        // in place, this runs on the stack of any caller.
+        stop_cb_.reset();
+        frame_allocator_scope scope(nullptr);
         ex::set_stopped(std::move(rcvr_));
     }
 
@@ -442,6 +487,14 @@ struct awaitable_op_state
     // await_resume() can actually throw.
     void complete() noexcept
     {
+        // No stop callback may stay on the receiver's token when the
+        // receiver is called ([exec.recv.concepts] p3). A frame made in
+        // the receiver must not come from the receiver's allocator,
+        // because the frame can outlive it. Not restored, as in
+        // run_async: whatever resumed the operation restores it.
+        stop_cb_.reset();
+        if constexpr (has_pmr_allocator)
+            set_current_frame_allocator(nullptr);
         if constexpr (nothrow_resume)
         {
             do_complete();
@@ -555,30 +608,11 @@ struct awaitable_op_state
         // speaks pmr; other allocator types have no
         // memory_resource to lend.
         std::pmr::memory_resource* fa = nullptr;
-        if constexpr (requires { ex::get_allocator(renv); })
-        {
-            auto alloc = ex::get_allocator(renv);
-            if constexpr (is_polymorphic_allocator<
-                decltype(alloc)>::value)
-                fa = alloc.resource();
-        }
+        if constexpr (has_pmr_allocator)
+            fa = ex::get_allocator(renv).resource();
 
         auto h = this->bind_chain(io_ex, st, fa);
-
-        struct tls_guard
-        {
-            std::pmr::memory_resource* saved;
-            bool active;
-            ~tls_guard()
-            {
-                if(active)
-                    set_current_frame_allocator(saved);
-            }
-        } guard{
-            fa ? get_current_frame_allocator() : nullptr,
-            fa != nullptr};
-        if(fa)
-            set_current_frame_allocator(fa);
+        frame_allocator_scope scope(fa);
 
         if(aw_->await_ready())
         {

@@ -248,19 +248,22 @@ struct sender_bridge_op final
     sender_bridge_op(sender_bridge_op const&) = delete;
     sender_bridge_op& operator=(sender_bridge_op const&) = delete;
 
+    // Restores the frame allocator on exit
+    struct tls_guard
+    {
+        std::pmr::memory_resource* saved;
+        ~tls_guard() { capy::set_current_frame_allocator(saved); }
+    };
+
     void start(
         capy::executor_ref ex,
         bslma::Allocator* alloc) noexcept
     {
-        {
-            struct tls_guard
-            {
-                std::pmr::memory_resource* saved;
-                ~tls_guard() { capy::set_current_frame_allocator(saved); }
-            } guard{capy::get_current_frame_allocator()};
-            capy::set_current_frame_allocator(alloc);
-            aw_.emplace(make_task_());
-        }
+        // Until start() returns: on_resume() can run in here, and it
+        // clears the frame allocator
+        tls_guard guard{capy::get_current_frame_allocator()};
+        capy::set_current_frame_allocator(alloc);
+        aw_.emplace(make_task_());
 
         auto h = this->bind_chain(ex, {}, alloc);
         if(aw_->await_ready())
@@ -281,6 +284,9 @@ struct sender_bridge_op final
             return;
         }
 
+        // A frame made in the receiver could outlive the caller's allocator.
+        // Not restored: whatever resumed the operation restores its own.
+        capy::set_current_frame_allocator(nullptr);
         try
         {
             auto val = aw_->await_resume();
@@ -298,6 +304,10 @@ struct sender_bridge_op final
     void on_abandon() noexcept
     {
         aw_.reset();
+        // As in on_resume(), but restored: an abandon in place runs on the
+        // stack of any caller.
+        tls_guard guard{capy::get_current_frame_allocator()};
+        capy::set_current_frame_allocator(nullptr);
         mini_exec::set_stopped(std::move(rcvr_));
     }
 };
@@ -329,6 +339,7 @@ struct log_receiver
 
     void set_value(int v) && noexcept
     {
+        bde_demo::check(capy::get_current_frame_allocator() == nullptr);
         log->push_back(tag + ":set_value=" + std::to_string(v));
     }
 
