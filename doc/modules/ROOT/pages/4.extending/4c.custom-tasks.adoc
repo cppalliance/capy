@@ -314,6 +314,12 @@ struct async_callback_op final
 
     void start(capy::executor_ref ex, std::stop_token st = {})
     {
+        // on_resume() can run in here, and it clears the frame allocator
+        struct tls_guard
+        {
+            std::pmr::memory_resource* saved;
+            ~tls_guard() { capy::set_current_frame_allocator(saved); }
+        } guard{capy::get_current_frame_allocator()};
         auto h = this->bind_chain(ex, std::move(st), mr_);
         if (aw_->await_ready())
         {
@@ -359,6 +365,8 @@ struct async_callback_op final
             aw_.reset();
             std::pmr::polymorphic_allocator<async_callback_op>(
                 g.mr).delete_object(std::exchange(g.ptr, nullptr));
+            // a frame made in cb could outlive mr_
+            capy::set_current_frame_allocator(nullptr);
             cb();
         }
         else
@@ -367,6 +375,7 @@ struct async_callback_op final
             aw_.reset();
             std::pmr::polymorphic_allocator<async_callback_op>(
                 g.mr).delete_object(std::exchange(g.ptr, nullptr));
+            capy::set_current_frame_allocator(nullptr);
             cb(std::move(result));
         }
     }

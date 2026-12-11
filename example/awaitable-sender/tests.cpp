@@ -973,6 +973,113 @@ void test_posted_op_abandon_unwinds_launch(Op op)
     CHECK(seen.expired());
 }
 
+// pmr_env with a token that gets a stop callback.
+struct pmr_stop_env : pmr_env
+{
+    ex::inplace_stop_token tok_;
+
+    using pmr_env::query;
+
+    auto query(ex::get_stop_token_t const&) const noexcept
+        -> ex::inplace_stop_token
+    {
+        return tok_;
+    }
+};
+
+struct pmr_stop_receiver
+{
+    using receiver_concept = ex::receiver_t;
+
+    pmr_stop_env env_;
+    std::latch* done_;
+    std::pmr::memory_resource** seen_;
+    std::unique_ptr<ex::inplace_stop_source>* src_;
+
+    auto get_env() const noexcept -> pmr_stop_env { return env_; }
+
+    void set_value() && noexcept { finish(); }
+    void set_error(std::error_code) && noexcept { finish(); }
+    void set_error(std::exception_ptr) && noexcept { finish(); }
+    void set_stopped() && noexcept { finish(); }
+
+    void finish() noexcept
+    {
+        *seen_ = capy::get_current_frame_allocator();
+        src_->reset();
+        done_->count_down();
+    }
+};
+
+// When the receiver is called, no stop callback stays on its token: the
+// receiver destroys the stop source to check this. Its allocator is not
+// the frame allocator, because a frame made in the receiver can outlive
+// the allocator.
+template<class Executor = capy::thread_pool::executor_type, class Sender>
+void test_receiver_state_released_on_completion(Sender sndr)
+{
+    capy::thread_pool pool(1);
+    Executor exec{pool.get_executor()};
+    std::pmr::monotonic_buffer_resource mr;
+    auto src = std::make_unique<ex::inplace_stop_source>();
+    std::pmr::memory_resource* seen = &mr;
+    std::latch done(1);
+    auto op = ex::connect(
+        std::move(sndr),
+        pmr_stop_receiver{
+            {{exec, &mr}, src->get_token()}, &done, &seen, &src});
+    ex::start(op);
+    WAIT_OR_DIE(done);
+    CHECK(!src);
+    CHECK(seen != &mr);
+}
+
+// Completing inside start() leaves the caller's frame allocator.
+template<class Sender>
+void test_inline_completion_keeps_frame_allocator(Sender sndr)
+{
+    capy::thread_pool pool(1);
+    auto pool_ex = pool.get_executor();
+    std::pmr::monotonic_buffer_resource mr;
+    std::pmr::monotonic_buffer_resource outer;
+    std::latch done(1);
+    auto op = ex::connect(
+        std::move(sndr),
+        pmr_receiver{{pool_ex, &mr}, &done});
+    auto* saved = capy::get_current_frame_allocator();
+    capy::set_current_frame_allocator(&outer);
+    ex::start(op);
+    CHECK(done.try_wait());
+    CHECK(capy::get_current_frame_allocator() == &outer);
+    capy::set_current_frame_allocator(saved);
+    WAIT_OR_DIE(done);
+}
+
+// An abandoned segment destroyed in place completes on the caller's
+// stack, and leaves the caller's frame allocator.
+void test_abandon_in_place_keeps_frame_allocator()
+{
+    capy::thread_pool pool(1);
+    auto pool_ex = pool.get_executor();
+    std::pmr::monotonic_buffer_resource mr;
+    std::pmr::monotonic_buffer_resource outer;
+    capy::chain_state state;
+    capy::coro_chain held;
+    std::latch parked(1);
+    std::latch done(1);
+    auto op = ex::connect(
+        capy::as_sender(unowned_held_op{&state, &held, &parked}),
+        pmr_receiver{{pool_ex, &mr}, &done});
+    ex::start(op);
+    WAIT_OR_DIE(parked);
+    auto* saved = capy::get_current_frame_allocator();
+    capy::set_current_frame_allocator(&outer);
+    held.reset();
+    CHECK(capy::get_current_frame_allocator() == &outer);
+    capy::set_current_frame_allocator(saved);
+    WAIT_OR_DIE(done);
+}
+
 int main()
 {
     test_empty_results_success();
@@ -1015,6 +1122,16 @@ int main()
     std::size_t n = 0;
     test_posted_op_abandon_unwinds_launch(
         capy::counted_read_op::result({}, 0, &n));
+    test_receiver_state_released_on_completion(capy::read_op::result({}));
+    test_receiver_state_released_on_completion(capy::read_op::immediate({}));
+    test_receiver_state_released_on_completion(capy::as_sender(
+        []() -> capy::task<> { co_return; }()));
+    test_receiver_state_released_on_completion<abandoning_executor>(
+        capy::read_op::result({}));
+    test_abandon_in_place_keeps_frame_allocator();
+    test_inline_completion_keeps_frame_allocator(capy::read_op::immediate({}));
+    test_inline_completion_keeps_frame_allocator(capy::as_sender(
+        []() -> capy::task<> { co_return; }()));
 
     if(failures == 0)
         std::cout << "all tests passed\n";
