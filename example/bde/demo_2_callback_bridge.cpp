@@ -174,6 +174,13 @@ struct async_callback_op final
     OnAbandon on_abandon_;
     OnError on_error_;
 
+    // Restores the frame allocator on exit
+    struct tls_guard
+    {
+        std::pmr::memory_resource* saved;
+        ~tls_guard() { capy::set_current_frame_allocator(saved); }
+    };
+
     async_callback_op(
         bslma::Allocator* alloc,
         MakeTask&& make_task,
@@ -185,18 +192,15 @@ struct async_callback_op final
         , on_abandon_(std::forward<OnAbandon>(on_abandon))
         , on_error_(std::forward<OnError>(on_error))
     {
-        struct tls_guard
-        {
-            std::pmr::memory_resource* saved;
-            ~tls_guard() { capy::set_current_frame_allocator(saved); }
-        } guard{capy::get_current_frame_allocator()};
-
+        tls_guard guard{capy::get_current_frame_allocator()};
         capy::set_current_frame_allocator(alloc_);
         aw_.emplace(make_task());
     }
 
     void start(capy::executor_ref ex)
     {
+        // on_resume() can run in here, and it clears the frame allocator
+        tls_guard guard{capy::get_current_frame_allocator()};
         auto h = this->bind_chain(ex, {}, alloc_);
         if(aw_->await_ready())
         {
@@ -240,6 +244,9 @@ struct async_callback_op final
                 ep = std::current_exception();
             }
         }
+        // A frame made in a callback could outlive the caller's allocator.
+        // Not restored: whatever resumed the operation restores its own.
+        capy::set_current_frame_allocator(nullptr);
         if(ep)
         {
             err_cb(std::move(ep));
@@ -254,6 +261,10 @@ struct async_callback_op final
         auto* alloc = alloc_;
         aw_.reset();
         alloc->deleteObject(this);
+        // As in on_resume(), but restored: an abandon in place runs on the
+        // stack of any caller.
+        tls_guard guard{capy::get_current_frame_allocator()};
+        capy::set_current_frame_allocator(nullptr);
         abandon_cb();
     }
 };
@@ -374,6 +385,7 @@ void test_suspended_echo_and_callback()
             bsl::allocator_arg,
             &ta,
             [&](bde_demo::bde_error err, std::size_t n) {
+                bde_demo::check(capy::get_current_frame_allocator() == nullptr);
                 got_reply = true;
                 reply_err = err;
                 reply_bytes = n;
@@ -477,9 +489,11 @@ void test_abrupt_teardown_while_suspended()
     bool reply_called = false;
     bool abandon_called = false;
 
+    // Outlives loop: ~loop_context unwinds the chain through it
+    loop_context::executor_type ex;
     {
         loop_context loop;
-        auto ex = loop.get_executor();
+        ex = loop.get_executor();
         auto [client, peer] = capy::test::make_stream_pair();
         capy::any_stream client_stream{&client};
 

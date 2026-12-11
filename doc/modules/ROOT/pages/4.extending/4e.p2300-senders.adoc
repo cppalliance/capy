@@ -77,6 +77,7 @@ Because a sender's `operation_state` is immovable and lives at a stable address 
 * `start()` extracts a Capy executor from the receiver's environment via `get_context_executor` (or wraps `ex::get_scheduler` in `scheduler_executor`), bridges the stop token and `std::pmr` allocator, calls `this->bind_chain(io_ex, st, fa)` to bind the synthetic root handle `h`, checks `aw_->await_ready()` (completing immediately if ready), otherwise calls `aw_->await_suspend(h, &this->env_)` and calls cpp:safe_resume[] on any non-noop handle returned.
 * `on_resume()` extracts `aw_->await_resume()` and invokes `set_value`, `set_error`, or `set_stopped` on `rcvr_`.
 * `on_abandon()` calls `aw_.reset()` first - unwinding the suspended child chain `c -> b -> a` while `chain_` and `env_` are still live inside `root_work_base` - and then calls `ex::set_stopped(std::move(rcvr_))`.
+* Before `on_resume()` and `on_abandon()` call the receiver, they destroy the stop callback on the receiver's token and clear the receiver's allocator as the current frame allocator. Thus no stop callback stays on the token when the operation completes, and coroutine frames made in the receiver do not come from the receiver's allocator.
 
 .`awaitable_sender_base.hpp`
 [%collapsible]
