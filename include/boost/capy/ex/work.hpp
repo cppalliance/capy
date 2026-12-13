@@ -59,7 +59,7 @@ struct work_node
     work_node* next = nullptr;
 };
 
-/** Own any `work_node` through an 8-byte move-only RAII handle.
+/** Own any `work_node` through a one-pointer move-only RAII handle.
 
     A `work_item` represents unique ownership of a `work_node` - a
     coroutine chain (`chain_state`), a native reactor operation, a

@@ -66,7 +66,7 @@ safe_resume(std::coroutine_handle<> h) noexcept
 }
 // end::safe_resume[]
 
-/** Own a suspended coroutine chain through an 8-byte move-only RAII handle.
+/** Own a suspended coroutine chain through a one-pointer move-only RAII handle.
 
     A `coro_chain` inherits publicly from @ref work_item and represents
     unique ownership of a suspended coroutine chain obtained from
@@ -189,10 +189,7 @@ public:
 
         @return Opaque pointer representing the chain state, or `nullptr`.
     */
-    [[nodiscard]] void* release_address() noexcept
-    {
-        return std::exchange(node_, nullptr);
-    }
+    [[nodiscard]] void* release_address() noexcept;
 
     /** Reconstruct an owning `coro_chain` from an opaque pointer.
 
@@ -513,6 +510,12 @@ inline std::coroutine_handle<>
 coro_chain::handle() const noexcept
 {
     return node_ ? state()->handle() : std::coroutine_handle<>{};
+}
+
+inline void*
+coro_chain::release_address() noexcept
+{
+    return static_cast<chain_state*>(std::exchange(node_, nullptr));
 }
 
 inline coro_chain

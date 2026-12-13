@@ -48,9 +48,16 @@ struct get_context_executor_t
     // like then forward this query: std::execution's adaptor
     // environments only re-expose queries whose CPO is itself a
     // forwarding_query, filtering out the rest by default.
+    // Constrain to executor_ref so an environment returning a
+    // concrete Executor by value cannot leave executor_ref dangling.
     template<class Env>
-    auto operator()(Env const& env) const noexcept
-        -> decltype(env.query(std::declval<get_context_executor_t const&>()))
+        requires requires(Env const& e) {
+            requires std::same_as<
+                std::remove_cvref_t<decltype(
+                    e.query(std::declval<get_context_executor_t const&>()))>,
+                executor_ref>;
+        }
+    executor_ref operator()(Env const& env) const noexcept
     {
         return env.query(*this);
     }
@@ -370,6 +377,11 @@ struct awaitable_op_state
         requires(env_type const& e) { get_context_executor(e); };
     static constexpr bool has_scheduler =
         requires(env_type const& e) { ex::get_scheduler(e); };
+    static constexpr bool has_pmr_allocator =
+        requires(env_type const& e) {
+            requires is_polymorphic_allocator<
+                std::remove_cvref_t<decltype(ex::get_allocator(e))>>::value;
+        };
 
     // Lazy type selection, as with stop_cb_storage: the scheduler
     // bridge type only exists for envs that need it.
@@ -421,6 +433,34 @@ struct awaitable_op_state
     awaitable_op_state& operator=(awaitable_op_state const&) = delete;
     awaitable_op_state& operator=(awaitable_op_state&&) = delete;
 
+    // Held while the receiver runs. A parent sender may destroy its
+    // stop source inside the completion call, so stop_cb_ must detach
+    // first, and any frame the receiver creates must not come from
+    // its own PMR allocator (which a detached child can outlive).
+    struct receiver_call
+    {
+        std::pmr::memory_resource* saved_ = nullptr;
+
+        explicit receiver_call(awaitable_op_state& op) noexcept
+        {
+            op.stop_cb_.reset();
+            if constexpr (has_pmr_allocator)
+            {
+                saved_ = get_current_frame_allocator();
+                set_current_frame_allocator(nullptr);
+            }
+        }
+
+        ~receiver_call()
+        {
+            if constexpr (has_pmr_allocator)
+                set_current_frame_allocator(saved_);
+        }
+
+        receiver_call(receiver_call const&) = delete;
+        receiver_call& operator=(receiver_call const&) = delete;
+    };
+
     void on_resume() noexcept
     {
         complete();
@@ -431,6 +471,7 @@ struct awaitable_op_state
     void on_abandon() noexcept
     {
         aw_.reset();
+        receiver_call call(*this);
         ex::set_stopped(std::move(rcvr_));
     }
 
@@ -442,6 +483,7 @@ struct awaitable_op_state
     // await_resume() can actually throw.
     void complete() noexcept
     {
+        receiver_call call(*this);
         if constexpr (nothrow_resume)
         {
             do_complete();

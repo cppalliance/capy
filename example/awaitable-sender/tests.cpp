@@ -973,6 +973,179 @@ void test_posted_op_abandon_unwinds_launch(Op op)
     CHECK(seen.expired());
 }
 
+// A query returning a concrete Executor by value would dangle inside
+// executor_ref; get_context_executor rejects it at compile time.
+struct by_value_exec_env
+{
+    capy::thread_pool* pool_;
+
+    auto query(capy::get_context_executor_t const&) const noexcept
+        -> capy::thread_pool::executor_type
+    {
+        return pool_->get_executor();
+    }
+};
+
+static_assert(!std::invocable<
+    capy::get_context_executor_t, by_value_exec_env const&>);
+
+struct cref_exec_env
+{
+    capy::executor_ref ex_;
+
+    auto query(capy::get_context_executor_t const&) const noexcept
+        -> capy::executor_ref const&
+    {
+        return ex_;
+    }
+};
+
+static_assert(std::invocable<
+    capy::get_context_executor_t, cref_exec_env const&>);
+
+// A parent sender may destroy its inplace_stop_source inside the
+// completion signal before ~awaitable_op_state() runs.
+struct self_destroying_stop_receiver
+{
+    using receiver_concept = ex::receiver_t;
+
+    struct env_t
+    {
+        capy::executor_ref ex_;
+        ex::inplace_stop_token tok_;
+
+        auto query(capy::get_context_executor_t const&) const noexcept
+            -> capy::executor_ref
+        {
+            return ex_;
+        }
+
+        auto query(ex::get_stop_token_t const&) const noexcept
+            -> ex::inplace_stop_token
+        {
+            return tok_;
+        }
+    };
+
+    env_t env_;
+    std::optional<ex::inplace_stop_source>* src_;
+    std::latch* done_;
+
+    auto get_env() const noexcept -> env_t { return env_; }
+
+    void finish() noexcept
+    {
+        src_->reset();
+        done_->count_down();
+    }
+
+    void set_value() && noexcept { finish(); }
+    void set_error(std::error_code) && noexcept { finish(); }
+    void set_error(std::exception_ptr) && noexcept { finish(); }
+    void set_stopped() && noexcept { finish(); }
+};
+
+void test_stop_source_destroyed_during_completion()
+{
+    capy::thread_pool pool(1);
+    auto pool_ex = pool.get_executor();
+
+    {
+        std::optional<ex::inplace_stop_source> src(std::in_place);
+        std::latch done(1);
+        auto op = ex::connect(
+            capy::read_op::result({}),
+            self_destroying_stop_receiver{
+                {pool_ex, src->get_token()}, &src, &done});
+        ex::start(op);
+        WAIT_OR_DIE(done);
+        CHECK(!src.has_value());
+    }
+    {
+        std::optional<ex::inplace_stop_source> src(std::in_place);
+        capy::chain_state state;
+        capy::coro_chain held;
+        std::latch parked(1);
+        std::latch done(1);
+        auto op = ex::connect(
+            capy::as_sender(unowned_held_op{&state, &held, &parked}),
+            self_destroying_stop_receiver{
+                {pool_ex, src->get_token()}, &src, &done});
+        ex::start(op);
+        WAIT_OR_DIE(parked);
+        held.reset();
+        WAIT_OR_DIE(done);
+        CHECK(!src.has_value());
+    }
+}
+
+struct tls_check_receiver
+{
+    using receiver_concept = ex::receiver_t;
+
+    pmr_env env_;
+    std::pmr::memory_resource** seen_in_rcvr_;
+    std::latch* done_;
+
+    auto get_env() const noexcept -> pmr_env { return env_; }
+
+    void record() noexcept
+    {
+        *seen_in_rcvr_ = capy::get_current_frame_allocator();
+        done_->count_down();
+    }
+
+    void set_value() && noexcept { record(); }
+    void set_error(std::error_code) && noexcept { record(); }
+    void set_error(std::exception_ptr) && noexcept { record(); }
+    void set_stopped() && noexcept { record(); }
+};
+
+capy::task<void> deferred_noop()
+{
+    std::ignore = co_await capy::read_op::result({});
+}
+
+void test_receiver_clears_pmr_tls_and_restores_caller()
+{
+    capy::thread_pool pool(1);
+    auto pool_ex = pool.get_executor();
+    std::pmr::monotonic_buffer_resource arena;
+    auto* outer = std::pmr::new_delete_resource();
+    auto* prev = capy::get_current_frame_allocator();
+    capy::set_current_frame_allocator(outer);
+
+    {
+        std::pmr::memory_resource* seen = &arena;
+        std::latch done(1);
+        auto op = ex::connect(
+            capy::as_sender(deferred_noop()),
+            tls_check_receiver{{pool_ex, &arena}, &seen, &done});
+        ex::start(op);
+        WAIT_OR_DIE(done);
+        CHECK(seen == nullptr);
+        CHECK(capy::get_current_frame_allocator() == outer);
+    }
+    {
+        capy::chain_state state;
+        capy::coro_chain held;
+        std::latch parked(1);
+        std::latch done(1);
+        std::pmr::memory_resource* seen = &arena;
+        auto op = ex::connect(
+            capy::as_sender(unowned_held_op{&state, &held, &parked}),
+            tls_check_receiver{{pool_ex, &arena}, &seen, &done});
+        ex::start(op);
+        WAIT_OR_DIE(parked);
+        held.reset();
+        WAIT_OR_DIE(done);
+        CHECK(seen == nullptr);
+        CHECK(capy::get_current_frame_allocator() == outer);
+    }
+
+    capy::set_current_frame_allocator(prev);
+}
+
 int main()
 {
     test_empty_results_success();
@@ -1015,6 +1188,8 @@ int main()
     std::size_t n = 0;
     test_posted_op_abandon_unwinds_launch(
         capy::counted_read_op::result({}, 0, &n));
+    test_stop_source_destroyed_during_completion();
+    test_receiver_clears_pmr_tls_and_restores_caller();
 
     if(failures == 0)
         std::cout << "all tests passed\n";
