@@ -1080,6 +1080,38 @@ void test_abandon_in_place_keeps_frame_allocator()
     WAIT_OR_DIE(done);
 }
 
+// A concrete executor returned by value would dangle inside
+// executor_ref, so get_context_executor rejects it.
+template<class R>
+struct exec_env
+{
+    R r_;
+
+    auto query(capy::get_context_executor_t const&) const noexcept -> R
+    {
+        return r_;
+    }
+};
+
+static_assert(!std::invocable<capy::get_context_executor_t,
+    exec_env<capy::thread_pool::executor_type> const&>);
+static_assert(std::invocable<capy::get_context_executor_t,
+    exec_env<capy::executor_ref> const&>);
+static_assert(std::invocable<capy::get_context_executor_t,
+    exec_env<capy::executor_ref const&> const&>);
+static_assert(std::invocable<capy::get_context_executor_t,
+    exec_env<capy::thread_pool::executor_type const&> const&>);
+
+// ex::prop answers with a reference to the executor it stores.
+void test_context_executor_prop()
+{
+    capy::thread_pool pool(1);
+    auto r = ex::sync_wait(ex::write_env(
+        capy::as_sender(capy::read_op::result({})),
+        ex::prop{capy::get_context_executor, pool.get_executor()}));
+    CHECK(r.has_value());
+}
+
 int main()
 {
     test_empty_results_success();
@@ -1132,6 +1164,7 @@ int main()
     test_inline_completion_keeps_frame_allocator(capy::read_op::immediate({}));
     test_inline_completion_keeps_frame_allocator(capy::as_sender(
         []() -> capy::task<> { co_return; }()));
+    test_context_executor_prop();
 
     if(failures == 0)
         std::cout << "all tests passed\n";

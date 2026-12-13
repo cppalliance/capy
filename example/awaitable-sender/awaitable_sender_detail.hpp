@@ -41,6 +41,13 @@ namespace ex = stdexec;
 // CPO: query a receiver environment for a Capy executor
 // -------------------------------------------------------
 
+// executor_ref only points at its executor, so an executor returned
+// by value would dangle once start() returns.
+template<class R>
+concept lasting_context_executor =
+    std::same_as<std::remove_cvref_t<R>, executor_ref> ||
+    std::is_lvalue_reference_v<R>;
+
 struct get_context_executor_t
     : ex::forwarding_query_t
 {
@@ -49,8 +56,11 @@ struct get_context_executor_t
     // environments only re-expose queries whose CPO is itself a
     // forwarding_query, filtering out the rest by default.
     template<class Env>
-    auto operator()(Env const& env) const noexcept
-        -> decltype(env.query(std::declval<get_context_executor_t const&>()))
+        requires requires(Env const& env) {
+            { env.query(std::declval<get_context_executor_t const&>()) }
+                -> lasting_context_executor;
+        }
+    executor_ref operator()(Env const& env) const noexcept
     {
         return env.query(*this);
     }
