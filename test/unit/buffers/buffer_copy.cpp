@@ -14,11 +14,17 @@
 #include <random>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "test_buffers.hpp"
 
 namespace boost {
 namespace capy {
+
+// Named types give the function objects one identity across translation
+// units, which an inline function in a module interface can expose.
+static_assert(std::is_same_v<
+    decltype(buffer_copy), buffer_copy_fn const>);
 
 struct buffer_copy_test
 {

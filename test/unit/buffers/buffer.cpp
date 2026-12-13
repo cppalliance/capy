@@ -17,12 +17,24 @@
 #include <list>
 #include <ranges>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "test_buffers.hpp"
 
 namespace boost {
 namespace capy {
+
+// Named types give the function objects one identity across translation
+// units, which an inline function in a module interface can expose.
+static_assert(std::is_same_v<
+    decltype(buffer_sequence_begin), buffer_sequence_begin_fn const>);
+static_assert(std::is_same_v<
+    decltype(buffer_sequence_end), buffer_sequence_end_fn const>);
+static_assert(std::is_same_v<
+    decltype(buffer_size), buffer_size_fn const>);
+static_assert(std::is_same_v<
+    decltype(buffers_empty), buffers_empty_fn const>);
 
 // Buffer Sequence Concepts
 

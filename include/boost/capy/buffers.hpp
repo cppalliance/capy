@@ -368,7 +368,7 @@ struct is_mutable_buffer_sequence : std::conjunction<
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffer_sequence_begin_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer to a single buffer, forming a one-element range.
@@ -422,7 +422,7 @@ constexpr struct
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffer_sequence_end_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer one past a single buffer, forming a one-element range.
@@ -567,7 +567,7 @@ concept MutableBufferSequence =
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffer_size_fn
 {
     // GCC 13 falsely flags reads of arr_[i].n_ in detail::buffer_array
     // when iterating here. The class uses union storage with placement
@@ -622,7 +622,7 @@ constexpr struct
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffers_empty_fn
 {
     // See note on buffer_size above - same union-storage false positive.
 #if defined(__GNUC__) && !defined(__clang__)

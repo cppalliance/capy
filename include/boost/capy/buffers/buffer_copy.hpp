@@ -23,7 +23,7 @@ namespace capy {
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffer_copy_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Copy the contents of a buffer sequence into another buffer sequence.

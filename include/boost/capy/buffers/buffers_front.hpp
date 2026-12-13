@@ -30,7 +30,7 @@ namespace capy {
 
     @functionobject
 */
-constexpr struct
+inline constexpr struct buffers_front_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return the first mutable buffer, or an empty buffer.

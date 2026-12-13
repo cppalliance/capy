@@ -13,12 +13,18 @@
 #include <array>
 #include <concepts>
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 #include "test_suite.hpp"
 
 namespace boost {
 namespace capy {
+
+// Named types give the function objects one identity across translation
+// units, which an inline function in a module interface can expose.
+static_assert(std::is_same_v<
+    decltype(buffers_front), buffers_front_fn const>);
 
 namespace {
 
