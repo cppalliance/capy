@@ -18,19 +18,9 @@
 namespace boost {
 namespace capy {
 
-// MrDocs 0.8.0 flags this object as `buffers_front: variable is
-// undocumented`, as it does the other five buffer CPOs
-// (buffer_sequence_begin, buffer_sequence_end, buffer_size, buffers_empty,
-// buffer_copy). The finding is grandfathered in doc/lint/baseline.json.
-// Silencing it buys nothing: on the synthesised overload page MrDocs renders
-// neither the record-level docstring below nor one attached to the variable,
-// so any docstring that clears the warning is invisible to readers. It
-// would be a second, dead copy of this prose. Verified twice against the built site.
-/** Return the first buffer in a sequence.
+namespace detail {
 
-    @functionobject
-*/
-constexpr struct
+struct buffers_front_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return the first mutable buffer, or an empty buffer.
@@ -91,7 +81,15 @@ constexpr struct
             return *it;
         return {};
     }
-} const buffers_front{};
+};
+
+} // detail
+
+/** Return the first buffer in a sequence.
+
+    @functionobject
+*/
+inline constexpr detail::buffers_front_fn buffers_front{};
 
 } // capy
 } // boost

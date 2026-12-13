@@ -364,11 +364,9 @@ struct is_mutable_buffer_sequence : std::conjunction<
 
 #endif // BOOST_CAPY_HAS_CONCEPTS
 
-/** Return an iterator to the first buffer in a sequence.
+namespace detail {
 
-    @functionobject
-*/
-constexpr struct
+struct buffer_sequence_begin_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer to a single buffer, forming a one-element range.
@@ -416,13 +414,19 @@ constexpr struct
         return detail::adl_begin(bs);
     }
 #endif
-} buffer_sequence_begin {};
+};
 
-/** Return an iterator past the last buffer in a sequence.
+} // detail
+
+/** Return an iterator to the first buffer in a sequence.
 
     @functionobject
 */
-constexpr struct
+inline constexpr detail::buffer_sequence_begin_fn buffer_sequence_begin{};
+
+namespace detail {
+
+struct buffer_sequence_end_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Return a pointer one past a single buffer, forming a one-element range.
@@ -470,7 +474,15 @@ constexpr struct
         return detail::adl_end(bs);
     }
 #endif
-} buffer_sequence_end {};
+};
+
+} // detail
+
+/** Return an iterator past the last buffer in a sequence.
+
+    @functionobject
+*/
+inline constexpr detail::buffer_sequence_end_fn buffer_sequence_end{};
 
 #if BOOST_CAPY_HAS_CONCEPTS
 
@@ -563,11 +575,9 @@ concept MutableBufferSequence =
 
 #endif // BOOST_CAPY_HAS_CONCEPTS
 
-/** Return the total byte count across all buffers in a sequence.
+namespace detail {
 
-    @functionobject
-*/
-constexpr struct
+struct buffer_size_fn
 {
     // GCC 13 falsely flags reads of arr_[i].n_ in detail::buffer_array
     // when iterating here. The class uses union storage with placement
@@ -616,13 +626,19 @@ constexpr struct
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-} buffer_size {};
+};
 
-/** Check if a buffer sequence contains no data.
+} // detail
+
+/** Return the total byte count across all buffers in a sequence.
 
     @functionobject
 */
-constexpr struct
+inline constexpr detail::buffer_size_fn buffer_size{};
+
+namespace detail {
+
+struct buffers_empty_fn
 {
     // See note on buffer_size above - same union-storage false positive.
 #if defined(__GNUC__) && !defined(__clang__)
@@ -657,7 +673,15 @@ constexpr struct
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-} buffers_empty {};
+};
+
+} // detail
+
+/** Check if a buffer sequence contains no data.
+
+    @functionobject
+*/
+inline constexpr detail::buffers_empty_fn buffers_empty{};
 
 #if BOOST_CAPY_HAS_CONCEPTS
 /** Return the number of buffer elements in a sequence.

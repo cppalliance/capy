@@ -19,11 +19,9 @@
 namespace boost {
 namespace capy {
 
-/** Copy the contents of a buffer sequence into another buffer sequence.
+namespace detail {
 
-    @functionobject
-*/
-constexpr struct
+struct buffer_copy_fn
 {
 #if BOOST_CAPY_HAS_CONCEPTS
     /** Copy the contents of a buffer sequence into another buffer sequence.
@@ -116,7 +114,15 @@ constexpr struct
         }
         return total;
     }
-} buffer_copy {};
+};
+
+} // detail
+
+/** Copy the contents of a buffer sequence into another buffer sequence.
+
+    @functionobject
+*/
+inline constexpr detail::buffer_copy_fn buffer_copy{};
 
 } // capy
 } // boost
