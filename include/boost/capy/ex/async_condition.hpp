@@ -79,11 +79,20 @@
     Open question for review
     ------------------------
     A forwarding destructor can re-enter notify_one while an outer
-    notify_one is still unwinding, if the executor runs the post inline
-    (ex/immediate.hpp). The recursion is bounded by the waiter count and
-    each level handles a distinct waiter, so it is correct, but
-    async_mutex chose to flatten the equivalent case with its unlocking_
-    scope guard. Worth deciding whether to do the same here.
+    notify_one is still inside its own post. Not because post resumes
+    the waiter inline -- a conforming post never does, that is what
+    dispatch is for -- but because post is allowed to destroy the work
+    it is handed, inline, once its context has shut down. The Executor
+    concept says so under Executor Validity: "Resetting inside post may
+    unwind a held coroutine chain before post returns." That unwind
+    destroys the waiter's frame, ~wait_awaiter forwards, and notify_one
+    re-enters from within the post it just issued.
+
+    A teardown with N queued waiters therefore nests N deep. The
+    recursion is bounded by the waiter count and each level handles a
+    distinct waiter, so it is correct, but async_mutex chose to flatten
+    the equivalent case with its unlocking_ scope guard. Worth deciding
+    whether to do the same here.
 */
 
 namespace boost {
