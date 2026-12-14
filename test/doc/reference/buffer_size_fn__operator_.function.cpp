@@ -7,7 +7,7 @@
 // Official repository: https://github.com/cppalliance/capy
 //
 
-// Reference examples for operator(), injected into its documentation by
+// Reference examples for boost::capy::buffer_size_fn::operator(), injected into its documentation by
 // doc/addons/extensions/reference-snippets.lua. Declared in:
 //   include/boost/capy/buffers.hpp
 //
