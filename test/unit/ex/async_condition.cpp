@@ -577,10 +577,10 @@ struct async_condition_test
     //------------------------------------------------------------
 
     // A waiter claimed by notify_one but destroyed before it resumes
-    // re-issues notify_one, so the wakeup reaches the next waiter
-    // instead of being lost.
+    // drops the notification; it is not handed to the next waiter. A
+    // later notify_one still reaches that waiter normally.
     void
-    testAbandonedWaiterForwardsNotifyOne()
+    testAbandonedWaiterDropsNotification()
     {
         std::queue<work_item> q;
         queuing_executor ex(q);
@@ -607,49 +607,16 @@ struct async_condition_test
         pump(q);
 
         BOOST_TEST_EQ(down, 1);
+        BOOST_TEST(!r2.done);
+
+        cv.notify_one();
+        pump(q);
         BOOST_TEST(r2.done);
         BOOST_TEST(!r2.ec);
     }
 
-    // Forwarding walks past a waiter a stop callback already claimed.
-    void
-    testForwardedNotifySkipsCanceledWaiter()
-    {
-        std::queue<work_item> q;
-        queuing_executor ex(q);
-        std::stop_source ss;
-        async_condition cv;
-        record r2, r3;
-        int down = 0;
-
-        auto gone = [](async_condition& c, destroy_count_t) -> task<void>
-        {
-            std::ignore = co_await c.wait();
-        };
-
-        run_async(ex)(gone(cv, destroy_count_t(down)));
-        run_async(ex, ss.get_token())(waiter(cv, r2));
-        run_async(ex)(waiter(cv, r3));
-        pump(q);
-
-        cv.notify_one();        // claims the first waiter
-        ss.request_stop();      // claims the second
-        BOOST_TEST_EQ(q.size(), 2u);
-
-        auto c = std::move(q.front());
-        q.pop();
-        c.reset();              // abandon the notified waiter
-        pump(q);
-
-        BOOST_TEST_EQ(down, 1);
-        BOOST_TEST(r2.ec == make_error_code(error::canceled));
-        BOOST_TEST(r3.done);
-        BOOST_TEST(!r3.ec);
-    }
-
-    // A broadcast is never forwarded: every waiter queued when
-    // notify_all ran was already woken, so a waiter destroyed before it
-    // resumes owes nothing to a waiter that arrived later.
+    // The same for a broadcast: abandoning one of the waiters it
+    // claimed does not wake a waiter that arrived afterwards.
     void
     testAbandonedWaiterDoesNotForwardNotifyAll()
     {
@@ -692,9 +659,8 @@ struct async_condition_test
         BOOST_TEST_EQ(down, 1);
         BOOST_TEST(r2.done);
         BOOST_TEST(!r2.ec);
-        // The broadcast was not handed on to the waiter that is still
-        // queued; it owed nothing, because every waiter queued when
-        // notify_all ran had already been woken.
+        // The abandoned waiter's wakeup was not handed on to the waiter
+        // that is still queued.
         BOOST_TEST(!r3.done);
 
         cv.notify_one();
@@ -818,12 +784,13 @@ struct async_condition_test
         BOOST_TEST_EQ(down, 1);
     }
 
-    // When the post destroys the waiter inline, forwarding re-enters
-    // notify_one while the outer call is still unwinding. The recursion
-    // is bounded by the waiter count and each level handles a distinct
-    // waiter, so the notification walks the whole queue.
+    // With the context shut down, post destroys the work it is handed
+    // on the spot. notify_one claims one waiter and that waiter's frame
+    // dies without resuming: the notification is dropped rather than
+    // cascading through the rest of the queue, so exactly one frame
+    // goes down and notify_one does not re-enter itself.
     void
-    testForwardingRecursesUnderInlineTeardown()
+    testNotifyDuringShutdownDropsOneWaiter()
     {
         constexpr int count = 8;
         std::queue<work_item> q;
@@ -831,7 +798,6 @@ struct async_condition_test
         queuing_executor qe(q);
         qe.ctx_ = ctx.get();
         strand<queuing_executor> s{qe};
-        async_condition cv;
         int down = 0;
 
         auto t = [](async_condition& c, destroy_count_t) -> task<void>
@@ -839,15 +805,21 @@ struct async_condition_test
             std::ignore = co_await c.wait();
         };
 
-        for(int i = 0; i < count; ++i)
-            run_async(s, std::allocator<std::byte>{})(
-                t(cv, destroy_count_t(down)));
-        pump(q);
-        BOOST_TEST_EQ(down, 0);
+        {
+            async_condition cv;
+            for(int i = 0; i < count; ++i)
+                run_async(s, std::allocator<std::byte>{})(
+                    t(cv, destroy_count_t(down)));
+            pump(q);
+            BOOST_TEST_EQ(down, 0);
 
-        // Every post now destroys its waiter on the spot.
-        ctx->shutdown();
-        cv.notify_one();
+            // Every post now destroys its waiter on the spot.
+            ctx->shutdown();
+            cv.notify_one();
+            BOOST_TEST_EQ(down, 1);
+        }
+        // ~async_condition cancels the rest; the shut-down context
+        // gives them up instead of running them.
         BOOST_TEST_EQ(down, count);
     }
 
@@ -902,13 +874,12 @@ struct async_condition_test
         testNotifiedWaiterOutlivesCondition();
         testNotifiedWaiterAbandonedAfterCondition();
         testStopClaimedWaiterOutlivesCondition();
-        testAbandonedWaiterForwardsNotifyOne();
-        testForwardedNotifySkipsCanceledWaiter();
+        testAbandonedWaiterDropsNotification();
         testAbandonedWaiterDoesNotForwardNotifyAll();
         testPredicateLoop();
         testManyWaiters();
         testNotifyWhenPostDestroysOwner();
-        testForwardingRecursesUnderInlineTeardown();
+        testNotifyDuringShutdownDropsOneWaiter();
         testNotifyAllWhenPostDestroysOwner();
     }
 };
