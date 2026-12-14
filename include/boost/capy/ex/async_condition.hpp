@@ -185,6 +185,10 @@ namespace capy {
     }
     @endcode
 
+    @ref wait_until packages exactly this loop, and discharges both
+    obligations for you; prefer it unless you need the extra coroutine
+    frame it costs to go away.
+
     @par Cancellation
 
     When a coroutine is suspended in `wait()` and its stop token is
@@ -208,7 +212,8 @@ namespace capy {
     This type is non-copyable and non-movable because suspended waiters
     hold intrusive pointers into the internal lists.
 
-    @see @ref async_event, @ref async_mutex, @ref async_waker
+    @see @ref wait_until, @ref async_event, @ref async_mutex,
+    @ref async_waker
 */
 class async_condition
 {
