@@ -9,17 +9,18 @@
 #define BOOST_CAPY_EX_ASYNC_CONDITION_HPP
 
 #include <boost/capy/concept/executor.hpp>
-#include <boost/capy/continuation.hpp>
 #include <boost/capy/detail/config.hpp>
 #include <boost/capy/detail/intrusive.hpp>
 #include <boost/capy/error.hpp>
 #include <boost/capy/ex/await_context.hpp>
+#include <boost/capy/ex/coro_chain.hpp>
 #include <boost/capy/results.hpp>
 
 #include <atomic>
 #include <coroutine>
 #include <new>
 #include <stop_token>
+#include <tuple>
 #include <utility>
 
 // TODO: this is not currently part of Capy, but should be proposed in the future.
@@ -31,6 +32,14 @@
     Same cancellation pattern as async_mutex and async_event (see
     async_mutex for the full discussion on claimed_, stop_cb lifetime,
     member ordering, and threading assumptions).
+
+    A suspended waiter owns its coroutine chain through the coro_chain
+    that await_context::park returns, and whichever of notify_one,
+    notify_all, the stop callback and ~async_condition claims the
+    waiter moves that chain into the post. A waiter destroyed while it
+    still holds the chain is being destroyed by that chain's own
+    unwind, so ~wait_awaiter disarms chain_ with release_handle rather
+    than letting ~coro_chain re-enter abandon().
 
     Two differences from async_event.
 
@@ -146,9 +155,6 @@ namespace capy {
     }
     @endcode
 
-    @ref wait_until writes that loop for you, at the cost of one
-    coroutine frame when it has to block.
-
     @par Cancellation
 
     When a coroutine is suspended in `wait()` and its stop token is
@@ -172,7 +178,7 @@ namespace capy {
     This type is non-copyable and non-movable because suspended waiters
     hold intrusive pointers into the internal lists.
 
-    @see async_event, async_mutex, async_waker, wait_until
+    @see @ref async_event, @ref async_mutex, @ref async_waker
 */
 class async_condition
 {
@@ -200,7 +206,7 @@ public:
         friend class async_condition;
 
         async_condition* cv_;
-        continuation cont_;
+        coro_chain chain_;
         executor_ref ex_;
 
         // Declared before stop_cb_buf_: the callback accesses these
@@ -222,7 +228,7 @@ public:
                 if (!self_->claimed_.exchange(true, std::memory_order_acq_rel))
                 {
                     self_->canceled_ = true;
-                    self_->ex_.post(self_->cont_);
+                    self_->ex_.post(std::move(self_->chain_));
                 }
             }
         };
@@ -236,7 +242,10 @@ public:
         alignas(stop_cb_t) unsigned char stop_cb_buf_[sizeof(stop_cb_t)];
         BOOST_CAPY_MSVC_WARNING_POP
 
-        stop_cb_t& stop_cb_() noexcept { return *reinterpret_cast<stop_cb_t*>(stop_cb_buf_); }
+        stop_cb_t& stop_cb_() noexcept
+        {
+            return *std::launder(reinterpret_cast<stop_cb_t*>(stop_cb_buf_));
+        }
 
     public:
         /** Destroy the awaiter, forwarding an unconsumed notification.
@@ -244,7 +253,9 @@ public:
             Destroys the stop callback if one is registered and unlinks
             the awaiter from whichever list holds it, so that neither a
             notification nor the stop callback can reach a destroyed
-            awaiter.
+            awaiter. A chain still held by the awaiter is disarmed
+            rather than unwound: an awaiter destroyed while suspended is
+            being destroyed by that chain's own unwind.
 
             If this waiter had been claimed by `notify_one()` but its
             coroutine was torn down before resuming, the notification
@@ -263,6 +274,11 @@ public:
                 list_->remove(this);
                 list_ = nullptr;
             }
+            // If this awaiter is being destroyed while still suspended,
+            // the enclosing coroutine chain is already unwinding from its
+            // root; disarm chain_ so ~coro_chain() does not re-enter
+            // abandon().
+            std::ignore = chain_.release_handle();
             if (one_ && !resumed_ && cv_)
                 cv_->notify_one();
         }
@@ -280,11 +296,15 @@ public:
             longer destroys the stop callback, no longer unlinks, and no
             longer forwards a notification.
 
+            @pre The source has not been suspended (its `await_suspend`
+            has not enqueued it).
+
             @param o The awaiter to move from.
         */
         wait_awaiter(wait_awaiter&& o) noexcept
-            : cv_(o.cv_),
-              cont_(o.cont_),
+            : detail::intrusive_list<wait_awaiter>::node(),
+              cv_(o.cv_),
+              chain_(std::move(o.chain_)),
               ex_(o.ex_),
               claimed_(o.claimed_.load(std::memory_order_relaxed)),
               canceled_(o.canceled_),
@@ -363,8 +383,7 @@ public:
                 canceled_ = true;
                 return h;
             }
-            cont_.h = h;
-            cont_.owner = env->owner;
+            chain_ = env->park(h);
             ex_ = env->executor;
             cv_->waiters_.push_back(this);
             list_ = &cv_->waiters_;
@@ -459,7 +478,7 @@ public:
             if (!w->claimed_.exchange(true, std::memory_order_acq_rel))
             {
                 w->canceled_ = true;
-                w->ex_.post(w->cont_);
+                w->ex_.post(std::move(w->chain_));
             }
         }
         while (auto* w = notified_.pop_front())
@@ -505,7 +524,7 @@ public:
         w->one_ = true;
         notified_.push_back(w);
         w->list_ = &notified_;
-        w->ex_.post(w->cont_);
+        w->ex_.post(std::move(w->chain_));
     }
 
     /** Resumes every coroutine waiting at the moment of the call.
@@ -541,7 +560,7 @@ public:
         while (auto* w = claimed.pop_front())
         {
             w->list_ = nullptr;
-            w->ex_.post(w->cont_);
+            w->ex_.post(std::move(w->chain_));
         }
     }
 };
