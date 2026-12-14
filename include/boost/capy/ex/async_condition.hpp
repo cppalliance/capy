@@ -41,58 +41,79 @@
     unwind, so ~wait_awaiter disarms chain_ with release_handle rather
     than letting ~coro_chain re-enter abandon().
 
-    Two differences from async_event.
-
     No state
     --------
-    There is no set_ flag. await_ready always returns false, so every
-    wait() suspends, and a notify that finds no waiter does nothing at
-    all. That is the classic condition variable contract: notifications
-    are not remembered. It is why the caller must own the predicate and
-    test it before waiting -- see the class docs.
+    The one structural difference from async_event. There is no set_
+    flag. await_ready always returns false, so every wait() suspends,
+    and a notify that finds no waiter does nothing at all. That is the
+    classic condition variable contract: notifications are not
+    remembered. It is why the caller must own the predicate and test it
+    before waiting -- see the class docs.
 
-    notify_one forwards, notify_all does not
-    ----------------------------------------
-    notify_one claims one waiter and posts it. Between the post and the
-    resumption the frame can be torn down (abandonment, executor
-    shutdown, a chain unwound from its owner). The notification would
-    then be lost while the state that prompted it remains, and the
-    surviving waiters sleep on work that is ready. So a waiter that was
-    claimed by notify_one and is destroyed before it resumes re-issues
-    notify_one from its destructor, handing the wakeup to the next
-    waiter.
+    Why a destroyed waiter does not forward its notification
+    --------------------------------------------------------
+    An earlier revision had ~wait_awaiter re-issue notify_one when the
+    waiter had been claimed by a notification but was destroyed before
+    resuming, so the wakeup passed to the next waiter instead of being
+    lost. That cost two extra awaiter flags (one_, resumed_), a second
+    intrusive list to park notified waiters in so the destructor could
+    reach them, and an extra loop in ~async_condition. It was removed.
+    The argument, recorded because it is easy to re-derive the original
+    one and put the machinery back:
 
-    This is the same resolution tokio reached in drop_notified, that
-    event-listener documents on Drop, and that CPython added to
-    asyncio.Condition.wait in gh-112202. All three forward a one-waiter
-    notification and none forward a broadcast, because a broadcast that
-    reaches nobody has lost nothing: every waiter that existed when it
-    ran was already woken. notify_all therefore does not set one_.
+    The prior art does not apply. tokio forwards in drop_notified,
+    event-listener forwards on Drop, and CPython added the same to
+    asyncio.Condition.wait in gh-112202. All three fix a cancellation
+    racing a notification. That race cannot occur here, for two
+    independent reasons:
 
-    Waiters claimed by notify_one are parked in notified_ rather than
-    unlinked, so ~async_condition can reach them and clear their back
-    pointer. Otherwise a waiter outliving the condition variable would
-    forward into freed memory. notify_all keeps async_event's local
-    claimed list instead: it has nothing to forward, and a local list
-    survives a post that destroys the condition variable itself.
+      - claimed_ already makes the two mutually exclusive. A waiter
+        receives a notification only by someone winning its claimed_
+        exchange, and the stop callback acts only by winning that same
+        exchange. Once a notification has been handed out, that
+        waiter's stop callback is a permanent no-op: a stop request can
+        never strip a notification already given.
 
-    Open question for review
-    ------------------------
-    A forwarding destructor can re-enter notify_one while an outer
-    notify_one is still inside its own post. Not because post resumes
-    the waiter inline -- a conforming post never does, that is what
-    dispatch is for -- but because post is allowed to destroy the work
-    it is handed, inline, once its context has shut down. The Executor
-    concept says so under Executor Validity: "Resetting inside post may
-    unwind a held coroutine chain before post returns." That unwind
-    destroys the waiter's frame, ~wait_awaiter forwards, and notify_one
-    re-enters from within the post it just issued.
+      - There is no second suspension point. CPython's bug lives in the
+        lock reacquire -- wait() consumes the notification and then
+        awaits the mutex again, and cancellation strikes in that second
+        await. This class has no mutex (see "Why No Mutex" in the class
+        docs), so a notified waiter goes straight to await_resume,
+        which returns success unconditionally.
 
-    A teardown with N queued waiters therefore nests N deep. The
-    recursion is bounded by the waiter count and each level handles a
-    distinct waiter, so it is correct, but async_mutex chose to flatten
-    the equivalent case with its unlocking_ scope guard. Worth deciding
-    whether to do the same here.
+    In Rust the two look like one problem because Drop *is*
+    cancellation. Capy has both mechanisms and already arbitrates them
+    with the atomic.
+
+    What remained was frame destruction, and that happens only at
+    shutdown. Once notify_one has done ex_.post(std::move(chain_)), the
+    chain -- root and all -- is the work item in the executor's queue,
+    and nothing else holds it. Executor Validity scopes dropping work
+    entirely to after ctx.shutdown(): a running context must eventually
+    run what it accepted, and a post that throws leaves the work item
+    with the caller rather than dropping it. So for a conforming
+    executor a notified waiter's frame dies only during shutdown --
+    where every waiter the notification could be forwarded to is being
+    destroyed as well, and ~async_condition separately cancels everyone
+    still queued. Forwarding there bought nothing, and cost one level
+    of recursion per waiter: the post that destroys a frame inline is
+    reached from within the notify_one that issued it, whose
+    destructor-driven forward then re-enters notify_one.
+
+    async_mutex does forward a grant from ~lock_awaiter, and that is
+    not an inconsistency: a mutex forwards to repair its own invariant,
+    since a lost grant leaves it locked forever with every waiter
+    stuck. A condition variable holds no state, so a dropped
+    notification leaves it perfectly consistent. (async_mutex's
+    unlocking_ scope guard exists to flatten exactly the recursion
+    described above, which this class no longer has.)
+
+    The residual risk, stated plainly: if Capy ever gains a way to
+    destroy a running task that is not a stop request, a notification
+    handed to such a task would be lost while the state that prompted
+    it remains, leaving the other waiters asleep on ready work. Today
+    no such path exists -- the library cancels through stop tokens, and
+    the Executor concept forbids a running context from dropping work.
 */
 
 namespace boost {
@@ -198,10 +219,6 @@ private:
     // Waiters suspended in wait(), in arrival order.
     detail::intrusive_list<wait_awaiter> waiters_;
 
-    // Waiters claimed by notify_one and posted, but not yet resumed.
-    // Parked here so the destructor can reach them; see the notes above.
-    detail::intrusive_list<wait_awaiter> notified_;
-
     // Pop waiters until one is claimed, skipping those a stop callback
     // already took. Returns null when no eligible waiter remains.
     wait_awaiter* claim_one() noexcept;
@@ -224,8 +241,6 @@ public:
         std::atomic<bool> claimed_{false};
         bool canceled_ = false;
         bool active_ = false;
-        bool one_ = false;
-        bool resumed_ = false;
         detail::intrusive_list<wait_awaiter>* list_ = nullptr;
 
         struct cancel_fn
@@ -257,7 +272,7 @@ public:
         }
 
     public:
-        /** Destroy the awaiter, forwarding an unconsumed notification.
+        /** Destroy the awaiter.
 
             Destroys the stop callback if one is registered and unlinks
             the awaiter from whichever list holds it, so that neither a
@@ -266,13 +281,10 @@ public:
             rather than unwound: an awaiter destroyed while suspended is
             being destroyed by that chain's own unwind.
 
-            If this waiter had been claimed by `notify_one()` but its
-            coroutine was torn down before resuming, the notification
-            has not been acted on. Rather than drop it, the destructor
-            re-issues `notify_one()` so another waiter receives it. A
-            notification from `notify_all()` is not forwarded: every
-            waiter queued when it ran was already woken, so nothing is
-            owed.
+            A waiter destroyed after a notification claimed it but
+            before it resumed simply drops that notification; it is not
+            handed to another waiter. See the implementation notes for
+            why, and for why this differs from @ref async_mutex.
         */
         ~wait_awaiter()
         {
@@ -288,13 +300,13 @@ public:
             // root; disarm chain_ so ~coro_chain() does not re-enter
             // abandon().
             std::ignore = chain_.release_handle();
-            if (one_ && !resumed_ && cv_)
-                cv_->notify_one();
         }
 
         /** Construct an awaiter for the given condition variable.
 
             @param cv The condition variable to wait on. It must outlive
+            the awaiter, unless the condition variable's destructor runs
+            while the awaiter is suspended. The destructor then cancels
             the awaiter.
         */
         explicit wait_awaiter(async_condition* cv) noexcept : cv_(cv) {}
@@ -302,8 +314,7 @@ public:
         /** Construct by moving.
 
             The moved-from awaiter is left inert: its destructor no
-            longer destroys the stop callback, no longer unlinks, and no
-            longer forwards a notification.
+            longer destroys the stop callback and no longer unlinks.
 
             @pre The source has not been suspended (its `await_suspend`
             has not enqueued it).
@@ -318,8 +329,6 @@ public:
               claimed_(o.claimed_.load(std::memory_order_relaxed)),
               canceled_(o.canceled_),
               active_(std::exchange(o.active_, false)),
-              one_(std::exchange(o.one_, false)),
-              resumed_(o.resumed_),
               list_(std::exchange(o.list_, nullptr))
         {
         }
@@ -404,16 +413,15 @@ public:
         /** Complete the wait and report the outcome.
 
             Destroys the stop callback if one is registered and unlinks
-            the awaiter from whichever list holds it. Marks the
-            notification consumed, so the destructor does not forward
-            it.
+            the awaiter if it is still queued, which it is only when a
+            stop callback claimed it: every other path unlinks before
+            posting.
 
             @return An empty `results<>` on notification, or one holding
             `error::canceled` if the stop token fired first.
         */
         [[nodiscard]] results<> await_resume() noexcept
         {
-            resumed_ = true;
             if (active_)
             {
                 stop_cb_().~stop_cb_t();
@@ -472,28 +480,21 @@ public:
         executor that can no longer run it abandons it instead, possibly
         before this destructor returns.
 
-        A waiter already notified keeps its notification and still
-        resumes successfully; it only loses the ability to forward that
-        notification, since there is no longer anything to forward it
-        to. Either way no waiter refers to the condition variable
-        afterwards.
+        A waiter a notification already claimed is not queued here and
+        is unaffected: it keeps its notification and still resumes
+        successfully. Either way no waiter refers to the condition
+        variable afterwards.
     */
     ~async_condition()
     {
         while (auto* w = waiters_.pop_front())
         {
             w->list_ = nullptr;
-            w->cv_ = nullptr;
             if (!w->claimed_.exchange(true, std::memory_order_acq_rel))
             {
                 w->canceled_ = true;
                 w->ex_.post(std::move(w->chain_));
             }
-        }
-        while (auto* w = notified_.pop_front())
-        {
-            w->list_ = nullptr;
-            w->cv_ = nullptr;
         }
     }
 
@@ -515,25 +516,21 @@ public:
         eligible waiter remains the call does nothing and the
         notification is discarded.
 
-        If the resumed coroutine is destroyed before it runs, the
-        notification is handed to the next waiter rather than lost.
+        If the resumed coroutine is destroyed before it runs, which a
+        conforming executor does only during shutdown, the notification
+        is discarded rather than handed to another waiter. See the
+        implementation notes.
 
         @note If posting a waiter's resumption throws, `std::terminate`
         is called.
     */
     void notify_one() noexcept
     {
-        auto* w = claim_one();
-        if (!w)
-            return;
-        // Park the waiter where the destructor can find it, and do
-        // every access to *this before the post: the post can resume
-        // the coroutine on the spot and destroy whatever owns this
-        // condition variable.
-        w->one_ = true;
-        notified_.push_back(w);
-        w->list_ = &notified_;
-        w->ex_.post(std::move(w->chain_));
+        // claim_one does every access to *this: the post below can
+        // destroy the waiter on the spot, and with it whatever owns
+        // this condition variable.
+        if (auto* w = claim_one())
+            w->ex_.post(std::move(w->chain_));
     }
 
     /** Resumes every coroutine waiting at the moment of the call.
@@ -543,9 +540,8 @@ public:
         a second time by this call, because the whole queue is claimed
         before anything is posted.
 
-        A broadcast is never forwarded: a waiter destroyed before it
-        resumes simply drops its wakeup, since every waiter queued when
-        the call ran was already notified.
+        As with `notify_one()`, a waiter destroyed before it resumes
+        drops its wakeup.
 
         @note If posting a waiter's resumption throws, `std::terminate`
         is called.
