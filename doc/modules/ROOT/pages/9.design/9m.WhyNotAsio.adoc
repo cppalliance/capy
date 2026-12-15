@@ -89,7 +89,7 @@ For unit tests, `<boost/capy/test.hpp>` provides deterministic tools that run wi
 == Trade-Offs
 
 * *Networking lives in a second library.* Sockets, acceptors, DNS, and TLS belong to Corosio rather than Capy.
-* *{cpp}20 minimum.* Capy requires GCC 12, Clang 17, or MSVC 14.34 or later, with no fallback for older standards.
+* *{cpp}20 minimum.* Capy requires GCC 12, Clang 17, or MSVC 14.44 or later, with no fallback for older standards.
 * *Coroutine-only core.* Callback and future APIs do not compose with Capy directly without an explicit bridge.
 * *Compiled library.* Capy is built and linked rather than header-only.
 * *Less field mileage than Asio.* Asio carries two decades of production hardening across edge platforms; Capy relies on design discipline and test coverage.

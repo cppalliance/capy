@@ -44,9 +44,11 @@ Regenerate the Capy documentation following this structure and style guide.
    **Compiler Support:**
   - GCC 12+
   - Clang 17+
-  - Apple-Clang (macOS 14+)
-  - MSVC 14.34+
-  - MinGW
+  - Apple Clang (macOS 15+)
+  - MSVC 14.44+ (Visual Studio 2022 17.14+)
+  - Clang-CL (Visual Studio 2022)
+  - MinGW GCC and MinGW Clang (MSYS2)
+  - Clang on FreeBSD 14.3 and 15.0
    **Dependencies:**
   - None. Capy is self-contained and does not require Boost.
    **Linking:**
