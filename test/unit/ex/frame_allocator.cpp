@@ -216,6 +216,79 @@ make_multi_hop(
     set_current_frame_allocator(w3);
 }
 
+// Runs to completion without an owner, so the test needs no handle
+// besides the one a parking_lot holds.
+struct eager_coro
+{
+    struct promise_type
+    {
+        eager_coro get_return_object() noexcept { return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { std::terminate(); }
+    };
+};
+
+struct parking_lot
+{
+    std::coroutine_handle<> h;
+
+    BOOST_CAPY_NOINLINE void
+    park(std::coroutine_handle<> c)
+    {
+        h = c;
+    }
+};
+
+struct park_awaitable
+{
+    parking_lot* lot;
+
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> h) { lot->park(h); }
+    void await_resume() const noexcept {}
+};
+
+BOOST_CAPY_NOINLINE std::pmr::memory_resource*
+outlined_frame_allocator() noexcept
+{
+    return get_current_frame_allocator();
+}
+
+// A TLS read at the head of a loop lets loop rotation hoist its address
+// above the first suspension (llvm/llvm-project#81937).
+eager_coro
+make_loop_read_hop(
+    parking_lot* lot,
+    std::pmr::memory_resource** inlined,
+    std::pmr::memory_resource** outlined,
+    int n)
+{
+    for(int i = 0;;)
+    {
+        inlined[i] = get_current_frame_allocator();
+        outlined[i] = outlined_frame_allocator();
+        if(++i == n)
+            break;
+        co_await park_awaitable{lot};
+    }
+}
+
+// A loop invites the optimizer to compute the TLS slot address once,
+// before the loop, and reuse it after resumptions on other threads.
+hop_coro
+make_loop_write_hop(
+    std::pmr::memory_resource* const* written,
+    int n)
+{
+    for(int i = 0; i < n; ++i)
+    {
+        co_await std::suspend_always{};
+        set_current_frame_allocator(written[i]);
+    }
+}
+
 } // anonymous namespace
 
 struct frame_allocator_test
@@ -310,6 +383,64 @@ struct frame_allocator_test
     }
 
     void
+    testLoopReadAcrossThreadHops()
+    {
+        constexpr int n = 4;
+        std::pmr::monotonic_buffer_resource main_alloc, r[n];
+        std::pmr::memory_resource* inlined[n] = {};
+        std::pmr::memory_resource* outlined[n] = {};
+        parking_lot lot;
+
+        set_current_frame_allocator(&main_alloc);
+        make_loop_read_hop(&lot, inlined, outlined, n);
+        for(int i = 1; i < n; ++i)
+        {
+            std::thread([&] {
+                set_current_frame_allocator(&r[i]);
+                lot.h.resume();
+                set_current_frame_allocator(nullptr);
+            }).join();
+        }
+
+        BOOST_TEST(outlined[0] == &main_alloc);
+        for(int i = 1; i < n; ++i)
+            BOOST_TEST(outlined[i] == &r[i]);
+        for(int i = 0; i < n; ++i)
+            BOOST_TEST(inlined[i] == outlined[i]);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void
+    testLoopWriteAcrossThreadHops()
+    {
+        constexpr int n = 4;
+        std::pmr::monotonic_buffer_resource main_alloc, w[n];
+        std::pmr::memory_resource* written[n];
+        std::pmr::memory_resource* thread_final[n] = {};
+        for(int i = 0; i < n; ++i)
+            written[i] = &w[i];
+
+        auto coro = make_loop_write_hop(written, n);
+
+        set_current_frame_allocator(&main_alloc);
+        coro.h_.resume();
+        for(int i = 0; i < n; ++i)
+        {
+            std::thread([&] {
+                set_current_frame_allocator(nullptr);
+                coro.h_.resume();
+                thread_final[i] = get_current_frame_allocator();
+                set_current_frame_allocator(nullptr);
+            }).join();
+        }
+
+        for(int i = 0; i < n; ++i)
+            BOOST_TEST(thread_final[i] == &w[i]);
+        BOOST_TEST(get_current_frame_allocator() == &main_alloc);
+        set_current_frame_allocator(nullptr);
+    }
+
+    void
     testFrameAllocMixinNullDeleteAndOverflow()
     {
         struct S : frame_alloc_mixin {};
@@ -334,6 +465,8 @@ struct frame_allocator_test
         testSetAfterResumeOnAnotherThread();
         testGetAndSetAcrossThreadHop();
         testGetAndSetAcrossMultipleThreadHops();
+        testLoopReadAcrossThreadHops();
+        testLoopWriteAcrossThreadHops();
         testFrameAllocMixinNullDeleteAndOverflow();
     }
 };

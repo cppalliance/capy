@@ -55,10 +55,9 @@ current_frame_allocator_ref() noexcept;
 
 #else
 
-// MSVC, GCC, and Clang < 16 may keep an inlined thread_local's address
+// MSVC, GCC, and Clang < 19 may keep an inlined thread_local's address
 // in a coroutine frame across a suspension, so a resumption on another
-// thread would access the first thread's slot. Clang >= 16 preserves
-// coroutine TLS semantics when inlined.
+// thread would access the first thread's slot.
 BOOST_CAPY_TLS_NOINLINE
 inline std::pmr::memory_resource*&
 current_frame_allocator_ref() noexcept
