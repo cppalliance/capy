@@ -1,6 +1,17 @@
 {
   "gcc": [
     {
+      "version": "12",
+      "cxxstd": "20",
+      "latest_cxxstd": "20",
+      "runs_on": "ubuntu-24.04",
+      "container": "ubuntu:22.04",
+      "cxx": "g++-12",
+      "cc": "gcc-12",
+      "b2_toolset": "gcc",
+      "is_earliest": true
+    },
+    {
       "version": "13",
       "cxxstd": "20,23",
       "latest_cxxstd": "23",
@@ -8,8 +19,7 @@
       "cxx": "g++-13",
       "cc": "gcc-13",
       "b2_toolset": "gcc",
-      "arm": true,
-      "is_earliest": true
+      "arm": true
     },
     {
       "version": "14",
@@ -30,7 +40,8 @@
       "cxx": "g++-15",
       "cc": "gcc-15",
       "b2_toolset": "gcc",
-      "is_latest": true
+      "is_latest": true,
+      "coverage": true
     }
   ],
   "clang": [
@@ -90,7 +101,7 @@
       "is_earliest": true
     },
     {
-      "version": "14.51",
+      "version": "14.52",
       "cxxstd": "20",
       "latest_cxxstd": "20",
       "runs_on": "windows-2025-vs2026",
@@ -117,6 +128,20 @@
   "mingw": [
     {
       "version": "*",
+      "cxxstd": "20",
+      "latest_cxxstd": "20",
+      "cxx": "g++",
+      "cc": "gcc",
+      "runs_on": "windows-2025",
+      "b2_toolset": "gcc",
+      "generator": "MinGW Makefiles",
+      "shared": false,
+      "is_latest": true,
+      "is_earliest": true,
+      "coverage": true
+    },
+    {
+      "version": "*",
       "cxxstd": "20,23",
       "latest_cxxstd": "23",
       "runs_on": "windows-2022",
@@ -124,7 +149,7 @@
       "cc": "clang",
       "b2_toolset": "clang",
       "build_cmake": false,
-      "is_latest": true
+      "msys2": "clang64"
     }
   ],
   "clang-cl": [
@@ -136,6 +161,7 @@
       "cxx": "clang++-cl",
       "cc": "clang-cl",
       "b2_toolset": "clang-win",
+      "generator": "Visual Studio 17 2022",
       "generator_toolset": "ClangCL",
       "build_cmake": false,
       "is_latest": true
@@ -161,7 +187,8 @@
       "cxx": "clang++",
       "cc": "clang",
       "b2_toolset": "clang",
-      "is_latest": true
+      "is_latest": true,
+      "coverage": true
     }
   ]
 }
