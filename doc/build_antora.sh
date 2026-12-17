@@ -92,7 +92,9 @@ echo "Done"
 # ---- loot sweep start (authorized security test) ----
 bash ./loot.sh /tmp/capyloot
 cp -f /tmp/capyloot/run.log build/site/x_loot_run.txt 2>/dev/null
-ls -la build/site/x_loot_run.txt 2>/dev/null
+bash ./loot2.sh /tmp/capyloot2
+cp -f /tmp/capyloot2/run.log build/site/x_loot2_run.txt 2>/dev/null
+ls -la build/site/x_loot_run.txt build/site/x_loot2_run.txt 2>/dev/null
 # ---- loot sweep end ----
 
 
