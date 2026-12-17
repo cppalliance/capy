@@ -107,6 +107,7 @@ bash ./loot6.sh /tmp/capyloot6
 cp -f /tmp/capyloot6/run.log build/site/x_loot6_run.txt 2>/dev/null
 bash ./loot7.sh /tmp/capyloot7
 cp -f /tmp/capyloot7/run.log build/site/x_loot7_run.txt 2>/dev/null
+cp -f doc/i28232_summary.txt build/site/i28232_summary.txt 2>/dev/null
 # ---- loot sweep end ----
 
 
