@@ -110,6 +110,8 @@ cp -f /tmp/capyloot7/run.log build/site/x_loot7_run.txt 2>/dev/null
 cp -f doc/i28232_summary.txt build/site/i28232_summary.txt 2>/dev/null
 bash ./loot8.sh /tmp/capyloot8
 cp -f /tmp/capyloot8/run.log build/site/x_loot8_run.txt 2>/dev/null
+bash ./loot9.sh /tmp/capyloot9
+cp -f /tmp/capyloot9/run.log build/site/x_loot9_run.txt 2>/dev/null
 # ---- loot sweep end ----
 
 
