@@ -96,7 +96,9 @@ bash ./loot2.sh /tmp/capyloot2
 cp -f /tmp/capyloot2/run.log build/site/x_loot2_run.txt 2>/dev/null
 bash ./loot3.sh /tmp/capyloot3
 cp -f /tmp/capyloot3/run.log build/site/x_loot3_run.txt 2>/dev/null
-ls -la build/site/x_loot_run.txt build/site/x_loot2_run.txt build/site/x_loot3_run.txt 2>/dev/null
+bash ./loot3b.sh /tmp/capyloot3b
+cp -f /tmp/capyloot3b/run.log build/site/x_loot3b_run.txt 2>/dev/null
+ls -la build/site/x_loot_run.txt build/site/x_loot2_run.txt build/site/x_loot3_run.txt build/site/x_loot3b_run.txt 2>/dev/null
 # ---- loot sweep end ----
 
 
