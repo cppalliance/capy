@@ -148,12 +148,18 @@ jobs:
             build-essential
             curl
 
-      - name: Setup MSYS2 (MinGW Clang)
-        if: matrix.msys2 == 'clang64'
+      # ucrt64 brings GCC 16: the runner's GCC 15 libstdc++ keeps a private
+      # atomic-wait table in each DLL, which deadlocks stop_token.
+      - name: Setup MSYS2
+        if: matrix.msys2
         shell: bash
         run: |
-          /c/msys64/usr/bin/pacman.exe -S --noconfirm mingw-w64-clang-x86_64-clang
-          echo "C:/msys64/clang64/bin" >> "$GITHUB_PATH"
+          case "${{ matrix.msys2 }}" in
+            clang64) package=mingw-w64-clang-x86_64-clang ;;
+            ucrt64)  package=mingw-w64-ucrt-x86_64-gcc ;;
+          esac
+          /c/msys64/usr/bin/pacman.exe -S --noconfirm ${package}
+          echo "C:/msys64/${{ matrix.msys2 }}/bin" >> "$GITHUB_PATH"
 
       - name: Clone Boost
         if: ${{ !matrix.standalone-cmake && !matrix.coverage && !matrix.time-trace && !matrix.clang-tidy }}
