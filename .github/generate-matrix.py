@@ -257,6 +257,20 @@ def generate_x86_variant(compiler_family, spec):
         install="gcc-multilib g++-multilib")
 
 
+def generate_mingw_shared_variant(compiler_family, spec):
+    """Generate a shared-library variant of a static MinGW GCC spec.
+
+    Clang treats a class whose key function is dllimport as having no
+    key function and emits its vtable in every translation unit; GCC
+    does not, so only a GCC DLL build catches a vtable the library
+    never exports.
+    """
+    return make_entry(compiler_family, spec, **{
+        "shared": True,
+        "build-cmake": False,
+    })
+
+
 def generate_arm_entry(compiler_family, spec):
     """Generate ARM64 variant for a compiler spec."""
     arm_runner = spec["runs_on"].replace("ubuntu-24.04", "ubuntu-24.04-arm")
@@ -335,6 +349,8 @@ def main():
             if spec.get("is_latest"):
                 if family != "mingw":
                     matrix.extend(generate_sanitizer_variants(family, spec))
+                elif spec.get("shared") is False:
+                    matrix.append(generate_mingw_shared_variant(family, spec))
 
                 # TSan is incompatible with ASan; separate variant for Linux
                 if family in ("gcc", "clang", "apple-clang"):
