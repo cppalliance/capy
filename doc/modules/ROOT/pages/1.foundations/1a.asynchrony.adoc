@@ -10,8 +10,8 @@
 
 = What Is Asynchrony?
 
-Most network and I/O code spends almost all of its time waiting.
-Your CPU can parse a request or format a JSON reply in microseconds, while reading from a socket or querying a database takes milliseconds - thousands of times longer.
+Most network and I/O code spends almost all its time waiting.
+Your CPU can parse a request or format a JSON reply in microseconds; reading from a socket or querying a database takes milliseconds, i.e., thousands of times longer.
 
 Asynchronous programming is how you keep the CPU busy doing useful work during those waits, without paying for an operating system thread per connection or turning your code inside out.
 
@@ -29,7 +29,7 @@ In traditional synchronous code, each step blocks the calling thread until the o
 include::example$snippets/2a_foundations.cpp[tag=sync_request,indent=0]
 ----
 
-This version is easy to read: control flows from top to bottom, and local variables like `request`, `parsed`, and `data` live right where you expect them.
+This version is easy to read: Control flows from top to bottom, and local variables like `request`, `parsed`, and `data` live right where you expect them.
 
 The trouble starts when you scale up.
 While `conn.read()`, `database.query()`, or `conn.write()` waits on the network, the thread sits idle.
@@ -46,8 +46,8 @@ include::example$snippets/2a_foundations.cpp[tag=callback_request,indent=0]
 
 Each `async_*` call starts the I/O operation, hands over a lambda to run when it finishes, and returns immediately without blocking so the thread can serve other connections.
 
-You solved the thread problem, but look at what happened to the code: one logical sequence has fractured into three nested lambdas.
-In real servers - with error handling, retries, loops, and timeouts - that nesting deepens quickly.
+You solved the thread problem, but look at what happened to the code: One logical sequence has fractured into three nested lambdas.
+In real servers, with error handling, retries, loops, and timeouts, that nesting deepens quickly.
 Worse, because `handle_request` returns immediately after starting `async_read`, ordinary local variables can no longer live on the stack across operations.
 You end up heap-allocating shared state structs and guarding object lifetimes by hand.
 
@@ -60,7 +60,7 @@ You end up heap-allocating shared state structs and guarding object lifetimes by
 include::example$snippets/2a_foundations.cpp[tag=coroutine_request,indent=0]
 ----
 
-Here cpp:task[capy::task] is Capy's lazy coroutine return type - calling `handle_request` prepares the coroutine without running it until it is awaited or launched.
+Here cpp:task[capy::task] is Capy's lazy coroutine return type; calling `handle_request` prepares the coroutine without running it until it is awaited or launched.
 Inside, the function reads linearly from top to bottom: `request`, `parsed`, and `data` live in their normal scopes, and RAII destructors clean up automatically if an error occurs.
 
 At each `co_await`, the function pauses without blocking a thread, letting the scheduler run other work until the awaited operation completes.
@@ -71,7 +71,7 @@ How can `co_await` pause a function in the middle and resume it later without ty
 Behind the scenes, Capy uses the *proactor* pattern.
 
 In the proactor model, your code starts an operation, tells the system what to run when it completes, and steps out of the way.
-When you write a `co_await` expression for I/O:
+Let's look at what happens when you write a `co_await` expression for I/O:
 
 [source,cpp,role=pseudocode]
 ----
@@ -79,11 +79,11 @@ auto [ec, n] = co_await stream.read_some(buffer);  // <1>
 if (!ec)
     process(buffer, n);                             // <2>
 ----
-<.> The `co_await` expression starts the asynchronous read, packages up the rest of the coroutine as a *continuation* (what to run next), and registers that continuation with the operation and the coroutine's *executor* - the scheduler responsible for running it. The coroutine then suspends and yields the thread so other tasks can run.
+<.> The `co_await` expression starts the asynchronous read, packages up the rest of the coroutine as a *continuation* (what to run next), and registers that continuation with the operation and the coroutine's *executor*, i.e., the scheduler responsible for running it. The coroutine then suspends and yields the thread so other tasks can run.
 <.> When the OS finishes the read, the executor schedules the continuation to resume right after the `co_await` expression, with the error code `ec` and byte count `n` already populated.
 
-Under the hood, the compiler translates your linear coroutine into a state machine similar to what you would write by hand with callbacks - except the compiler tracks every suspension point and keeps every local variable alive for you.
+Under the hood, the compiler translates your linear coroutine into a state machine similar to what you would write by hand with callbacks, but the compiler tracks every suspension point and keeps every local variable alive for you.
 
 == Next
 
-Now that you have the mental model for why asynchronous code suspends and resumes, let's look at how {cpp}20 coroutines actually work in the language: xref:1.foundations/1b.coroutines.adoc[What Is a {cpp}20 Coroutine?].
+Now that you have the mental model for why asynchronous code suspends and resumes, let's look at how {cpp}20 coroutines actually work in the language: xref:1.foundations/1b.coroutines.adoc[What Is a {cpp}20 Coroutine?]
