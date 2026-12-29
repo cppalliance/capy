@@ -20,7 +20,7 @@ capy::task<void> echo(capy::any_stream& stream)   // <.>
     char buf[1024];
     for(;;)
     {
-        // read_some returns results<std::size_t>: an error code, then a byte count
+        // read_some returns results<std::size_t>: an error code, then a byte count.
         auto [ec, n] = co_await stream.read_some(capy::make_buffer(buf));   // <.>
 
         auto [wec, _] = co_await capy::write(stream, capy::const_buffer(buf, n));
@@ -38,7 +38,7 @@ capy::task<void> echo(capy::any_stream& stream)   // <.>
 
 int main()
 {
-    // In a real application, you would obtain a stream from Corosio,
+    // In a real application, you would obtain a stream from Corosio and
     // then start the coroutine on its io_context and run it:
     //
     //   corosio::io_context ioc;

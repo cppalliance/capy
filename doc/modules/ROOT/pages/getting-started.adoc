@@ -10,7 +10,7 @@
 
 = Getting Started
 
-This page covers what you need to build with Capy, the header and namespace conventions used throughout these docs, and how to compile and run your first coroutine program.
+This page covers what you need to build with Capy, how to understand the header and namespace conventions used throughout these docs, and how to compile and run your first coroutine program.
 
 == Requirements
 
@@ -21,7 +21,7 @@ This page covers what you need to build with Capy, the header and namespace conv
 
 === Compiler Support
 
-Capy requires {cpp}20. CI tests these compilers:
+Capy requires {cpp}20. CI tests the following compilers.
 
 * GCC 12+
 * Clang 17+
@@ -31,9 +31,9 @@ Capy requires {cpp}20. CI tests these compilers:
 * MinGW GCC and MinGW Clang (MSYS2)
 * Clang on FreeBSD 14.3 and 15.0
 
-NOTE: MSVC before 14.50 (`cl` 19.50), and MSVC targeting ARM64, miscompile symmetric transfer, so Capy resumes the awaited coroutine with a nested call there instead.
-On those toolsets, a loop that awaits tasks which complete without suspending grows the stack with each iteration and can exhaust the 1 MB default Windows stack.
-A loop that suspends on each iteration, for example on I/O that does not complete inline, does not grow the stack.
+NOTE: MSVC before 14.50 (`cl` 19.50) and MSVC targeting ARM64 miscompile symmetric transfer, so Capy resumes the awaited coroutine with a nested call there instead.
+On those toolsets, a loop that awaits tasks that complete without suspending grows the stack with each iteration and can exhaust the 1 MB default Windows stack.
+A loop that suspends on each iteration, e.g., on I/O that does not complete inline, does not grow the stack.
 
 === Dependencies
 
@@ -134,6 +134,6 @@ The answer is 42
 1. `capy::thread_pool pool(1)` creates a single-worker execution context. Its worker thread starts lazily when the first task is posted.
 2. cpp:run_async[]`(pool.get_executor())(greet())` launches `greet()` on the pool from non-coroutine code. The two-call syntax passes the executor first and the coroutine second so Capy sets up the execution environment (executor, frame allocator, and work tracking) before constructing the task.
 3. Inside that second call, `greet()` constructs a suspended `capy::task<void>` coroutine without running its body yet, and `run_async` dispatches it onto the pool. Because `main()` is outside the pool, `dispatch` posts `greet()` to the pool's queue and wakes the worker thread.
-4. On the worker thread, `greet()` runs until `co_await answer()`. That `co_await` constructs `answer()`, passes `greet()`'s environment to it, and transfers control straight into `answer()` on the same thread without re-queuing.
+4. On the worker thread, `greet()` runs until `co_await answer()`. That `co_await` constructs `answer()`, passes the environment of `greet()` to it, and transfers control straight into `answer()` on the same thread without requeuing.
 5. `answer()` finishes with `co_return 42;` and transfers control right back to `greet()`, which receives `42`, prints `The answer is 42`, and returns.
-6. `pool.join()` blocks `main()` until every tracked task on the pool completes - including the work started by `run_async`. Calling `pool.join()` before `pool` goes out of scope ensures `greet()` finishes cleanly; if `pool` were destroyed while work remained queued or suspended, `~thread_pool()` would signal a stop immediately instead of waiting, abandoning and unwinding any unfinished work.
+6. `pool.join()` blocks `main()` until every tracked task on the pool completes, including the work started by `run_async`. Calling `pool.join()` before `pool` goes out of scope ensures `greet()` finishes cleanly; if `pool` were destroyed while work remained queued or suspended, `~thread_pool()` would signal a stop immediately instead of waiting, abandoning and unwinding any unfinished work.

@@ -17,32 +17,32 @@ Instead of chaining callbacks or passing executors and cancellation tokens throu
 
 * *Lazy coroutines*: cpp:task[task<T>] starts suspended and runs only when awaited or launched, propagating its executor, stop token, and frame allocator down the call chain.
 * *Non-owning buffers*: cpp:const_buffer[], cpp:mutable_buffer[], and buffer sequence concepts model contiguous and scatter/gather I/O regions without copying bytes.
-* *Streams and type erasure*: concepts such as cpp:ReadStream[], cpp:WriteStream[], and cpp:Stream[], paired with type-erased wrappers like cpp:any_stream[] so protocol code lives in `.cpp` files and compiles fast.
+* *Streams and type erasure*: Concepts, such as cpp:ReadStream[], cpp:WriteStream[], and cpp:Stream[], are paired with type-erased wrappers like cpp:any_stream[] so protocol code lives in `.cpp` files and compiles fast.
 * *Executors, strands, and coordination*: cpp:thread_pool[], cpp:strand[], cpp:run_async[], cpp:run[], cpp:when_all[], cpp:when_any[], cpp:async_mutex[], and cpp:async_event[] control where coroutines run and how they synchronize.
-* *Deterministic testing*: the `capy::test` utilities - including cpp:test::stream[] and cpp:test::fuse[] - let you drive asynchronous flows and inject errors at exact points in unit tests without touching the network.
+* *Deterministic testing*: The `capy::test` utilities, including cpp:test::stream[] and cpp:test::fuse[], let you drive asynchronous flows and inject errors at exact points in unit tests without touching the network.
 
-Capy provides the coroutine, buffer, and stream layer, and pairs with a backend library for concrete OS I/O.
+Capy provides the coroutine, buffer, and stream layer and pairs with a backend library for concrete OS I/O.
 Use it alongside Corosio for portable sockets, timers, and acceptors, or connect your own `epoll`, `io_uring`, IOCP, or custom event loop through Capy's awaitable and executor concepts.
 
 == A First Taste: Asynchronous Echo
 
 Here is a complete echo coroutine written against cpp:any_stream[].
-Notice how the function takes only the stream - the executor and stop token travel implicitly with the coroutine:
+Notice how the function takes only the stream; the executor and stop token travel implicitly with the coroutine:
 
 [source,cpp]
 ----
 include::example$programs/index_page_echo.cpp[tag=full]
 ----
-<.> `capy::task<void>` makes `echo` a lazy coroutine: calling `echo(s)` builds the task without running its body until it is awaited or launched. `capy::any_stream&` is a type-erased wrapper (similar to `std::function`, but for streams), so `echo` works with any concrete stream - a real TCP socket in production or a mock stream in tests - without becoming a template.
-<.> `co_await` pauses `echo` without blocking the current thread while `read_some` waits for data, then resumes right here on the same executor once bytes arrive. `capy::make_buffer(buf)` wraps `buf` in a non-owning view, and the operation returns a cpp:results[] value that structured binding unpacks into the error code `ec` and byte count `n`.
-<.> `capy::write` sends all `n` bytes in `capy::const_buffer(buf, n)` back to the stream before checking `ec`, because `read_some` can deliver the final bytes of a message alongside end-of-stream (and if `n` is `0`, `write` finishes immediately). Any write failure throws `std::system_error(wec)`.
+<.> `capy::task<void>` makes `echo` a lazy coroutine: Calling `echo(s)` builds the task without running its body until it is awaited or launched. `capy::any_stream&` is a type-erased wrapper (similar to `std::function` but for streams), so `echo` works with any concrete stream, i.e., a real TCP socket in production or a mock stream in tests, without becoming a template.
+<.> `co_await` pauses `echo` without blocking the current thread while `read_some` waits for data and then resumes right here on the same executor once bytes arrive. `capy::make_buffer(buf)` wraps `buf` in a non-owning view, and the operation returns a cpp:results[] value that structured binding unpacks into the error code `ec` and byte count `n`.
+<.> `capy::write` sends all `n` bytes in `capy::const_buffer(buf, n)` back to the stream before checking `ec` because `read_some` can deliver the final bytes of a message alongside end-of-stream (and if `n` is `0`, `write` finishes immediately). Any write failure throws `std::system_error(wec)`.
 <.> `capy::cond::eof` is a portable error condition for reaching the end of the stream. When the peer closes cleanly, `echo` exits with `co_return` (the coroutine counterpart to `return`); any other read error throws `std::system_error(ec)`.
 
 == What You Will Learn
 
-* *xref:getting-started.adoc[Getting Started]*: compiler requirements, header conventions, CMake integration, and building and running your first Capy program.
-* *xref:1.foundations/1a.asynchrony.adoc[Foundations]*: why asynchronous programs exist and how {cpp}20 coroutines work under the hood.
-* *xref:2.tutorials/2a.first-task.adoc[Tutorials]*: hands-on, runnable programs covering tasks, executors, streams, buffers, cancellation, and testing.
-* *xref:3.guide/3a.tasks-and-results.adoc[User Guide]*: every Capy facility explained step by step in dependency order, from tasks and results to synchronization and deterministic testing.
-* *xref:4.extending/4a.context-awaitable.adoc[Extending Capy]*: building custom awaitables, executors, frame allocators, task types, and adapters for foreign async systems.
-* *xref:9.design/9.intro.adoc[Design Rationale]* and *xref:reference-overview.adoc[API Reference]*: architectural tradeoffs behind Capy's concepts and the full API index.
+* *xref:getting-started.adoc[Getting Started]*: compiler requirements, header conventions, CMake integration, and building and running your first Capy program
+* *xref:1.foundations/1a.asynchrony.adoc[Foundations]*: why asynchronous programs exist and how {cpp}20 coroutines work under the hood
+* *xref:2.tutorials/2a.first-task.adoc[Tutorials]*: hands-on, runnable programs covering tasks, executors, streams, buffers, cancellation, and testing
+* *xref:3.guide/3a.tasks-and-results.adoc[User Guide]*: every Capy facility explained step by step in dependency order, from tasks and results to synchronization and deterministic testing
+* *xref:4.extending/4a.context-awaitable.adoc[Extending Capy]*: building custom awaitables, executors, frame allocators, task types, and adapters for foreign async systems
+* *xref:9.design/9.intro.adoc[Design Rationale]* and *xref:reference-overview.adoc[API Reference]*: architectural tradeoffs behind Capy's concepts and the full API index

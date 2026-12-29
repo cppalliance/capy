@@ -18,13 +18,13 @@
 
 namespace capy = boost::capy;
 
-// A coroutine that returns a value
+// a coroutine that returns a value
 capy::task<int> answer()
 {
     co_return 42;
 }
 
-// A coroutine that awaits another coroutine
+// a coroutine that awaits another coroutine
 capy::task<void> greet()
 {
     int n = co_await answer();
@@ -35,11 +35,11 @@ int main()
 {
     capy::thread_pool pool(1);
 
-    // Start the coroutine on the pool's executor
+    // Start the coroutine on the pool's executor.
     capy::run_async(pool.get_executor())(greet());
 
     // join() waits for outstanding work to complete; the pool
-    // destructor does not wait, and abandons any work still queued
+    // destructor does not wait and abandons any work still queued.
     pool.join();
 }
 // end::full[]
