@@ -90,7 +90,7 @@ cpp:when_any[] returns a `std::variant<std::error_code, std::string, std::string
 Three rules govern how `when_any` behaves.
 
 1. *Only success wins.* A child that returns a non-zero `ec` (or throws) does not win and does not stop its siblings; `when_any` keeps waiting for another child to succeed. Index `0` is selected only when *every* child fails.
-2. *The winner cancels the losers.* The moment `"replica-a"` returns a zero `error_code`, `when_any` claims it as the winner and signals its internal `std::stop_source`. That signal arrives on the stop token for `"replica-b", causing the slow loop to exit early with `capy::error::canceled`.
+2. *The winner cancels the losers.* The moment `"replica-a"` returns a zero `error_code`, `when_any` claims it as the winner and signals its internal `std::stop_source`. That signal arrives on the stop token for `"replica-b"`, causing the slow loop to exit early with `capy::error::canceled`.
 3. *The parent still waits for cleanup.* `when_any` does not return until `"replica-b"` finishes unwinding, so no background task can outlive `race_replicas` or touch dangling references.
 
 Notice also why `race_replicas` inspects `result.index()` and calls `std::get<1>(result)` or `std::get<2>(result)`.
