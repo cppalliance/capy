@@ -12,12 +12,12 @@
 In xref:2.tutorials/2a.first-task.adoc[Tutorial 1: Your First Task], you launched a single coroutine from `main`.
 Real asynchronous code is built from small tasks that `co_await` each other, pass values up the chain, and handle failures without burying the happy path in boilerplate.
 
-In this tutorial, you will build a small configuration loader that chains tasks together and uses both of Capy's error paths: expected errors returned as values and unexpected failures propagated as exceptions.
+In this tutorial, you will build a small configuration loader that chains tasks together and uses both of Capy's error paths: Expected errors returned as values, and unexpected failures propagated as exceptions.
 
 == The Complete Program
 
 Here is the full runnable program.
-Read through it once to see the overall shape, then we will walk through each piece in detail:
+Read through it once to see the overall shape, and then we will walk through each piece in detail:
 
 [source,cpp]
 ----
@@ -46,18 +46,18 @@ include::example$programs/tutorial_chaining_errors.cpp[tag=child_task]
 ----
 
 Calling `parse_port(raw)` returns a `capy::task<int>`.
-Inside another coroutine, `co_await parse_port(raw)` pauses the caller, transfers execution straight into `parse_port` on the same thread (symmetric transfer - no extra thread-pool post), and evaluates to the `int` passed to `co_return`.
+Inside another coroutine, `co_await parse_port(raw)` pauses the caller, transfers execution straight into `parse_port` on the same thread (symmetric transfer, no extra thread-pool post), and evaluates to the `int` passed to `co_return`.
 
 Notice that cpp:task[] is move-only.
-You can `co_await` a temporary directly as shown above, or move a named task with `co_await std::move(t)`.
+You can `co_await` a temporary directly as shown above or move a named task with `co_await std::move(t)`.
 Once awaited or moved from, a task object is empty and must not be awaited a second time.
 
 == Expected Errors as Values: `results<T>`
 
-In asynchronous I/O and networking, many failures are ordinary parts of control flow: a peer closes a stream (end of file), a lookup finds no entry, or an operation is canceled.
+In asynchronous I/O and networking, many failures are ordinary parts of control flow: A peer closes a stream (end of file), a lookup finds no entry, or an operation is canceled.
 Throwing an exception for every end-of-file or missing entry would clutter normal logic with `try`/`catch` blocks and pay stack-unwinding overhead on routine paths.
 
-Capy separates those two worlds:
+Capy separates those two worlds.
 
 * *Expected failures* are returned as values using cpp:results[capy::results<Ts...>].
 * *Unexpected failures* (such as a failed allocation or a violated invariant) still propagate as C++ exceptions.
@@ -71,7 +71,7 @@ Here is a coroutine that produces `capy::results<std::string>`:
 include::example$programs/tutorial_chaining_errors.cpp[tag=produce_results]
 ----
 
-Look at the four branches:
+Look at the four branches.
 
 * For `"empty"`, `read_config` returns `capy::error::eof` alongside an empty string. Because `capy::error` is registered as an `error_code` enum (`std::is_error_code_enum`), it converts implicitly to `std::error_code`.
 * For `"missing"`, it returns `std::make_error_code(std::errc::no_such_file_or_directory)`. Standard `std::errc` is an `error_condition` enum rather than an `error_code` enum, so you call `std::make_error_code(...)` whenever you construct a `std::error_code` to return from `std::errc`.
@@ -97,10 +97,10 @@ Standard `<system_error>` splits error reporting into three cooperating pieces s
 * *`std::error_category`* is a singleton table identifying which domain that integer belongs to (so `1` in `"boost.capy"` stays distinct from `1` in `std::system_category()`) and defining equivalence mappings to portable conditions.
 * *`std::error_condition`* (such as cpp:cond[] and `std::errc`) names a portable failure class that callers test against. Evaluating `ec == capy::cond::canceled` or `ec == std::errc::no_such_file_or_directory` asks the categories whether `ec` belongs to that abstract condition, matching Capy codes, POSIX `errno` codes, and normalized OS codes with a single `==` check.
 
-Follow one rule in your own code: *produce specific codes* (`capy::error::...`, `std::make_error_code(std::errc::...)`, or your own `error_code` enum) and *compare against portable conditions* (cpp:cond[] or `std::errc`; the sole exception is `capy::error::test_failure`, which is compared directly in unit tests).
+Follow one rule in your own code: *Produce specific codes* (`capy::error::...`, `std::make_error_code(std::errc::...)` or your own `error_code` enum), and *compare against portable conditions* (cpp:cond[] or `std::errc`; the sole exception is `capy::error::test_failure`, which is compared directly in unit tests).
 
 In `load_port`, matching `capy::cond::eof` lets the function recover cleanly with a default port of `80`.
-Any other error code is forwarded untouched to `load_port`'s caller via `co_return {ec, 0};`, preserving its original category and value, and on success `load_port` awaits `parse_port(raw)` and returns `{std::error_code{}, port}`.
+Any other error code is forwarded untouched to the caller of `load_port` via `co_return {ec, 0};`, preserving its original category and value, and on success `load_port` awaits `parse_port(raw)` and returns `{std::error_code{}, port}`.
 
 == Expected Errors vs. Exceptions Across `co_await`
 
@@ -112,15 +112,15 @@ include::example$programs/tutorial_chaining_errors.cpp[tag=handle_both]
 ----
 
 Routine outcomes (`"port"`, `"empty"`, and `"missing"`) are handled with ordinary `if`/`else` checks on `ec`, including comparing `ec == std::errc::no_such_file_or_directory`.
-When `"corrupt"` throws `std::runtime_error` inside `read_config`, `load_port` never catches it - `task`'s promise captures the exception and rethrows it when `check_config` evaluates `co_await load_port(key)`.
+When `"corrupt"` throws `std::runtime_error` inside `read_config`, `load_port` never catches it - the promise of `task` captures the exception and rethrows it when `check_config` evaluates `co_await load_port(key)`.
 Inside a coroutine chain, `try`/`catch` works across `co_await` just like synchronous {cpp}.
 
-Remember the boundary at the top of the chain: if an unhandled exception escapes the root task passed to `run_async`, there is no `co_await` caller left to catch it.
-Either catch unexpected exceptions inside your coroutine chain as shown here, or pass an exception handler `(std::exception_ptr ep)` to `run_async` - otherwise `std::terminate()` is called.
+Remember the boundary at the top of the chain: If an unhandled exception escapes the root task passed to `run_async`, there is no `co_await` caller left to catch it.
+Either catch unexpected exceptions inside your coroutine chain as shown here, or pass an exception handler `(std::exception_ptr ep)` to `run_async`. Otherwise, `std::terminate()` is called.
 
 == Try It Yourself
 
-1. Add a `"bad_number"` key to `read_config` that returns `{std::error_code{}, "abc"}`. Run the program and observe what happens when `std::stoi` throws `std::invalid_argument` inside `parse_port`: it propagates straight through `load_port` and lands in `check_config`'s `catch` block.
+1. Add a `"bad_number"` key to `read_config` that returns `{std::error_code{}, "abc"}`. Run the program, and observe what happens when `std::stoi` throws `std::invalid_argument` inside `parse_port`: It propagates straight through `load_port` and lands in `check_config`'s `catch` block.
 2. Add an exception handler as a third argument to `capy::run_async` in `main`, remove the `try`/`catch` from `check_config`, and see how unhandled exceptions reach the launcher instead.
 
 == Next

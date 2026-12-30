@@ -40,16 +40,16 @@ Hello from Capy!
 include::example$hello-task/hello_task.cpp[tag=say_hello]
 ----
 
-cpp:task[capy::task<>] is shorthand for `capy::task<void>` - a coroutine that performs work and completes without returning a value.
+cpp:task[capy::task<>] is shorthand for `capy::task<void>`, a coroutine that performs work and completes without returning a value.
 Because `say_hello` uses `co_return`, the compiler compiles it as a coroutine rather than a regular function.
 
 Notice that calling `say_hello()` by itself does *not* print anything.
-Capy tasks are *lazy*: the coroutine pauses immediately at its initial suspension point, before the first line of its body runs.
+Capy tasks are *lazy*: The coroutine pauses immediately at its initial suspension point, before the first line of its body runs.
 
 Why pause before starting?
-A coroutine needs to know two things before it runs: which executor will schedule its completions, and which allocator owns its frame.
+A coroutine needs to know two things before it runs: which executor will schedule its completions and which allocator owns its frame.
 Starting paused lets the caller attach both cleanly, with no risk of a background thread running the coroutine before the caller is ready.
-That is also why cpp:task[] is marked `\[[nodiscard]]` - creating a task and dropping it does nothing.
+That is also why cpp:task[] is marked `\[[nodiscard]]`, i.e., because creating a task and dropping it does nothing.
 
 === 2. Creating an Execution Context
 
@@ -63,7 +63,7 @@ cpp:thread_pool[] manages a pool of worker threads (one per hardware thread by d
 It starts its worker threads lazily the first time work is posted to it.
 
 At the end of `main`, `pool.join()` blocks until all tracked work on the pool completes.
-Always call `pool.join()` before the pool goes out of scope: the destructor `~thread_pool()` deliberately does *not* wait for queued work.
+Always call `pool.join()` before the pool goes out of scope: The destructor `~thread_pool()` deliberately does *not* wait for queued work.
 Instead, `~thread_pool()` signals workers to stop and abandons any tasks that have not started yet, so tearing down a pool cannot hang forever on forgotten work.
 Without `pool.join()`, `main` could destroy `pool` and exit before `say_hello` ever prints.
 
@@ -77,8 +77,8 @@ include::example$hello-task/hello_task.cpp[tag=launch,indent=0]
 `main` is a regular function, so it cannot use `co_await`.
 cpp:run_async[] is the bridge from non-coroutine code into coroutine code.
 
-You might wonder why this takes two pairs of parentheses - `run_async(ex)(task)` - instead of `run_async(ex, task)`.
-The two-call shape uses {cpp}17's guaranteed left-to-right evaluation order for `f(a)(b)`:
+You might wonder why this takes two pairs of parentheses, i.e.,  `run_async(ex)(task)` instead of `run_async(ex, task)`.
+The two-call shape uses {cpp}17's guaranteed left-to-right evaluation order for `f(a)(b)`.
 
 1. `capy::run_async(pool.get_executor())` runs first, recording the executor, registering work tracking with the pool (so `pool.join()` waits for it), and setting up the frame allocator in thread-local state.
 2. `say_hello()` runs second, allocating its coroutine frame using the allocator prepared in step 1.
@@ -105,11 +105,11 @@ NOTE: If an uncaught exception escapes a task started with `run_async` and you d
 
 == Try It Yourself
 
-Experiment with `hello_task.cpp` before moving on:
+Experiment with `hello_task.cpp` before moving on.
 
-1. Change `say_hello` to accept a `std::string` parameter by value and print a personalized greeting. (Prefer passing owning values like `std::string` over `std::string_view` when a task might outlive a temporary in the caller.)
+1. Change `say_hello` to accept a `std::string` parameter by value, and print a personalized greeting. (Prefer passing owning values like `std::string` over `std::string_view` when a task might outlive a temporary in the caller.)
 2. Launch two `say_hello` calls on the same `pool` before calling `pool.join()`. Notice that their output can interleave across worker threads.
-3. Change `say_hello` to return `capy::task<int>` with `co_return 42;` and print the result from a completion handler passed to `capy::run_async`.
+3. Change `say_hello` to return `capy::task<int>` with `co_return 42;`, and print the result from a completion handler passed to `capy::run_async`.
 
 == Next
 
